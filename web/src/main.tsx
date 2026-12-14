@@ -1,0 +1,78 @@
+import React from "react";
+import ReactDOM from "react-dom/client";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import "./styles.css";
+import { AuthProvider, useAuth } from "./auth";
+import Layout from "./components/Layout";
+import Login from "./pages/Login";
+import Dashboard from "./pages/Dashboard";
+import Appointments from "./pages/Appointments";
+import { Audit, Outlets, Pins, Reports, Reviews, Users } from "./pages/Ops";
+import { Clients, Pos, Pricing } from "./pages/Sales";
+import { Approvals, Attendance, HrSettings, Kiosk, Roster } from "./pages/People";
+import { Commission, Payroll } from "./pages/Money";
+import { Clock, ExtraHours, MyClients, MyCommission, MyDay, MyLeave, MyPayslips } from "./pages/Mine";
+
+const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 15000, retry: 1, refetchOnWindowFocus: false } } });
+
+function Guard({ children }: { children: React.ReactNode }) {
+  const { me, loading } = useAuth();
+  if (loading) return <div className="empty">Loading…</div>;
+  if (!me) return <Navigate to="/login" replace />;
+  return <>{children}</>;
+}
+
+/** Route-level permission check — the API enforces the same rules; this just shows a clear message. */
+function Need({ caps, children }: { caps: string[]; children: React.ReactNode }) {
+  const { can } = useAuth();
+  if (!can(...caps)) return <div className="card empty" style={{ marginTop: 40 }}><h2>Not available for your role</h2><p className="muted" style={{ marginTop: 8 }}>Ask HQ if you think you need access.</p></div>;
+  return <>{children}</>;
+}
+
+function Home() {
+  const { me } = useAuth();
+  return me?.role === "STAFF" ? <Navigate to="/me/day" replace /> : <Dashboard />;
+}
+
+ReactDOM.createRoot(document.getElementById("root")!).render(
+  <React.StrictMode>
+    <QueryClientProvider client={qc}>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route path="/kiosk" element={<Guard><Kiosk /></Guard>} />
+            <Route element={<Guard><Layout /></Guard>}>
+              <Route index element={<Home />} />
+              <Route path="appointments" element={<Need caps={["bookings.all", "bookings.outlet"]}><Appointments /></Need>} />
+              <Route path="reviews" element={<Need caps={["confirmations.review"]}><Reviews /></Need>} />
+              <Route path="pos" element={<Need caps={["sales.pos", "reports.group"]}><Pos /></Need>} />
+              <Route path="clients" element={<Need caps={["bookings.all", "bookings.outlet", "reports.group"]}><Clients /></Need>} />
+              <Route path="pricing" element={<Need caps={["catalog.manage", "pricing.approve"]}><Pricing /></Need>} />
+              <Route path="roster" element={<Need caps={["staff.manage", "staff.outlet"]}><Roster /></Need>} />
+              <Route path="attendance" element={<Need caps={["attendance.all", "attendance.outlet"]}><Attendance /></Need>} />
+              <Route path="approvals" element={<Need caps={["hr.approve_all", "hr.approve_outlet"]}><Approvals /></Need>} />
+              <Route path="hr" element={<Need caps={["hr.manage"]}><HrSettings /></Need>} />
+              <Route path="commission" element={<Need caps={["commission.rules"]}><Commission /></Need>} />
+              <Route path="payroll" element={<Need caps={["payroll.view"]}><Payroll /></Need>} />
+              <Route path="pins" element={<Need caps={["pins.hold", "pins.request"]}><Pins /></Need>} />
+              <Route path="outlets" element={<Need caps={["outlets.manage"]}><Outlets /></Need>} />
+              <Route path="users" element={<Need caps={["users.manage"]}><Users /></Need>} />
+              <Route path="reports" element={<Need caps={["reports.group", "reports.outlet"]}><Reports /></Need>} />
+              <Route path="audit" element={<Need caps={["audit.all", "audit.outlet"]}><Audit /></Need>} />
+              <Route path="me/day" element={<MyDay />} />
+              <Route path="me/clock" element={<Clock />} />
+              <Route path="me/clients" element={<MyClients />} />
+              <Route path="me/commission" element={<MyCommission />} />
+              <Route path="me/extra-hours" element={<ExtraHours />} />
+              <Route path="me/leave" element={<MyLeave />} />
+              <Route path="me/payslips" element={<MyPayslips />} />
+            </Route>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
+    </QueryClientProvider>
+  </React.StrictMode>,
+);

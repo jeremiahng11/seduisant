@@ -181,11 +181,12 @@ class OutletViewSet(viewsets.ModelViewSet):
 class UserSerializer(serializers.ModelSerializer):
     caps = serializers.SerializerMethodField()
     is_beautician = serializers.BooleanField(source="staff_profile.is_beautician", required=False)
+    password = serializers.CharField(write_only=True, required=False, min_length=8)
 
     class Meta:
         model = User
         fields = ["id", "name", "phone", "email", "staff_code", "role", "outlet", "is_active", "extra_caps",
-                  "revoked_caps", "caps", "is_beautician"]
+                  "revoked_caps", "caps", "is_beautician", "password"]
 
     def get_caps(self, u):
         return sorted(caps_for(u))
@@ -210,7 +211,8 @@ class UserSerializer(serializers.ModelSerializer):
         from people.models import StaffProfile
         beautician = data.pop("staff_profile", {}).get("is_beautician", data.get("role") == Role.STAFF)
         data["phone"] = normalise_phone(data["phone"])
-        user = User.objects.create_user(**data)
+        password = data.pop("password", None)
+        user = User.objects.create_user(data.pop("phone"), password, **data)
         if user.role != Role.CLIENT:
             StaffProfile.objects.create(user=user, is_beautician=beautician)
         audit.log("user.create", entity="User", entity_id=user.pk, after={"role": user.role, "outlet": user.outlet_id})
@@ -218,6 +220,8 @@ class UserSerializer(serializers.ModelSerializer):
 
     def update(self, user, data):
         sp = data.pop("staff_profile", None)
+        if data.get("password"):
+            user.set_password(data.pop("password"))
         before = {"role": user.role, "outlet": user.outlet_id, "extra": user.extra_caps, "active": user.is_active}
         user = super().update(user, data)
         if sp is not None and hasattr(user, "staff_profile"):
@@ -390,3 +394,36 @@ def health(request):
     with connection.cursor() as c:
         c.execute("SELECT 1")
     return Response({"ok": True})
+
+
+@api_view(["GET"])
+@permission_classes([HasCap.of("reports.group", "reports.outlet")])
+def sales_report(request):
+    """Sales only. Deliberately contains no salary, commission or payout figures (safe for Accounts)."""
+    from datetime import date
+
+    from sales.models import Invoice, InvoiceLine
+    u = request.user
+    d_from = date.fromisoformat(request.query_params.get("from"))
+    d_to = date.fromisoformat(request.query_params.get("to"))
+    inv = Invoice.objects.filter(status=Invoice.Status.PAID, paid_at__date__gte=d_from, paid_at__date__lte=d_to)
+    if not u.has_cap("reports.group"):
+        inv = inv.filter(outlet_id=u.outlet_id)
+    agg = inv.aggregate(g=Sum("total"), r=Sum("refunded"))
+    gross, refunded = agg["g"] or 0, agg["r"] or 0
+    app = inv.filter(channel=Invoice.Channel.APP).aggregate(s=Sum("total"))["s"] or 0
+    by_outlet = inv.values("outlet__name").annotate(a=Sum("total"), r=Sum("refunded")).order_by("-a")
+    lines = InvoiceLine.objects.filter(invoice__in=inv)
+    items = {}
+    for l in lines.select_related("service", "package", "product").only("qty", "unit_price", "refunded", "service__name",
+                                                                         "package__name", "product__name"):
+        k = l.item.name
+        q, a = items.get(k, (0, 0))
+        items[k] = (q + l.qty, a + l.unit_price * l.qty - l.refunded)
+    top = sorted(items.items(), key=lambda kv: kv[1][1], reverse=True)[:15]
+    return Response({
+        "gross": str(gross), "refunded": str(refunded), "net": str(gross - refunded),
+        "app_share": round(float(app) * 100 / float(gross)) if gross else 0,
+        "by_outlet": [{"name": r["outlet__name"], "amount": str((r["a"] or 0) - (r["r"] or 0))} for r in by_outlet],
+        "by_item": [{"name": k, "qty": q, "amount": str(a)} for k, (q, a) in top],
+    })

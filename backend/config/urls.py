@@ -53,6 +53,7 @@ api = [
     path("auth/refresh", TokenRefreshView.as_view()),
     path("me", core.me),
     path("dashboard", core.dashboard),
+    path("reports/sales", core.sales_report),
     path("health", core.health),
     path("pins/today", core.pins_today),
     path("pins/<int:outlet_id>/reveal", core.pin_reveal),
