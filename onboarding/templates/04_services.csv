@@ -1,0 +1,4 @@
+sku,name,category,duration_min,buffer_min,min_price,normal_price,max_price,service_points,outlet_codes,bookable_in_app,one_per_client,consent_required,description
+SVC-7DMMFU,7D MMFU,Lifting,90,15,268.00,268.00,598.00,3,JB;KL;SB,yes,no,yes,
+SVC-PEEL,Diamond Peel,Facial,60,10,128.00,148.00,198.00,1.5,ALL,yes,no,no,
+SVC-TRIAL,First Trial Facial,Facial,60,10,38.00,38.00,38.00,1,ALL,yes,yes,no,One per client

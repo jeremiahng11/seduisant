@@ -14,6 +14,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from core import audit, pins
+from core.cache import PublicCacheMixin, bump
 from core.errors import BusinessError
 from core.models import (AuditLog, Closure, DailyPin, Notification, OperatingHours, OtpCode, Outlet, PinRequest,
                          Role, Room, User)
@@ -146,7 +147,9 @@ class OutletPublicSerializer(serializers.ModelSerializer):
         fields = ["id", "code", "name", "address", "phone", "latitude", "longitude", "hours"]
 
 
-class OutletViewSet(viewsets.ModelViewSet):
+class OutletViewSet(PublicCacheMixin, viewsets.ModelViewSet):
+    cache_ns = "outlets"
+
     def get_queryset(self):
         qs = Outlet.objects.prefetch_related("hours", "rooms")
         u = self.request.user
@@ -173,7 +176,9 @@ class OutletViewSet(viewsets.ModelViewSet):
                 k: row.get(k) for k in ("is_open", "opens", "closes", "break_start", "break_end",
                                         "last_booking_minutes_before_close") if k in row})
         audit.log("outlet.hours", outlet=outlet, entity="Outlet", entity_id=outlet.pk, after=request.data)
-        cache.delete_pattern("avail:*") if hasattr(cache, "delete_pattern") else None
+        bump("outlets")
+        from bookings.services import bump_availability
+        bump_availability()
         return Response(OutletSerializer(outlet).data)
 
 

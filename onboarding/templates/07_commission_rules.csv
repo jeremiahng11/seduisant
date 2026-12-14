@@ -1,0 +1,5 @@
+scope,group_or_staff,item_type,item_sku,rate_percent,valid_from,valid_to
+STANDARD,,ANY,,5,2026-01-01,
+STANDARD,,PRODUCT,,8,2026-01-01,
+GROUP,Senior Beauticians,SERVICE,,6,2026-01-01,
+INDIVIDUAL,SJ-0020,SERVICE,SVC-7DMMFU,7,2026-01-01,

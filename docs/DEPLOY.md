@@ -1,0 +1,49 @@
+# Deploying to Render
+
+Everything is described in `render.yaml` (a Render Blueprint). Region: **Singapore**, the closest to Malaysia.
+
+## What gets created
+
+| Service | Type | Plan | Purpose |
+|---|---|---|---|
+| seduisant-api | Web service × 2 instances | 1 CPU / 2 GB | Django API: gunicorn 3 processes × 8 threads each |
+| seduisant-worker | Background worker | 0.5 CPU / 512 MB | Celery: SMS, push, reminders, auto-release |
+| seduisant-beat | Background worker | 0.5 CPU / 512 MB | Scheduler. **Always exactly 1 instance** |
+| seduisant-admin | Static site | free | Admin & staff console |
+| seduisant-app | Static site | free | Client PWA |
+| seduisant-redis | Key Value | 256 MB | Cache and job queue (private network only) |
+| seduisant-db | PostgreSQL 16 | 1 CPU / 2 GB | Database (private network only) |
+
+## Steps
+
+1. Render Dashboard → **New → Blueprint** → connect GitHub → pick `jeremiahng11/seduisant` → branch `main`.
+2. Render asks for the values marked `sync: false`:
+   - `CORS_ALLOWED_ORIGINS` (API): the two static-site URLs, comma separated, e.g. `https://seduisant-admin.onrender.com,https://seduisant-app.onrender.com`.
+   - `VITE_API_URL` (both static sites): the API URL, e.g. `https://seduisant-api.onrender.com`.
+   - `AWS_*`: an S3 or Cloudflare R2 bucket for selfies, MC slips and product photos. Leave blank to start. Files then go to the instance disk, which is wiped on every deploy, so set a bucket up before go-live.
+3. Click **Apply**. The first build takes about 5 minutes. Migrations run automatically before each API deploy (`preDeployCommand`).
+4. Create the Owner account, which is the only account that can see salaries. Open the **seduisant-api → Shell** tab:
+   ```bash
+   python manage.py createsuperuser        # phone +60…, name, password → created as role OWNER
+   ```
+5. Load the client's data, dry run first:
+   ```bash
+   python manage.py import_data /path/to/data --dry-run
+   python manage.py import_data /path/to/data
+   ```
+   (Upload the CSVs to the shell, or run the command from your own machine with `DATABASE_URL` set to the database's *external* URL. External access is blocked by `ipAllowList: []`, so add your IP temporarily if needed.)
+6. Custom domains (optional): add `admin.seduisant.com`, `app.seduisant.com` and `api.seduisant.com` in each service's **Settings → Custom Domains**. Then add the API domain to `ALLOWED_HOSTS` and update `CORS_ALLOWED_ORIGINS` and `VITE_API_URL`.
+
+## Before go-live
+
+- [ ] Turn on database backups and point-in-time recovery in the Postgres settings.
+- [ ] Set up a media bucket (`AWS_*`).
+- [ ] Payment gateway credentials → `PAYMENT_PROVIDER`.
+- [ ] SMS provider. `OTP_DEV_ECHO` stays `0` in production.
+- [ ] Remove any demo accounts. Never run `seed_demo` on production.
+- [ ] Delete `03_staff_hr_private.csv` everywhere after import.
+
+## Scaling
+
+- More traffic: raise `numInstances` on seduisant-api (or switch it to autoscaling). Keep `instances × WEB_CONCURRENCY × DB_POOL_MAX` below the database connection limit, or enable `connectionPool: pgbouncer` on the database.
+- Heavier reports: move the database up one plan. This needs no code change.

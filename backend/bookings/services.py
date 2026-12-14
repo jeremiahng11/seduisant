@@ -39,8 +39,9 @@ def _day_window(outlet, day):
     return hours, datetime.combine(day, opens, tzinfo=_tz()), datetime.combine(day, closes, tzinfo=_tz())
 
 
-def staff_window(staff, outlet, day, outlet_open, outlet_close):
-    shift = Shift.objects.filter(staff=staff, date=day).first()
+def staff_window(staff, outlet, day, outlet_open, outlet_close, shift="unset"):
+    if shift == "unset":
+        shift = Shift.objects.filter(staff=staff, date=day).first()
     if shift is None:
         # No roster entry: home-outlet staff work outlet hours (keeps booking usable before rosters are set).
         return (outlet_open, outlet_close) if staff.user.outlet_id == outlet.pk else None
@@ -65,8 +66,23 @@ def qualified_staff(outlet, service):
     return [s for s in base.filter(Q(qualified_services=service) | Q(qualified_services__isnull=True)).distinct()]
 
 
+def bump_availability():
+    """Invalidate cached availability after any booking change."""
+    from django.core.cache import cache
+    try:
+        cache.incr("avail:ver")
+    except ValueError:
+        cache.set("avail:ver", 1, None)
+
+
 def availability(outlet, service, day, therapist=None, now=None):
-    """Return [{"time": "HH:MM", "staff": [ids]}] of bookable start times."""
+    """Return [{"time": "HH:MM", "staff": [ids]}] of bookable start times. Cached briefly; 4 queries regardless of staff count."""
+    from django.core.cache import cache
+    key = f"avail:{cache.get('avail:ver', 0)}:{outlet.pk}:{service.pk}:{day}:{getattr(therapist, 'pk', 0)}"
+    if now is None:
+        hit = cache.get(key)
+        if hit is not None:
+            return [x for x in hit if datetime.fromisoformat(x["start"]) > timezone.now()]
     now = now or timezone.now()
     win = _day_window(outlet, day)
     if not win:
@@ -80,23 +96,33 @@ def availability(outlet, service, day, therapist=None, now=None):
     if hours.break_start and hours.break_end:
         br = (datetime.combine(day, hours.break_start, tzinfo=_tz()), datetime.combine(day, hours.break_end, tzinfo=_tz()))
     staff_list = [therapist] if therapist else qualified_staff(outlet, service)
+    ids = [s.pk for s in staff_list]
+    shifts = {sh.staff_id: sh for sh in Shift.objects.filter(staff_id__in=ids, date=day)}
+    d0 = datetime.combine(day, time.min, tzinfo=_tz())
+    busy = {}
+    for a in Appointment.objects.filter(Q(performer_id__in=ids) | Q(performer__isnull=True, therapist_id__in=ids),
+                                        status__in=Appointment.ACTIVE, start__gte=d0,
+                                        start__lt=d0 + timedelta(days=1)).only("start", "end", "performer_id", "therapist_id"):
+        busy.setdefault(a.performer_id or a.therapist_id, []).append((a.start, a.end))
     slots = {}
     for st in staff_list:
-        sw = staff_window(st, outlet, day, o_open, o_close)
+        sw = staff_window(st, outlet, day, o_open, o_close, shifts.get(st.pk))
         if not sw:
             continue
-        busy = busy_intervals(st, day)
+        mine = busy.get(st.pk, [])
         t = sw[0]
         while t <= min(last_start, sw[1] - need):
             end = t + need
-            clash = any(t < b_end + buffer and b_start < end + buffer for b_start, b_end in busy)
+            clash = any(t < b_end + buffer and b_start < end + buffer for b_start, b_end in mine)
             if br and t < br[1] and br[0] < end:
                 clash = True
             if t > now and not clash:
                 slots.setdefault(t, []).append(st.pk)
             t += step
-    return [{"time": timezone.localtime(k).strftime("%H:%M"), "start": k.isoformat(), "staff": v}
-            for k, v in sorted(slots.items())]
+    out = [{"time": timezone.localtime(k).strftime("%H:%M"), "start": k.isoformat(), "staff": v}
+           for k, v in sorted(slots.items())]
+    cache.set(key, out, 20)
+    return out
 
 
 def _assert_free(staff, start, end, exclude_id=None):
@@ -162,6 +188,7 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
     for svc, bal in services:
         AppointmentItem.objects.create(appointment=appt, service=svc, package_balance=bal,
                                        price=Decimal("0") if bal else svc.normal_price, service_points=svc.service_points)
+    transaction.on_commit(bump_availability)
     audit.log("booking.create", actor=by, outlet=outlet, entity="Appointment", entity_id=appt.pk,
               after={"start": start, "status": status, "same_day": same_day, "amount": amount},
               pin_used=same_day and not by.has_cap("bookings.all"))
@@ -230,6 +257,7 @@ def cancel_booking(appt, by, reason, pin=None):
                 inv.refunded = inv.total
                 inv.save(update_fields=["refunded"])
                 Client.objects.filter(pk=appt.client_id).update(wallet_balance=F("wallet_balance") + left)
+    transaction.on_commit(bump_availability)
     audit.log("booking.cancel", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
               before={"status": before}, after={"reason": reason, "authorisation": how}, pin_used=how == "pin")
     if by.role != Role.CLIENT:
@@ -255,6 +283,7 @@ def reschedule(appt, by, new_start, pin=None, therapist=None):
     before = {"start": appt.start, "therapist": appt.therapist_id}
     appt.start, appt.end, appt.therapist = new_start, new_start + dur, therapist
     appt.save(update_fields=["start", "end", "therapist"])
+    transaction.on_commit(bump_availability)
     audit.log("booking.reschedule", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
               before=before, after={"start": new_start, "therapist": therapist.pk}, pin_used=how == "pin")
     return appt
@@ -274,6 +303,7 @@ def assign_standin(appt, standin, by, pin=None):
     appt.performer, appt.standin_requested = standin, False
     appt.save(update_fields=["performer", "standin_requested"])
     LineCredit.objects.filter(line__invoice__appointment=appt, line__item_type="SERVICE", staff=old).update(staff=standin)
+    transaction.on_commit(bump_availability)
     audit.log("booking.standin", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
               before={"performer": old.pk}, after={"performer": standin.pk, "authorisation": how})
     notify(standin.user, "standin", "You're covering a booking", f"{appt.code} · {timezone.localtime(appt.start):%a %d %b %H:%M}")
@@ -450,6 +480,7 @@ def release_unpaid():
     for a in Appointment.objects.filter(status=S.AWAITING_PAYMENT, payment_due_at__lt=timezone.now()).select_related("client__user"):
         Appointment.objects.filter(pk=a.pk, status=S.AWAITING_PAYMENT).update(status=S.RELEASED)
         audit.log("booking.released", entity="Appointment", entity_id=a.pk, outlet=a.outlet_id)
+        bump_availability()
         if a.source == Appointment.Source.STAFF:
             notify(a.client.user, "booking_released", "Booking released", "It was not paid in time.", appointment=a.pk)
         n += 1

@@ -193,3 +193,17 @@ def test_audit_chain_and_append_only(hq):
     assert ok, bad
     with pytest.raises(Exception):
         AuditLog.objects.filter(pk=e.pk).update(action="tampered")
+
+
+def test_availability_cache_drops_a_slot_once_booked(tess, jb, cindy, svc, settings):
+    from django.db import transaction
+    day = at(9, 12).date()
+    s = svc["EY-002"]
+    first = bk.availability(jb, s, day, cindy.staff_profile)
+    slot = next(x for x in first if x["time"] == "12:00")
+    with transaction.atomic():
+        bk.create_booking(client=tess.client, outlet=jb, therapist=cindy.staff_profile, start=at(9, 12),
+                          items=[{"service_id": s.pk}], by=tess)
+    bk.bump_availability()  # on_commit does this in production; the test transaction never commits
+    again = [x["time"] for x in bk.availability(jb, s, day, cindy.staff_profile)]
+    assert slot["time"] not in again

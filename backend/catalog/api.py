@@ -1,4 +1,3 @@
-from django.core.cache import cache
 from django.utils import timezone
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
@@ -7,6 +6,7 @@ from rest_framework.response import Response
 
 from catalog.models import Category, Package, Product, PromoCampaign, PromoItem, Service, Stock
 from core import audit
+from core.cache import PublicCacheMixin, bump
 from core.permissions import HasCap
 
 PRICE_FIELDS = ["normal_price", "min_price", "max_price"]
@@ -27,7 +27,7 @@ class PricedSerializer(serializers.ModelSerializer):
         after = {f: str(getattr(obj, f)) for f in PRICE_FIELDS}
         if before != after:
             audit.log("catalog.price_change", entity=obj.__class__.__name__, entity_id=obj.pk, before=before, after=after)
-        cache.delete("catalog:public")
+        bump("catalog")
         return obj
 
 
@@ -76,7 +76,7 @@ class PublicProductSerializer(serializers.ModelSerializer):
         fields = ["id", "name", "brand", "normal_price", "outlets"]
 
 
-class CatalogViewSet(viewsets.ModelViewSet):
+class CatalogViewSet(PublicCacheMixin, viewsets.ModelViewSet):
     public_serializer = None
     filterset_fields = ["is_active"]
 
