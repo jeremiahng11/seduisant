@@ -21,3 +21,4 @@ dist/
 # Real client data (contains salaries / personal data) — never commit
 onboarding/data/
 *.private.csv
+.vite/
