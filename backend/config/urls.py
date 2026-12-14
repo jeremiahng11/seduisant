@@ -52,6 +52,7 @@ api = [
     path("auth/otp/verify", core.otp_verify),
     path("auth/refresh", TokenRefreshView.as_view()),
     path("me", core.me),
+    path("me/client", people.my_profile),
     path("dashboard", core.dashboard),
     path("reports/sales", core.sales_report),
     path("health", core.health),

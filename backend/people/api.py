@@ -1,12 +1,12 @@
 from django.db.models import Q
 from rest_framework import mixins, serializers, viewsets
-from rest_framework.decorators import action
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 
 from core import audit
 from core.errors import BusinessError
 from core.models import Role
-from core.permissions import HasCap, IsInternal
+from core.permissions import HasCap, IsClient, IsInternal
 from people.models import Assignment, Client, CommissionGroup, PackageBalance, Shift, StaffProfile
 
 
@@ -191,3 +191,13 @@ class CommissionGroupViewSet(viewsets.ModelViewSet):
             fields = "__all__"
 
     serializer_class = _S
+
+
+@api_view(["GET"])
+@permission_classes([IsClient])
+def my_profile(request):
+    """Client's own wallet, points and package balances."""
+    c = request.user.client
+    pkgs = c.packages.select_related("service").order_by("expires")
+    return Response({"code": c.code, "tier": c.tier, "wallet_balance": str(c.wallet_balance), "points": c.points,
+                     "packages": PackageBalanceSerializer(pkgs, many=True).data})
