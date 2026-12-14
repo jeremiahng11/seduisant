@@ -1,0 +1,72 @@
+from django.conf import settings
+from django.conf.urls.static import static
+from django.contrib import admin
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+from rest_framework_simplejwt.views import TokenRefreshView
+
+from bookings import api as bookings
+from catalog import api as catalog
+from compensation import api as comp
+from core import api as core
+from people import api as people
+from sales import api as sales
+from workforce import api as wf
+
+r = DefaultRouter(trailing_slash=False)
+r.register("outlets", core.OutletViewSet, basename="outlet")
+r.register("users", core.UserViewSet, basename="user")
+r.register("pin-requests", core.PinRequestViewSet, basename="pinrequest")
+r.register("notifications", core.NotificationViewSet, basename="notification")
+r.register("audit", core.AuditViewSet, basename="audit")
+r.register("categories", catalog.CategoryViewSet, basename="category")
+r.register("services", catalog.ServiceViewSet, basename="service")
+r.register("packages", catalog.PackageViewSet, basename="package")
+r.register("products", catalog.ProductViewSet, basename="product")
+r.register("promos", catalog.PromoViewSet, basename="promo")
+r.register("staff", people.StaffViewSet, basename="staff")
+r.register("clients", people.ClientViewSet, basename="client")
+r.register("shifts", people.ShiftViewSet, basename="shift")
+r.register("assignments", people.AssignmentViewSet, basename="assignment")
+r.register("commission-groups", people.CommissionGroupViewSet, basename="commissiongroup")
+r.register("appointments", bookings.AppointmentViewSet, basename="appointment")
+r.register("invoices", sales.InvoiceViewSet, basename="invoice")
+r.register("price-overrides", sales.PriceOverrideViewSet, basename="priceoverride")
+r.register("attendance", wf.AttendanceViewSet, basename="attendance")
+r.register("attendance-corrections", wf.CorrectionViewSet, basename="correction")
+r.register("devices", wf.DeviceViewSet, basename="device")
+r.register("leave-types", wf.LeaveTypeViewSet, basename="leavetype")
+r.register("leave", wf.LeaveViewSet, basename="leave")
+r.register("extra-hours", wf.ExtraHoursViewSet, basename="extrahours")
+r.register("time-off", wf.TimeOffViewSet, basename="timeoff")
+r.register("hr/extra-hours-permissions", wf.ExtraHoursPermissionViewSet, basename="ehpermission")
+r.register("commission/rules", comp.RuleViewSet, basename="commissionrule")
+r.register("commission/targets", comp.TargetViewSet, basename="target")
+r.register("commission/statements", comp.StatementViewSet, basename="statement")
+r.register("payroll/salaries", comp.SalaryViewSet, basename="salary")
+r.register("payroll/payslips", comp.PayslipViewSet, basename="payslip")
+r.register("payroll/items", comp.PayItemViewSet, basename="payitem")
+
+api = [
+    path("auth/otp/request", core.otp_request),
+    path("auth/otp/verify", core.otp_verify),
+    path("auth/refresh", TokenRefreshView.as_view()),
+    path("me", core.me),
+    path("dashboard", core.dashboard),
+    path("health", core.health),
+    path("pins/today", core.pins_today),
+    path("pins/<int:outlet_id>/reveal", core.pin_reveal),
+    path("pins/<int:outlet_id>/regenerate", core.pin_regenerate),
+    path("availability", bookings.availability),
+    path("attendance/kiosk", wf.kiosk),
+    path("attendance/clock", wf.clock),
+    path("commission/calculator", comp.calculator),
+    path("", include(r.urls)),
+]
+
+urlpatterns = [
+    path("admin/", admin.site.urls),
+    path("api/", include(api)),
+]
+if settings.DEBUG:
+    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

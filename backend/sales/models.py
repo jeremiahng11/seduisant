@@ -1,0 +1,135 @@
+from decimal import Decimal
+
+from django.db import models
+
+
+class Invoice(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT"
+        NEEDS_APPROVAL = "NEEDS_APPROVAL", "Price below minimum — awaiting approval"
+        UNPAID = "UNPAID"
+        PAID = "PAID"
+        VOID = "VOID"
+
+    class Channel(models.TextChoices):
+        APP = "APP", "Client app"
+        POS = "POS", "Outlet POS"
+        ESHOP = "ESHOP", "e-Shop"
+
+    code = models.CharField(max_length=24, unique=True)
+    outlet = models.ForeignKey("core.Outlet", on_delete=models.PROTECT, related_name="invoices")
+    client = models.ForeignKey("people.Client", null=True, blank=True, on_delete=models.PROTECT, related_name="invoices")
+    appointment = models.ForeignKey("bookings.Appointment", null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="invoices")
+    channel = models.CharField(max_length=5, choices=Channel.choices)
+    status = models.CharField(max_length=15, choices=Status.choices, default=Status.DRAFT, db_index=True)
+    total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
+    refunded = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
+    created_by = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    paid_at = models.DateTimeField(null=True, blank=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["outlet", "paid_at"])]
+
+
+class InvoiceLine(models.Model):
+    class ItemType(models.TextChoices):
+        SERVICE = "SERVICE"
+        PACKAGE = "PACKAGE"
+        PRODUCT = "PRODUCT"
+
+    class PriceStatus(models.TextChoices):
+        OK = "OK", "Within approved range"
+        PROMO = "PROMO", "Authorised promotional price"
+        NEEDS_APPROVAL = "NEEDS_APPROVAL", "Below minimum — awaiting management approval"
+        APPROVED = "APPROVED", "Below minimum — approved by management"
+
+    invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name="lines")
+    item_type = models.CharField(max_length=8, choices=ItemType.choices)
+    service = models.ForeignKey("catalog.Service", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    package = models.ForeignKey("catalog.Package", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    product = models.ForeignKey("catalog.Product", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    qty = models.PositiveSmallIntegerField(default=1)
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+    min_price = models.DecimalField(max_digits=10, decimal_places=2, help_text="Snapshot at time of sale")
+    max_price = models.DecimalField(max_digits=10, decimal_places=2)
+    promo_campaign = models.ForeignKey("catalog.PromoCampaign", null=True, blank=True, on_delete=models.PROTECT,
+                                       related_name="+")
+    price_status = models.CharField(max_length=15, choices=PriceStatus.choices, default=PriceStatus.OK)
+    refunded = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"))
+
+    @property
+    def amount(self):
+        return self.unit_price * self.qty
+
+    @property
+    def item(self):
+        return self.service or self.package or self.product
+
+
+class LineCredit(models.Model):
+    """Which staff get sales credit for a line (split up to 3 ways)."""
+
+    line = models.ForeignKey(InvoiceLine, on_delete=models.CASCADE, related_name="credits")
+    staff = models.ForeignKey("people.StaffProfile", on_delete=models.PROTECT, related_name="credits")
+    share = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("100"))
+
+    class Meta:
+        indexes = [models.Index(fields=["staff"])]
+
+
+class PriceOverrideRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING"
+        APPROVED = "APPROVED"
+        DECLINED = "DECLINED"
+
+    line = models.OneToOneField(InvoiceLine, on_delete=models.CASCADE, related_name="override")
+    requested_by = models.ForeignKey("core.User", on_delete=models.PROTECT, related_name="+")
+    requested_price = models.DecimalField(max_digits=10, decimal_places=2)
+    reason = models.CharField(max_length=200)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING, db_index=True)
+    decided_by = models.ForeignKey("core.User", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Payment(models.Model):
+    class Method(models.TextChoices):
+        FPX = "FPX"
+        CARD = "CARD"
+        EWALLET = "EWALLET"
+        DUITNOW = "DUITNOW"
+        CASH = "CASH"
+        WALLET = "WALLET", "Client wallet"
+        PACKAGE = "PACKAGE", "Package session"
+
+    invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name="payments")
+    method = models.CharField(max_length=8, choices=Method.choices)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    provider_ref = models.CharField(max_length=80, blank=True)
+    at = models.DateTimeField(auto_now_add=True)
+
+
+class Refund(models.Model):
+    class Method(models.TextChoices):
+        WALLET = "WALLET", "Client wallet"
+        ORIGINAL = "ORIGINAL", "Original payment method"
+
+    invoice = models.ForeignKey(Invoice, on_delete=models.PROTECT, related_name="refunds")
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    method = models.CharField(max_length=8, choices=Method.choices)
+    reason = models.CharField(max_length=200)
+    authorised_by = models.ForeignKey("core.User", on_delete=models.PROTECT, related_name="+")
+    authorisation = models.CharField(max_length=10, help_text="direct (HQ) or pin")
+    is_full = models.BooleanField(default=False)
+    at = models.DateTimeField(auto_now_add=True)
+
+
+class RefundLine(models.Model):
+    refund = models.ForeignKey(Refund, on_delete=models.CASCADE, related_name="lines")
+    line = models.ForeignKey(InvoiceLine, on_delete=models.PROTECT, related_name="refund_lines")
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    return_sessions = models.PositiveSmallIntegerField(default=0)

@@ -1,0 +1,456 @@
+"""Booking lifecycle, availability, stand-ins and the Dual Confirmation flow."""
+import secrets
+from datetime import datetime, time, timedelta
+from decimal import Decimal
+
+from django.db import transaction
+from django.db.models import F, Q
+from django.utils import timezone
+
+from bookings.models import Appointment, AppointmentItem, TreatmentConfirmation
+from catalog.models import Service
+from core import audit, conf, pins
+from core.errors import BusinessError
+from core.models import Closure, OperatingHours, Role, User
+from core.notify import notify
+from people.models import PackageBalance, SessionLedger, Shift, StaffProfile
+
+S = Appointment.Status
+
+
+def _tz():
+    return timezone.get_current_timezone()
+
+
+def _code():
+    return f"A{timezone.localdate():%y%m%d}{secrets.token_hex(2).upper()}"
+
+
+# =====================================================================
+# Availability
+# =====================================================================
+def _day_window(outlet, day):
+    closure = Closure.objects.filter(outlet=outlet, date=day).first()
+    hours = OperatingHours.objects.filter(outlet=outlet, weekday=day.weekday()).first()
+    if not hours or not hours.is_open or (closure and not closure.opens):
+        return None
+    opens = closure.opens if closure else hours.opens
+    closes = closure.closes if closure else hours.closes
+    return hours, datetime.combine(day, opens, tzinfo=_tz()), datetime.combine(day, closes, tzinfo=_tz())
+
+
+def staff_window(staff, outlet, day, outlet_open, outlet_close):
+    shift = Shift.objects.filter(staff=staff, date=day).first()
+    if shift is None:
+        # No roster entry: home-outlet staff work outlet hours (keeps booking usable before rosters are set).
+        return (outlet_open, outlet_close) if staff.user.outlet_id == outlet.pk else None
+    if shift.kind not in (Shift.Kind.WORK, Shift.Kind.STAND_IN) or shift.outlet_id != outlet.pk:
+        return None
+    return (max(outlet_open, datetime.combine(day, shift.start, tzinfo=_tz())),
+            min(outlet_close, datetime.combine(day, shift.end, tzinfo=_tz())))
+
+
+def busy_intervals(staff, day, exclude_id=None):
+    start = datetime.combine(day, time.min, tzinfo=_tz())
+    qs = Appointment.objects.filter(
+        Q(performer=staff) | Q(performer__isnull=True, therapist=staff),
+        status__in=Appointment.ACTIVE, start__gte=start, start__lt=start + timedelta(days=1))
+    if exclude_id:
+        qs = qs.exclude(pk=exclude_id)
+    return [(a.start, a.end) for a in qs.only("start", "end")]
+
+
+def qualified_staff(outlet, service):
+    base = StaffProfile.objects.filter(is_beautician=True, user__is_active=True).select_related("user")
+    return [s for s in base.filter(Q(qualified_services=service) | Q(qualified_services__isnull=True)).distinct()]
+
+
+def availability(outlet, service, day, therapist=None, now=None):
+    """Return [{"time": "HH:MM", "staff": [ids]}] of bookable start times."""
+    now = now or timezone.now()
+    win = _day_window(outlet, day)
+    if not win:
+        return []
+    hours, o_open, o_close = win
+    last_start = o_close - timedelta(minutes=hours.last_booking_minutes_before_close)
+    need = timedelta(minutes=service.duration_min)
+    buffer = timedelta(minutes=service.buffer_min or outlet.buffer_minutes)
+    step = timedelta(minutes=outlet.slot_minutes)
+    br = None
+    if hours.break_start and hours.break_end:
+        br = (datetime.combine(day, hours.break_start, tzinfo=_tz()), datetime.combine(day, hours.break_end, tzinfo=_tz()))
+    staff_list = [therapist] if therapist else qualified_staff(outlet, service)
+    slots = {}
+    for st in staff_list:
+        sw = staff_window(st, outlet, day, o_open, o_close)
+        if not sw:
+            continue
+        busy = busy_intervals(st, day)
+        t = sw[0]
+        while t <= min(last_start, sw[1] - need):
+            end = t + need
+            clash = any(t < b_end + buffer and b_start < end + buffer for b_start, b_end in busy)
+            if br and t < br[1] and br[0] < end:
+                clash = True
+            if t > now and not clash:
+                slots.setdefault(t, []).append(st.pk)
+            t += step
+    return [{"time": timezone.localtime(k).strftime("%H:%M"), "start": k.isoformat(), "staff": v}
+            for k, v in sorted(slots.items())]
+
+
+def _assert_free(staff, start, end, exclude_id=None):
+    buffer = timedelta(minutes=10)
+    for b_start, b_end in busy_intervals(staff, timezone.localtime(start).date(), exclude_id):
+        if start < b_end + buffer and b_start < end + buffer:
+            raise BusinessError("slot_taken", f"{staff.user.name} is not free at that time", 409)
+
+
+# =====================================================================
+# Create, pay, cancel, reschedule
+# =====================================================================
+@transaction.atomic
+def create_booking(*, client, outlet, therapist, start, items, by, pin=None, standin_requested=False, notes=""):
+    """items: [{"service_id", "package_balance_id"?}]. Client bookings can never be same-day."""
+    is_staff = by.role != Role.CLIENT
+    start = timezone.localtime(start)
+    today = timezone.localdate()
+    if start <= timezone.now():
+        raise BusinessError("in_past", "That time has already passed")
+    same_day = start.date() == today
+    if same_day and not is_staff:
+        raise BusinessError("no_same_day", "Same-day bookings are made by the outlet. Please call or WhatsApp us.")
+    if same_day:
+        pins.authorise(by, outlet.pk, pin, "bookings.all", "same_day_booking")
+    if is_staff and not (by.has_cap("bookings.all") or (by.has_cap("bookings.outlet") and by.outlet_id == outlet.pk)
+                         or by.has_cap("bookings.own")):
+        raise BusinessError("forbidden", "You cannot book at this outlet", 403)
+
+    StaffProfile.objects.select_for_update().get(pk=therapist.pk)  # serialise bookings for this beautician
+    services, total_min, amount = [], 0, Decimal("0")
+    for it in items:
+        svc = Service.objects.get(pk=it["service_id"], is_active=True)
+        if not svc.outlets.filter(pk=outlet.pk).exists():
+            raise BusinessError("not_at_outlet", f"{svc.name} is not offered at {outlet.name}")
+        if not is_staff and not svc.bookable_in_app:
+            raise BusinessError("consult_only", f"{svc.name} is booked after a consultation")
+        bal = None
+        if it.get("package_balance_id"):
+            bal = PackageBalance.objects.select_for_update().get(pk=it["package_balance_id"], client=client, service=svc)
+            if bal.sessions_left < 1 or (bal.expires and bal.expires < start.date()):
+                raise BusinessError("no_sessions", f"No sessions left on your {svc.name} package")
+        services.append((svc, bal))
+        total_min += svc.duration_min
+        if not bal:
+            amount += svc.normal_price
+    end = start + timedelta(minutes=total_min)
+    _assert_free(therapist, start, end)
+
+    if amount == 0:
+        status, due = S.CONFIRMED, None
+    elif is_staff:
+        release = start - timedelta(days=int(conf.get("STAFF_BOOKING_RELEASE_DAYS")))
+        due = max(release, min(timezone.now() + timedelta(hours=2), start))
+        status = S.AWAITING_PAYMENT
+    else:
+        status, due = S.AWAITING_PAYMENT, timezone.now() + timedelta(minutes=int(conf.get("CLIENT_PAYMENT_HOLD_MINUTES")))
+    appt = Appointment.objects.create(
+        code=_code(), client=client, outlet=outlet, therapist=therapist, start=start, end=end, status=status,
+        source=Appointment.Source.STAFF if is_staff else Appointment.Source.APP, created_by=by, same_day=same_day,
+        amount_due=amount, payment_due_at=due, paid_at=timezone.now() if amount == 0 else None,
+        standin_requested=standin_requested, notes=notes[:500])
+    for svc, bal in services:
+        AppointmentItem.objects.create(appointment=appt, service=svc, package_balance=bal,
+                                       price=Decimal("0") if bal else svc.normal_price, service_points=svc.service_points)
+    audit.log("booking.create", actor=by, outlet=outlet, entity="Appointment", entity_id=appt.pk,
+              after={"start": start, "status": status, "same_day": same_day, "amount": amount},
+              pin_used=same_day and not by.has_cap("bookings.all"))
+    if is_staff and status == S.AWAITING_PAYMENT:
+        notify(client.user, "payment_request", "Please pay to confirm your booking",
+               f"{outlet.name} · {start:%a %d %b, %I:%M %p} · RM {amount}", appointment=appt.pk)
+    return appt
+
+
+@transaction.atomic
+def pay_booking(appt, by, method="FPX", provider_ref=""):
+    """Client pays (or staff records payment). Creates the invoice and confirms the slot."""
+    from sales import services as sales
+    appt = Appointment.objects.select_for_update().get(pk=appt.pk)
+    if appt.status != S.AWAITING_PAYMENT:
+        raise BusinessError("not_awaiting_payment", "This booking is not waiting for payment")
+    if appt.payment_due_at and appt.payment_due_at < timezone.now() and appt.source == Appointment.Source.APP:
+        raise BusinessError("hold_expired", "Your slot hold expired. Please choose the time again.", 410)
+    lines = [{"item_type": "SERVICE", "item_id": i.service_id, "qty": 1, "unit_price": i.price,
+              "credits": [{"staff_id": appt.doer.pk, "share": 100}]}
+             for i in appt.items.filter(package_balance__isnull=True)]
+    inv = sales.create_invoice(outlet=appt.outlet, client=appt.client, channel="APP" if by.role == Role.CLIENT else "POS",
+                               lines=lines, by=by, appointment=appt)
+    sales.mark_paid(inv, method, inv.total, provider_ref, by=by)
+    appt.status, appt.paid_at = S.CONFIRMED, timezone.now()
+    appt.save(update_fields=["status", "paid_at"])
+    audit.log("booking.paid", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk)
+    notify(appt.client.user, "booking_confirmed", "You're confirmed!",
+           f"{timezone.localtime(appt.start):%a %d %b, %I:%M %p} at {appt.outlet.name}", appointment=appt.pk)
+    return appt
+
+
+def _staff_change_allowed(by, appt, pin, action):
+    if by.role == Role.CLIENT:
+        if appt.client.user_id != by.pk:
+            raise BusinessError("forbidden", "Not your booking", 403)
+        hours = int(conf.get("FREE_CHANGE_HOURS"))
+        if appt.start - timezone.now() < timedelta(hours=hours):
+            raise BusinessError("too_late", f"Changes within {hours} hours must be made by the outlet")
+        return "policy"
+    if not (by.has_cap("bookings.all") or (by.has_cap("bookings.outlet") and by.outlet_id == appt.outlet_id)):
+        raise BusinessError("forbidden", "Not your outlet", 403)
+    return pins.authorise(by, appt.outlet_id, pin, "bookings.all", action, "Appointment", appt.pk)
+
+
+@transaction.atomic
+def cancel_booking(appt, by, reason, pin=None):
+    from people.models import Client
+    from sales.models import Invoice, Refund
+    appt = Appointment.objects.select_for_update().get(pk=appt.pk)
+    if appt.status not in (S.AWAITING_PAYMENT, S.CONFIRMED):
+        raise BusinessError("cannot_cancel", "This booking can no longer be cancelled")
+    how = _staff_change_allowed(by, appt, pin, "cancel")
+    before = appt.status
+    appt.status, appt.cancelled_at, appt.cancel_reason = S.CANCELLED, timezone.now(), reason[:200]
+    appt.save(update_fields=["status", "cancelled_at", "cancel_reason"])
+    if how == "policy":  # client cancelling in time: paid amount back to wallet automatically
+        for inv in appt.invoices.filter(status=Invoice.Status.PAID):
+            left = inv.total - inv.refunded
+            if left > 0:
+                Refund.objects.create(invoice=inv, amount=left, method=Refund.Method.WALLET, reason="Client cancelled in time",
+                                      authorised_by=by, authorisation="policy", is_full=True)
+                for line in inv.lines.all():
+                    line.refunded = line.amount
+                    line.save(update_fields=["refunded"])
+                inv.refunded = inv.total
+                inv.save(update_fields=["refunded"])
+                Client.objects.filter(pk=appt.client_id).update(wallet_balance=F("wallet_balance") + left)
+    audit.log("booking.cancel", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
+              before={"status": before}, after={"reason": reason, "authorisation": how}, pin_used=how == "pin")
+    if by.role != Role.CLIENT:
+        notify(appt.client.user, "booking_cancelled", "Your booking was cancelled", reason, appointment=appt.pk)
+    return appt
+
+
+@transaction.atomic
+def reschedule(appt, by, new_start, pin=None, therapist=None):
+    appt = Appointment.objects.select_for_update().get(pk=appt.pk)
+    if appt.status not in (S.AWAITING_PAYMENT, S.CONFIRMED):
+        raise BusinessError("cannot_change", "This booking can no longer be changed")
+    how = _staff_change_allowed(by, appt, pin, "reschedule")
+    new_start = timezone.localtime(new_start)
+    if by.role == Role.CLIENT and new_start.date() <= timezone.localdate():
+        raise BusinessError("no_same_day", "Same-day bookings are made by the outlet")
+    if new_start.date() == timezone.localdate() and how == "policy":
+        raise BusinessError("no_same_day", "Same-day changes are made by the outlet")
+    therapist = therapist or appt.therapist
+    StaffProfile.objects.select_for_update().get(pk=therapist.pk)
+    dur = appt.end - appt.start
+    _assert_free(therapist, new_start, new_start + dur, exclude_id=appt.pk)
+    before = {"start": appt.start, "therapist": appt.therapist_id}
+    appt.start, appt.end, appt.therapist = new_start, new_start + dur, therapist
+    appt.save(update_fields=["start", "end", "therapist"])
+    audit.log("booking.reschedule", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
+              before=before, after={"start": new_start, "therapist": therapist.pk}, pin_used=how == "pin")
+    return appt
+
+
+@transaction.atomic
+def assign_standin(appt, standin, by, pin=None):
+    """Stand-in performs the treatment; commission and service points follow the performer."""
+    from sales.models import LineCredit
+    appt = Appointment.objects.select_for_update().get(pk=appt.pk)
+    if not (by.has_cap("bookings.all") or (by.has_cap("staff.outlet") and by.outlet_id == appt.outlet_id)):
+        raise BusinessError("forbidden", "Only the outlet manager or HQ can assign a stand-in", 403)
+    how = pins.authorise(by, appt.outlet_id, pin, "bookings.all", "assign_standin", "Appointment", appt.pk)
+    StaffProfile.objects.select_for_update().get(pk=standin.pk)
+    _assert_free(standin, appt.start, appt.end, exclude_id=appt.pk)
+    old = appt.doer
+    appt.performer, appt.standin_requested = standin, False
+    appt.save(update_fields=["performer", "standin_requested"])
+    LineCredit.objects.filter(line__invoice__appointment=appt, line__item_type="SERVICE", staff=old).update(staff=standin)
+    audit.log("booking.standin", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
+              before={"performer": old.pk}, after={"performer": standin.pk, "authorisation": how})
+    notify(standin.user, "standin", "You're covering a booking", f"{appt.code} · {timezone.localtime(appt.start):%a %d %b %H:%M}")
+    notify(appt.client.user, "standin", "Your therapist has changed",
+           f"{standin.user.name} will take care of you", appointment=appt.pk)
+    return appt
+
+
+def check_in(appt, by):
+    if appt.status != S.CONFIRMED:
+        raise BusinessError("not_confirmed", "Only paid, confirmed bookings can be checked in")
+    if timezone.localtime(appt.start).date() != timezone.localdate():
+        raise BusinessError("not_today", "Check-in is only possible on the appointment day")
+    appt.status, appt.checked_in_at = S.CHECKED_IN, timezone.now()
+    appt.save(update_fields=["status", "checked_in_at"])
+    audit.log("booking.checkin", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk)
+    return appt
+
+
+# =====================================================================
+# Dual Confirmation
+# =====================================================================
+def _balance_summary(appt):
+    out = []
+    for i in appt.items.select_related("service", "package_balance"):
+        out.append({"treatment": i.service.name, "from_package": bool(i.package_balance_id),
+                    "sessions_left": i.package_balance.sessions_left if i.package_balance_id else None,
+                    "sessions_total": i.package_balance.sessions_total if i.package_balance_id else None})
+    return out
+
+
+@transaction.atomic
+def beautician_confirm(appt, user):
+    """Step 1: the beautician who did the treatment confirms it. Package sessions are deducted (held)."""
+    appt = Appointment.objects.select_for_update().select_related("client__user").get(pk=appt.pk)
+    sp = getattr(user, "staff_profile", None)
+    if sp is None or appt.doer.pk != sp.pk:
+        raise BusinessError("not_assigned", "Only the beautician assigned to this appointment can confirm it", 403)
+    if appt.status not in (S.CHECKED_IN, S.CONFIRMED) or appt.start > timezone.now():
+        raise BusinessError("not_started", "The treatment has not started yet")
+    for item in appt.items.select_related("package_balance"):
+        if item.package_balance_id:
+            bal = PackageBalance.objects.select_for_update().get(pk=item.package_balance_id)
+            if bal.sessions_left < 1:
+                raise BusinessError("no_sessions", "No sessions left on this package")
+            bal.sessions_left -= 1
+            bal.save(update_fields=["sessions_left"])
+            SessionLedger.objects.create(balance=bal, delta=-1, kind=SessionLedger.Kind.HELD, appointment=appt, by=user)
+    deadline = timezone.now() + timedelta(hours=int(conf.get("CLIENT_CONFIRM_HOURS")))
+    TreatmentConfirmation.objects.create(appointment=appt, beautician=sp, beautician_confirmed_at=timezone.now(),
+                                         summary={"items": _balance_summary(appt), "beautician": user.name},
+                                         client_deadline=deadline)
+    appt.status = S.AWAITING_CLIENT
+    appt.save(update_fields=["status"])
+    audit.log("treatment.beautician_confirm", actor=user, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk)
+    notify(appt.client.user, "confirm_treatment", "Please confirm your treatment",
+           "Check the treatment and your remaining sessions, then tap Confirm.", appointment=appt.pk)
+    return appt
+
+
+def _finalise(appt, verified_by_review=False):
+    SessionLedger.objects.filter(appointment=appt, kind=SessionLedger.Kind.HELD).update(kind=SessionLedger.Kind.FINAL)
+    appt.items.update(sp_status=AppointmentItem.SPStatus.ELIGIBLE, sp_verified_at=timezone.now())
+    appt.status = S.COMPLETED
+    appt.save(update_fields=["status"])
+
+
+@transaction.atomic
+def client_confirm(appt, user):
+    """Step 2: the client confirms. Only now does the service point claim become eligible."""
+    appt = Appointment.objects.select_for_update().get(pk=appt.pk)
+    if appt.client.user_id != user.pk:
+        raise BusinessError("forbidden", "Not your appointment", 403)
+    c = TreatmentConfirmation.objects.select_for_update().get(appointment=appt)
+    if c.status != TreatmentConfirmation.Status.AWAITING_CLIENT:
+        raise BusinessError("not_awaiting", "This treatment is not awaiting your confirmation")
+    c.status, c.client_confirmed_at = TreatmentConfirmation.Status.VERIFIED, timezone.now()
+    c.save(update_fields=["status", "client_confirmed_at"])
+    _finalise(appt)
+    audit.log("treatment.client_confirm", actor=user, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk)
+    return appt
+
+
+def _notify_reviewers(appt, title, body):
+    for u in User.objects.filter(Q(role=Role.OUTLET_MANAGER, outlet=appt.outlet) | Q(role=Role.HR_ADMIN),
+                                 is_active=True):
+        notify(u, "treatment_flag", title, body, appointment=appt.pk)
+
+
+@transaction.atomic
+def client_dispute(appt, user, reason):
+    appt = Appointment.objects.select_for_update().get(pk=appt.pk)
+    if appt.client.user_id != user.pk:
+        raise BusinessError("forbidden", "Not your appointment", 403)
+    c = TreatmentConfirmation.objects.select_for_update().get(appointment=appt)
+    if c.status != TreatmentConfirmation.Status.AWAITING_CLIENT:
+        raise BusinessError("not_awaiting", "This treatment is not awaiting your confirmation")
+    c.status, c.dispute_reason, c.disputed_at = TreatmentConfirmation.Status.DISPUTED, reason[:500], timezone.now()
+    c.save()
+    appt.status = S.FLAGGED
+    appt.save(update_fields=["status"])
+    audit.log("treatment.client_dispute", actor=user, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
+              after={"reason": reason})
+    _notify_reviewers(appt, f"Treatment disputed · {appt.code}", reason)
+    return appt
+
+
+def flag_unconfirmed():
+    """Worker job: no client response within the window -> flagged for HR / manager review."""
+    n = 0
+    for c in TreatmentConfirmation.objects.filter(status=TreatmentConfirmation.Status.AWAITING_CLIENT,
+                                                  client_deadline__lt=timezone.now()).select_related("appointment"):
+        with transaction.atomic():
+            c.status = TreatmentConfirmation.Status.NO_RESPONSE
+            c.save(update_fields=["status"])
+            Appointment.objects.filter(pk=c.appointment_id).update(status=S.FLAGGED)
+            audit.log("treatment.no_response", entity="Appointment", entity_id=c.appointment_id,
+                      outlet=c.appointment.outlet_id)
+            _notify_reviewers(c.appointment, f"Client did not confirm · {c.appointment.code}", "Please review")
+            n += 1
+    return n
+
+
+@transaction.atomic
+def resolve_flag(appt, by, verified, note):
+    by.require("confirmations.review")
+    if by.role == Role.OUTLET_MANAGER and by.outlet_id != appt.outlet_id:
+        raise BusinessError("forbidden", "Not your outlet", 403)
+    appt = Appointment.objects.select_for_update().get(pk=appt.pk)
+    c = TreatmentConfirmation.objects.select_for_update().get(appointment=appt)
+    if c.status not in (TreatmentConfirmation.Status.DISPUTED, TreatmentConfirmation.Status.NO_RESPONSE):
+        raise BusinessError("not_flagged", "This treatment is not flagged")
+    if not note.strip():
+        raise BusinessError("note_required", "Add a review note")
+    c.reviewed_by, c.reviewed_at, c.review_note = by, timezone.now(), note[:500]
+    if verified:
+        c.status = TreatmentConfirmation.Status.RESOLVED_VERIFIED
+        _finalise(appt)
+    else:
+        c.status = TreatmentConfirmation.Status.RESOLVED_REVERSED
+        for e in SessionLedger.objects.filter(appointment=appt, kind=SessionLedger.Kind.HELD):
+            PackageBalance.objects.filter(pk=e.balance_id).update(sessions_left=F("sessions_left") + 1)
+            SessionLedger.objects.create(balance_id=e.balance_id, delta=1, kind=SessionLedger.Kind.REVERSED,
+                                         appointment=appt, by=by)
+        appt.items.update(sp_status=AppointmentItem.SPStatus.REJECTED)
+        appt.status, appt.cancel_reason = S.CANCELLED, "Treatment not verified on review"
+        appt.save(update_fields=["status", "cancel_reason"])
+    c.save()
+    audit.log("treatment.review." + ("verified" if verified else "reversed"), actor=by, outlet=appt.outlet_id,
+              entity="Appointment", entity_id=appt.pk, after={"note": note})
+    return appt
+
+
+# =====================================================================
+# Scheduled jobs
+# =====================================================================
+def send_payment_reminders():
+    days = int(conf.get("STAFF_BOOKING_REMINDER_DAYS"))
+    qs = Appointment.objects.filter(status=S.AWAITING_PAYMENT, source=Appointment.Source.STAFF,
+                                    reminder_sent_at__isnull=True, start__lte=timezone.now() + timedelta(days=days),
+                                    start__gt=timezone.now()).select_related("client__user", "outlet")
+    n = 0
+    for a in qs:
+        notify(a.client.user, "payment_reminder", "Payment reminder",
+               f"Pay RM {a.amount_due} to keep your {timezone.localtime(a.start):%a %d %b %I:%M %p} booking at {a.outlet.name}",
+               appointment=a.pk)
+        Appointment.objects.filter(pk=a.pk).update(reminder_sent_at=timezone.now())
+        n += 1
+    return n
+
+
+def release_unpaid():
+    n = 0
+    for a in Appointment.objects.filter(status=S.AWAITING_PAYMENT, payment_due_at__lt=timezone.now()).select_related("client__user"):
+        Appointment.objects.filter(pk=a.pk, status=S.AWAITING_PAYMENT).update(status=S.RELEASED)
+        audit.log("booking.released", entity="Appointment", entity_id=a.pk, outlet=a.outlet_id)
+        if a.source == Appointment.Source.STAFF:
+            notify(a.client.user, "booking_released", "Booking released", "It was not paid in time.", appointment=a.pk)
+        n += 1
+    return n

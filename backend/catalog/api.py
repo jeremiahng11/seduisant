@@ -1,0 +1,192 @@
+from django.core.cache import cache
+from django.utils import timezone
+from rest_framework import serializers, viewsets
+from rest_framework.decorators import action
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+
+from catalog.models import Category, Package, Product, PromoCampaign, PromoItem, Service, Stock
+from core import audit
+from core.permissions import HasCap
+
+PRICE_FIELDS = ["normal_price", "min_price", "max_price"]
+
+
+class PricedSerializer(serializers.ModelSerializer):
+    def validate(self, data):
+        mn = data.get("min_price", getattr(self.instance, "min_price", None))
+        mx = data.get("max_price", getattr(self.instance, "max_price", None))
+        nm = data.get("normal_price", getattr(self.instance, "normal_price", None))
+        if None not in (mn, mx, nm) and not (mn <= nm <= mx):
+            raise serializers.ValidationError("Normal price must be between the minimum and maximum price")
+        return data
+
+    def update(self, obj, data):
+        before = {f: str(getattr(obj, f)) for f in PRICE_FIELDS}
+        obj = super().update(obj, data)
+        after = {f: str(getattr(obj, f)) for f in PRICE_FIELDS}
+        if before != after:
+            audit.log("catalog.price_change", entity=obj.__class__.__name__, entity_id=obj.pk, before=before, after=after)
+        cache.delete("catalog:public")
+        return obj
+
+
+class CategorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Category
+        fields = "__all__"
+
+
+class ServiceSerializer(PricedSerializer):
+    category_name = serializers.CharField(source="category.name", read_only=True)
+
+    class Meta:
+        model = Service
+        fields = "__all__"
+
+
+class PackageSerializer(PricedSerializer):
+    service_name = serializers.CharField(source="service.name", read_only=True)
+
+    class Meta:
+        model = Package
+        fields = "__all__"
+
+
+class ProductSerializer(PricedSerializer):
+    class Meta:
+        model = Product
+        fields = "__all__"
+
+
+class PublicServiceSerializer(serializers.ModelSerializer):
+    """What clients see: the normal price only — never the internal min/max range."""
+
+    category_name = serializers.CharField(source="category.name", read_only=True)
+
+    class Meta:
+        model = Service
+        fields = ["id", "name", "category", "category_name", "duration_min", "normal_price", "description",
+                  "outlets", "consent_required", "one_per_client"]
+
+
+class PublicProductSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Product
+        fields = ["id", "name", "brand", "normal_price", "outlets"]
+
+
+class CatalogViewSet(viewsets.ModelViewSet):
+    public_serializer = None
+    filterset_fields = ["is_active"]
+
+    def get_permissions(self):
+        if self.action in ("list", "retrieve"):
+            return [AllowAny()]
+        return [HasCap.of("catalog.manage")()]
+
+    def get_serializer_class(self):
+        u = self.request.user
+        if self.public_serializer and not (u.is_authenticated and u.is_internal):
+            return self.public_serializer
+        return self.serializer_class
+
+    def get_queryset(self):
+        qs = self.queryset.prefetch_related("outlets")
+        u = self.request.user
+        if not (u.is_authenticated and u.has_cap("catalog.manage")):
+            qs = qs.filter(is_active=True)
+        outlet = self.request.query_params.get("outlet")
+        if outlet:
+            qs = qs.filter(outlets=outlet)
+        return qs
+
+
+class CategoryViewSet(CatalogViewSet):
+    queryset = Category.objects.all()
+    serializer_class = CategorySerializer
+    filterset_fields = []
+
+    def get_queryset(self):
+        return Category.objects.all()
+
+
+class ServiceViewSet(CatalogViewSet):
+    queryset = Service.objects.select_related("category")
+    serializer_class = ServiceSerializer
+    public_serializer = PublicServiceSerializer
+    filterset_fields = ["is_active", "category", "bookable_in_app"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        u = self.request.user
+        if not (u.is_authenticated and u.is_internal):
+            qs = qs.filter(bookable_in_app=True)
+        return qs
+
+
+class PackageViewSet(CatalogViewSet):
+    queryset = Package.objects.select_related("service")
+    serializer_class = PackageSerializer
+
+
+class ProductViewSet(CatalogViewSet):
+    queryset = Product.objects.all()
+    serializer_class = ProductSerializer
+    public_serializer = PublicProductSerializer
+    filterset_fields = ["is_active", "sold_in_eshop", "is_backbar"]
+
+    @action(detail=False, methods=["get"], permission_classes=[HasCap.of("reports.outlet", "reports.group", "catalog.manage")])
+    def stock(self, request):
+        qs = Stock.objects.select_related("product", "outlet")
+        u = request.user
+        if not (u.has_cap("reports.group") or u.has_cap("catalog.manage")):
+            qs = qs.filter(outlet_id=u.outlet_id)
+        return Response([{"product": s.product.name, "outlet": s.outlet.name, "quantity": s.quantity,
+                          "low": s.quantity <= s.reorder_level} for s in qs])
+
+
+class PromoItemSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PromoItem
+        exclude = ["campaign"]
+
+
+class PromoSerializer(serializers.ModelSerializer):
+    items = PromoItemSerializer(many=True)
+    live = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PromoCampaign
+        fields = ["id", "name", "starts", "ends", "outlets", "authorised_by", "authorised_at", "is_active", "items", "live"]
+        read_only_fields = ["authorised_by", "authorised_at"]
+
+    def get_live(self, c):
+        return bool(c.authorised_by_id and c.is_active and c.starts <= timezone.localdate() <= c.ends)
+
+    def create(self, data):
+        items = data.pop("items")
+        outlets = data.pop("outlets", [])
+        c = PromoCampaign.objects.create(**data)
+        c.outlets.set(outlets)
+        for it in items:
+            PromoItem.objects.create(campaign=c, **it)
+        return c
+
+
+class PromoViewSet(viewsets.ModelViewSet):
+    queryset = PromoCampaign.objects.prefetch_related("items", "outlets")
+    serializer_class = PromoSerializer
+
+    def get_permissions(self):
+        if self.action in ("list", "retrieve"):
+            return [HasCap.of("sales.pos", "promo.manage")()]
+        return [HasCap.of("promo.manage")()]
+
+    @action(detail=True, methods=["post"])
+    def authorise(self, request, pk=None):
+        c = self.get_object()
+        c.authorised_by, c.authorised_at = request.user, timezone.now()
+        c.save(update_fields=["authorised_by", "authorised_at"])
+        audit.log("promo.authorise", entity="PromoCampaign", entity_id=c.pk, after={"name": c.name})
+        return Response(PromoSerializer(c).data)

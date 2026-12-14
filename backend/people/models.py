@@ -1,0 +1,121 @@
+from decimal import Decimal
+
+from django.db import models
+
+
+class CommissionGroup(models.Model):
+    name = models.CharField(max_length=80, unique=True)
+
+    def __str__(self):
+        return self.name
+
+
+class StaffProfile(models.Model):
+    """Work details for an internal user. Salary lives in compensation.SalaryProfile (owner-only)."""
+
+    user = models.OneToOneField("core.User", on_delete=models.CASCADE, related_name="staff_profile")
+    position = models.CharField(max_length=60, blank=True)
+    is_beautician = models.BooleanField(default=True, help_text="Performs treatments (also for managers)")
+    commission_group = models.ForeignKey(CommissionGroup, null=True, blank=True, on_delete=models.SET_NULL,
+                                         related_name="members")
+    team_leader = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="team")
+    is_team_leader = models.BooleanField(default=False)
+    tl_override_enabled = models.BooleanField(default=False)
+    tl_override_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0"),
+                                           help_text="% of team sales")
+    qualified_services = models.ManyToManyField("catalog.Service", blank=True, related_name="qualified_staff")
+    joined = models.DateField(null=True, blank=True)
+    rating = models.DecimalField(max_digits=3, decimal_places=2, default=Decimal("0"))
+
+    def __str__(self):
+        return self.user.name
+
+
+class Assignment(models.Model):
+    """Permanent transfer, temporary job, or stand-in cover at another outlet."""
+
+    class Kind(models.TextChoices):
+        PERMANENT = "PERMANENT"
+        TEMPORARY = "TEMPORARY"
+        STAND_IN = "STAND_IN"
+
+    staff = models.ForeignKey(StaffProfile, on_delete=models.CASCADE, related_name="assignments")
+    kind = models.CharField(max_length=10, choices=Kind.choices)
+    outlet = models.ForeignKey("core.Outlet", on_delete=models.CASCADE, related_name="+")
+    starts = models.DateField()
+    ends = models.DateField(null=True, blank=True)
+    covering_for = models.ForeignKey(StaffProfile, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created_by = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Shift(models.Model):
+    """Duty roster entry (Monday–Sunday grid)."""
+
+    class Kind(models.TextChoices):
+        WORK = "WORK"
+        OFF = "OFF"
+        LEAVE = "LEAVE"
+        STAND_IN = "STAND_IN"
+
+    staff = models.ForeignKey(StaffProfile, on_delete=models.CASCADE, related_name="shifts")
+    outlet = models.ForeignKey("core.Outlet", on_delete=models.CASCADE, related_name="shifts")
+    date = models.DateField()
+    kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.WORK)
+    start = models.TimeField(null=True, blank=True)
+    end = models.TimeField(null=True, blank=True)
+    published = models.BooleanField(default=False)
+
+    class Meta:
+        unique_together = ("staff", "date")
+        indexes = [models.Index(fields=["outlet", "date"])]
+
+
+class Client(models.Model):
+    user = models.OneToOneField("core.User", on_delete=models.CASCADE, related_name="client")
+    code = models.CharField(max_length=20, unique=True)
+    tier = models.CharField(max_length=20, default="Member")
+    home_outlet = models.ForeignKey("core.Outlet", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    consultant = models.ForeignKey(StaffProfile, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="assigned_clients")
+    wallet_balance = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"))
+    points = models.IntegerField(default=0)
+    skin_notes = models.TextField(blank=True)
+    marketing_consent = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.user.name} ({self.code})"
+
+
+class PackageBalance(models.Model):
+    """Sessions a client owns for a service. Deductions go through SessionLedger."""
+
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="packages")
+    package = models.ForeignKey("catalog.Package", null=True, blank=True, on_delete=models.PROTECT)
+    service = models.ForeignKey("catalog.Service", on_delete=models.PROTECT, related_name="+")
+    sessions_total = models.PositiveSmallIntegerField()
+    sessions_left = models.PositiveSmallIntegerField()
+    expires = models.DateField(null=True, blank=True)
+    source = models.CharField(max_length=30, default="purchase", help_text="purchase / migration / gift")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["client", "service"])]
+
+
+class SessionLedger(models.Model):
+    class Kind(models.TextChoices):
+        HELD = "HELD", "Deducted, awaiting client confirmation"
+        FINAL = "FINAL", "Confirmed by client"
+        REVERSED = "REVERSED", "Returned to client"
+        PURCHASE = "PURCHASE"
+        ADJUST = "ADJUST"
+
+    balance = models.ForeignKey(PackageBalance, on_delete=models.CASCADE, related_name="ledger")
+    delta = models.SmallIntegerField()
+    kind = models.CharField(max_length=10, choices=Kind.choices)
+    appointment = models.ForeignKey("bookings.Appointment", null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="session_entries")
+    at = models.DateTimeField(auto_now_add=True)
+    by = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")
