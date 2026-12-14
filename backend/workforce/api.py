@@ -1,0 +1,320 @@
+from datetime import date
+
+from django.db.models import Q
+from django.utils import timezone
+from rest_framework import mixins, serializers, viewsets
+from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.response import Response
+
+from bookings.models import Appointment
+from core.errors import BusinessError
+from core.middleware import client_ip
+from core.models import Outlet
+from core.permissions import HasCap, IsInternal
+from workforce import services
+from workforce.models import (AttendanceCorrection, ClockEvent, Device, ExtraHoursClaim, ExtraHoursPermission,
+                              LeaveEntitlement, LeaveRequest, LeaveType, TimeCreditEntry, TimeOffUse)
+
+
+def _scope(qs, user, all_cap, outlet_cap, staff_field="staff"):
+    if user.has_cap(all_cap):
+        return qs
+    if user.has_cap(outlet_cap):
+        return qs.filter(**{f"{staff_field}__user__outlet_id": user.outlet_id})
+    return qs.filter(**{f"{staff_field}__user": user})
+
+
+# ---------------- Attendance ----------------
+@api_view(["GET"])
+@permission_classes([HasCap.of("bookings.outlet", "bookings.all")])
+def kiosk(request):
+    """Front-desk tablet: the live, rotating clock-in QR for this outlet."""
+    outlet_id = int(request.query_params.get("outlet") or request.user.outlet_id)
+    from core import conf
+    win = int(conf.get("KIOSK_QR_WINDOW_SECONDS"))
+    now = timezone.now().timestamp()
+    return Response({"outlet": outlet_id, "token": services.kiosk_token(outlet_id), "refresh_in": int(win - now % win),
+                     "server_time": timezone.now()})
+
+
+@api_view(["POST"])
+@permission_classes([IsInternal])
+def clock(request):
+    sp = request.user.staff_profile
+    d = request.data
+    outlet = Outlet.objects.get(pk=d.get("outlet") or str(d.get("qr", "")).split(".")[0])
+    ev = services.clock(sp, outlet, d.get("kind", "IN"), lat=d.get("lat"), lng=d.get("lng"), accuracy=d.get("accuracy"),
+                        ip=client_ip(request), qr=d.get("qr"), device_id=request.headers.get("X-Device-Id"),
+                        selfie=request.FILES.get("selfie"), mock_location=str(d.get("mock_location")) == "true")
+    return Response({"result": ev.result, "at": ev.at, "checks": ev.checks}, status=200 if ev.result == "ACCEPTED" else 403)
+
+
+class ClockEventSerializer(serializers.ModelSerializer):
+    staff_name = serializers.CharField(source="staff.user.name", read_only=True)
+
+    class Meta:
+        model = ClockEvent
+        exclude = ["selfie"]
+
+
+class AttendanceViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    serializer_class = ClockEventSerializer
+    permission_classes = [IsInternal]
+    filterset_fields = {"outlet": ["exact"], "result": ["exact"], "at": ["date", "date__gte", "date__lte"]}
+
+    def get_queryset(self):
+        return _scope(ClockEvent.objects.select_related("staff__user"), self.request.user, "attendance.all",
+                      "attendance.outlet")
+
+
+class CorrectionSerializer(serializers.ModelSerializer):
+    staff_name = serializers.CharField(source="staff.user.name", read_only=True)
+
+    class Meta:
+        model = AttendanceCorrection
+        fields = "__all__"
+        read_only_fields = ["staff", "outlet", "status", "decided_by", "decided_at"]
+
+
+class CorrectionViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
+    serializer_class = CorrectionSerializer
+    permission_classes = [IsInternal]
+
+    def get_queryset(self):
+        return _scope(AttendanceCorrection.objects.select_related("staff__user"), self.request.user,
+                      "attendance.all", "attendance.outlet")
+
+    def perform_create(self, ser):
+        u = self.request.user
+        ser.save(staff=u.staff_profile, outlet_id=u.outlet_id)
+
+    @action(detail=True, methods=["post"])
+    def decide(self, request, pk=None):
+        c = self.get_object()
+        u = request.user
+        if not (u.has_cap("attendance.all") or (u.has_cap("attendance.outlet") and c.outlet_id == u.outlet_id)) \
+                or c.staff.user_id == u.pk:
+            raise BusinessError("forbidden", "Manager approval required", 403)
+        approve = bool(request.data.get("approve"))
+        c.status = AttendanceCorrection.Status.APPROVED if approve else AttendanceCorrection.Status.REJECTED
+        c.decided_by, c.decided_at = u, timezone.now()
+        c.save()
+        if approve:
+            ClockEvent.objects.create(staff=c.staff, outlet=c.outlet, kind=c.kind, at=c.at,
+                                      result=ClockEvent.Result.CORRECTED, checks={"correction": c.pk, "by": u.pk})
+        from core import audit
+        audit.log("attendance.correction." + ("approve" if approve else "reject"), outlet=c.outlet_id,
+                  entity="AttendanceCorrection", entity_id=c.pk)
+        return Response(CorrectionSerializer(c).data)
+
+
+class DeviceViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    permission_classes = [HasCap.of("attendance.all", "attendance.outlet")]
+
+    class _S(serializers.ModelSerializer):
+        user_name = serializers.CharField(source="user.name", read_only=True)
+
+        class Meta:
+            model = Device
+            fields = ["id", "user", "user_name", "label", "approved", "created_at"]
+
+    serializer_class = _S
+
+    def get_queryset(self):
+        qs = Device.objects.select_related("user")
+        u = self.request.user
+        return qs if u.has_cap("attendance.all") else qs.filter(user__outlet_id=u.outlet_id)
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        d = self.get_object()
+        d.approved, d.approved_by = True, request.user
+        d.save(update_fields=["approved", "approved_by"])
+        Device.objects.filter(user=d.user).exclude(pk=d.pk).update(approved=False)  # one phone per staff
+        from core import audit
+        audit.log("device.approve", entity="Device", entity_id=d.pk, after={"user": d.user_id})
+        return Response(self._S(d).data)
+
+
+# ---------------- Leave ----------------
+class LeaveTypeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = LeaveType
+        fields = "__all__"
+
+
+class LeaveTypeViewSet(viewsets.ModelViewSet):
+    serializer_class = LeaveTypeSerializer
+    queryset = LeaveType.objects.all()
+
+    def get_permissions(self):
+        return [IsInternal()] if self.action in ("list", "retrieve") else [HasCap.of("hr.manage")()]
+
+
+class LeaveSerializer(serializers.ModelSerializer):
+    staff_name = serializers.CharField(source="staff.user.name", read_only=True)
+    type_name = serializers.CharField(source="leave_type.name", read_only=True)
+
+    class Meta:
+        model = LeaveRequest
+        fields = "__all__"
+        read_only_fields = ["staff", "days", "status", "decided_by", "decided_at"]
+
+
+class LeaveViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
+    serializer_class = LeaveSerializer
+    permission_classes = [IsInternal]
+    filterset_fields = ["status"]
+
+    def get_queryset(self):
+        qs = LeaveRequest.objects.select_related("staff__user", "leave_type").order_by("-created_at")
+        if self.request.query_params.get("mine"):
+            return qs.filter(staff__user=self.request.user)
+        return _scope(qs, self.request.user, "hr.approve_all", "hr.approve_outlet")
+
+    def create(self, request):
+        d = request.data
+        req = services.apply_leave(request.user.staff_profile, LeaveType.objects.get(pk=d["leave_type"]),
+                                   date.fromisoformat(d["starts"]), date.fromisoformat(d["ends"]),
+                                   str(d.get("half_day")).lower() == "true", d.get("reason", ""),
+                                   request.FILES.get("document"))
+        return Response(LeaveSerializer(req).data, status=201)
+
+    @action(detail=True, methods=["post"])
+    def decide(self, request, pk=None):
+        return Response(LeaveSerializer(services.decide_leave(self.get_object(), request.user,
+                                                              bool(request.data.get("approve")))).data)
+
+    @action(detail=False, methods=["get"])
+    def balances(self, request):
+        sp = request.user.staff_profile
+        year = timezone.localdate().year
+        out = []
+        for e in LeaveEntitlement.objects.filter(staff=sp, year=year).select_related("leave_type"):
+            taken = sum(r.days for r in LeaveRequest.objects.filter(staff=sp, leave_type=e.leave_type,
+                                                                    status=LeaveRequest.Status.APPROVED,
+                                                                    starts__year=year))
+            out.append({"type": e.leave_type.name, "code": e.leave_type.code, "entitled": e.days + e.carried,
+                        "taken": taken, "balance": e.days + e.carried - taken})
+        return Response(out)
+
+
+# ---------------- Extra hours ----------------
+class ClaimSerializer(serializers.ModelSerializer):
+    staff_name = serializers.CharField(source="staff.user.name", read_only=True)
+    appointment_code = serializers.CharField(source="appointment.code", read_only=True)
+    appointment_start = serializers.DateTimeField(source="appointment.start", read_only=True)
+    appointment_end = serializers.DateTimeField(source="appointment.end", read_only=True)
+    status_label = serializers.CharField(source="get_status_display", read_only=True)
+
+    class Meta:
+        model = ExtraHoursClaim
+        fields = "__all__"
+
+
+class ExtraHoursViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """Staff submit claims against an appointment; the system checks the policy; a manager approves."""
+
+    serializer_class = ClaimSerializer
+    permission_classes = [IsInternal]
+    filterset_fields = ["status"]
+
+    def get_queryset(self):
+        qs = ExtraHoursClaim.objects.select_related("staff__user", "appointment").order_by("-created_at")
+        if self.request.query_params.get("mine"):
+            return qs.filter(staff__user=self.request.user)
+        return _scope(qs, self.request.user, "hr.approve_all", "hr.approve_outlet")
+
+    def create(self, request):
+        sp = request.user.staff_profile
+        appt = Appointment.objects.filter(pk=request.data.get("appointment")).filter(
+            Q(therapist=sp) | Q(performer=sp)).first()
+        if not appt:
+            raise BusinessError("no_appointment", "Select one of your own appointments")
+        return Response(ClaimSerializer(services.submit_claim(sp, appt, request.data.get("note", ""))).data, status=201)
+
+    @action(detail=False, methods=["get"])
+    def eligible_appointments(self, request):
+        sp = request.user.staff_profile
+        since = timezone.now() - timezone.timedelta(days=31)
+        qs = Appointment.objects.filter(Q(therapist=sp) | Q(performer=sp), start__gte=since, start__lte=timezone.now()) \
+            .exclude(pk__in=ExtraHoursClaim.objects.filter(staff=sp).values("appointment")).order_by("-start")[:50]
+        return Response([{"id": a.pk, "code": a.code, "start": a.start, "end": a.end, "status": a.status,
+                          "client": a.client.user.name} for a in qs.select_related("client__user")])
+
+    @action(detail=True, methods=["post"])
+    def decide(self, request, pk=None):
+        c = services.decide_claim(self.get_object(), request.user, bool(request.data.get("approve")),
+                                  request.data.get("verified_minutes"), request.data.get("note", ""))
+        return Response(ClaimSerializer(c).data)
+
+    @action(detail=False, methods=["get"])
+    def balance(self, request):
+        """Own credit balance + history. Deliberately says nothing about conversion eligibility."""
+        sp = request.user.staff_profile
+        hist = TimeCreditEntry.objects.filter(staff=sp).order_by("-at")[:100]
+        return Response({"balance": services.credit_balance(sp),
+                         "history": [{"kind": h.kind, "hours": h.hours, "at": h.at} for h in hist]})
+
+
+class TimeOffSerializer(serializers.ModelSerializer):
+    staff_name = serializers.CharField(source="staff.user.name", read_only=True)
+
+    class Meta:
+        model = TimeOffUse
+        fields = "__all__"
+        read_only_fields = ["staff", "status", "decided_by", "decided_at"]
+
+
+class TimeOffViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
+    serializer_class = TimeOffSerializer
+    permission_classes = [IsInternal]
+
+    def get_queryset(self):
+        qs = TimeOffUse.objects.select_related("staff__user").order_by("-created_at")
+        if self.request.query_params.get("mine"):
+            return qs.filter(staff__user=self.request.user)
+        return _scope(qs, self.request.user, "hr.approve_all", "hr.approve_outlet")
+
+    def create(self, request):
+        d = request.data
+        u = services.request_time_off(request.user.staff_profile, d["kind"], date.fromisoformat(d["date"]), d["hours"],
+                                      d.get("note", ""))
+        return Response(TimeOffSerializer(u).data, status=201)
+
+    @action(detail=True, methods=["post"])
+    def decide(self, request, pk=None):
+        return Response(TimeOffSerializer(services.decide_time_off(self.get_object(), request.user,
+                                                                   bool(request.data.get("approve")))).data)
+
+
+# ---------------- HR Admin only: conversion permissions (hidden from employees) ----------------
+class PermissionSerializer(serializers.ModelSerializer):
+    staff_name = serializers.CharField(source="staff.user.name", read_only=True)
+
+    class Meta:
+        model = ExtraHoursPermission
+        fields = ["id", "staff", "staff_name", "mode", "hourly_rate", "updated_at"]
+
+
+class ExtraHoursPermissionViewSet(viewsets.ModelViewSet):
+    serializer_class = PermissionSerializer
+    permission_classes = [HasCap.of("hr.manage")]
+    queryset = ExtraHoursPermission.objects.select_related("staff__user")
+    http_method_names = ["get", "post", "patch"]
+
+    def perform_create(self, ser):
+        p = ser.save(updated_by=self.request.user)
+        from core import audit
+        audit.log("hr.extra_hours_permission", entity="StaffProfile", entity_id=p.staff_id, after={"mode": p.mode})
+
+    def perform_update(self, ser):
+        self.perform_create(ser)
+
+    @action(detail=False, methods=["post"])
+    def convert(self, request):
+        from people.models import StaffProfile
+        today = timezone.localdate()
+        item = services.convert_to_pay(StaffProfile.objects.get(pk=request.data["staff"]), request.data["hours"],
+                                       request.user, today.year, today.month)
+        return Response({"pay_item": item.pk, "amount": item.amount if request.user.has_cap("payroll.view") else None})

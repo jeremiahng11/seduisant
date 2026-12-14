@@ -1,0 +1,192 @@
+import secrets
+from datetime import timedelta
+from decimal import Decimal
+
+from django.db import transaction
+from django.db.models import F
+from django.utils import timezone
+
+from catalog.models import PromoItem
+from core import audit, pins
+from core.errors import BusinessError
+from core.notify import notify
+from people.models import PackageBalance, SessionLedger
+from sales.models import (Invoice, InvoiceLine, LineCredit, Payment, PriceOverrideRequest, Refund, RefundLine)
+
+ITEM_FIELD = {"SERVICE": "service", "PACKAGE": "package", "PRODUCT": "product"}
+
+
+def new_code(prefix):
+    return f"{prefix}-{timezone.localdate():%y%m%d}-{secrets.token_hex(3).upper()}"
+
+
+# =====================================================================
+# Flexible pricing & minimum price control
+# =====================================================================
+def check_price(item_type, item, unit_price, outlet_id, promo_campaign=None):
+    """Return the PriceStatus for a selling price, or raise if it can never be allowed.
+
+    - min ≤ price ≤ max                          -> OK (staff may adjust freely)
+    - price > max                                -> rejected
+    - authorised, live promo covering the item   -> PROMO (price may go down to the promo price)
+    - price < min otherwise                      -> NEEDS_APPROVAL (management must approve)
+    """
+    unit_price = Decimal(str(unit_price))
+    if unit_price <= 0:
+        raise BusinessError("bad_price", "Price must be above zero")
+    if unit_price > item.max_price:
+        raise BusinessError("above_max", f"Maximum selling price for {item.name} is RM {item.max_price}",
+                            extra={"max_price": str(item.max_price)})
+    if promo_campaign is not None:
+        if not promo_campaign.is_live(outlet_id):
+            raise BusinessError("promo_not_live", "This promotion is not authorised or not running at this outlet")
+        promo = PromoItem.objects.filter(campaign=promo_campaign, **{ITEM_FIELD[item_type]: item}).first()
+        if not promo:
+            raise BusinessError("not_in_promo", f"{item.name} is not part of {promo_campaign.name}")
+        if unit_price < promo.promo_price:
+            raise BusinessError("below_promo", f"Promotional price is RM {promo.promo_price}")
+        return InvoiceLine.PriceStatus.PROMO
+    if unit_price >= item.min_price:
+        return InvoiceLine.PriceStatus.OK
+    return InvoiceLine.PriceStatus.NEEDS_APPROVAL
+
+
+@transaction.atomic
+def create_invoice(*, outlet, client, channel, lines, by, appointment=None):
+    """lines: [{item_type, item_id, qty, unit_price, promo_campaign_id?, credits:[{staff_id, share}], reason?}]"""
+    from catalog.models import Package, Product, PromoCampaign, Service
+    models = {"SERVICE": Service, "PACKAGE": Package, "PRODUCT": Product}
+    inv = Invoice.objects.create(code=new_code("INV"), outlet=outlet, client=client, channel=channel, created_by=by,
+                                 appointment=appointment)
+    total = Decimal("0")
+    needs_approval = False
+    for spec in lines:
+        it = spec["item_type"]
+        item = models[it].objects.get(pk=spec["item_id"])
+        if not item.outlets.filter(pk=outlet.pk).exists():
+            raise BusinessError("not_at_outlet", f"{item.name} is not sold at {outlet.name}")
+        promo = PromoCampaign.objects.filter(pk=spec.get("promo_campaign_id")).first() if spec.get("promo_campaign_id") else None
+        price = Decimal(str(spec.get("unit_price", item.normal_price)))
+        status = check_price(it, item, price, outlet.pk, promo)
+        line = InvoiceLine.objects.create(invoice=inv, item_type=it, qty=int(spec.get("qty", 1)), unit_price=price,
+                                          min_price=item.min_price, max_price=item.max_price, promo_campaign=promo,
+                                          price_status=status, **{ITEM_FIELD[it]: item})
+        credits = spec.get("credits") or []
+        if len(credits) > 3:
+            raise BusinessError("too_many_credits", "Split a sale across at most 3 staff")
+        if credits and sum(Decimal(str(c["share"])) for c in credits) != 100:
+            raise BusinessError("bad_split", "Commission split must add up to 100%")
+        for c in credits:
+            LineCredit.objects.create(line=line, staff_id=c["staff_id"], share=Decimal(str(c["share"])))
+        if status == InvoiceLine.PriceStatus.NEEDS_APPROVAL:
+            needs_approval = True
+            PriceOverrideRequest.objects.create(line=line, requested_by=by, requested_price=price,
+                                                reason=(spec.get("reason") or "")[:200])
+        total += line.amount
+    inv.total = total
+    inv.status = Invoice.Status.NEEDS_APPROVAL if needs_approval else Invoice.Status.UNPAID
+    inv.save(update_fields=["total", "status"])
+    audit.log("invoice.create", actor=by, outlet=outlet, entity="Invoice", entity_id=inv.pk,
+              after={"total": total, "status": inv.status})
+    if needs_approval:
+        from core.models import Role, User
+        for u in User.objects.filter(role__in=[Role.OWNER, Role.HQ_ADMIN], is_active=True):
+            notify(u, "price_approval", "Price below minimum needs approval", f"{inv.code} at {outlet.name}",
+                   invoice=inv.pk)
+    return inv
+
+
+@transaction.atomic
+def decide_price_override(req, by, approve):
+    by.require("pricing.approve")
+    if req.status != PriceOverrideRequest.Status.PENDING:
+        raise BusinessError("not_pending", "Already decided")
+    req.status = PriceOverrideRequest.Status.APPROVED if approve else PriceOverrideRequest.Status.DECLINED
+    req.decided_by, req.decided_at = by, timezone.now()
+    req.save()
+    line = req.line
+    inv = line.invoice
+    if approve:
+        line.price_status = InvoiceLine.PriceStatus.APPROVED
+        line.save(update_fields=["price_status"])
+    else:
+        # Declined: line returns to the minimum price.
+        line.unit_price, line.price_status = line.min_price, InvoiceLine.PriceStatus.OK
+        line.save(update_fields=["unit_price", "price_status"])
+        inv.total = sum((l.amount for l in inv.lines.all()), Decimal("0"))
+    if not PriceOverrideRequest.objects.filter(line__invoice=inv, status=PriceOverrideRequest.Status.PENDING).exists():
+        inv.status = Invoice.Status.UNPAID
+    inv.save()
+    audit.log("price_override." + ("approve" if approve else "decline"), actor=by, outlet=inv.outlet_id,
+              entity="InvoiceLine", entity_id=line.pk, after={"price": req.requested_price})
+    notify(req.requested_by, "price_approval", "Price " + ("approved" if approve else "declined"), inv.code)
+    return req
+
+
+@transaction.atomic
+def mark_paid(inv, method, amount, provider_ref="", by=None):
+    inv = Invoice.objects.select_for_update().get(pk=inv.pk)
+    if inv.status == Invoice.Status.NEEDS_APPROVAL:
+        raise BusinessError("needs_approval", "A price on this invoice is waiting for management approval")
+    if inv.status == Invoice.Status.PAID:
+        return inv
+    if Decimal(str(amount)) != inv.total:
+        raise BusinessError("amount_mismatch", "Payment amount does not match the invoice total")
+    Payment.objects.create(invoice=inv, method=method, amount=amount, provider_ref=provider_ref)
+    inv.status, inv.paid_at = Invoice.Status.PAID, timezone.now()
+    inv.save(update_fields=["status", "paid_at"])
+    # Packages bought become session balances for the client.
+    for line in inv.lines.filter(item_type=InvoiceLine.ItemType.PACKAGE).select_related("package"):
+        pkg = line.package
+        for _ in range(line.qty):
+            bal = PackageBalance.objects.create(
+                client=inv.client, package=pkg, service=pkg.service, sessions_total=pkg.sessions,
+                sessions_left=pkg.sessions,
+                expires=(timezone.localdate() + timedelta(days=pkg.validity_days)) if pkg.validity_days else None)
+            SessionLedger.objects.create(balance=bal, delta=pkg.sessions, kind=SessionLedger.Kind.PURCHASE, by=by)
+    audit.log("invoice.paid", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
+              after={"method": method, "amount": amount})
+    return inv
+
+
+# =====================================================================
+# Refunds: full or partial, only by HQ (direct) or with today's outlet PIN
+# =====================================================================
+@transaction.atomic
+def refund(inv, by, *, lines, method, reason, pin=None):
+    """lines: [{line_id, amount, return_sessions}]. Commission reverses automatically (statements use net)."""
+    inv = Invoice.objects.select_for_update().get(pk=inv.pk)
+    if inv.status != Invoice.Status.PAID:
+        raise BusinessError("not_paid", "Only paid invoices can be refunded")
+    if not (by.has_cap("refund.direct") or by.has_cap("refund.with_pin")):
+        raise BusinessError("forbidden", "You are not allowed to refund", 403)
+    if not reason.strip():
+        raise BusinessError("reason_required", "A reason is required")
+    if not by.has_cap("bookings.all") and by.outlet_id != inv.outlet_id:
+        raise BusinessError("forbidden", "Refunds can only be made at the invoice's outlet", 403)
+    how = pins.authorise(by, inv.outlet_id, pin, "refund.direct", "refund", "Invoice", inv.pk)
+    total = Decimal("0")
+    rf = Refund.objects.create(invoice=inv, amount=0, method=method, reason=reason[:200], authorised_by=by,
+                               authorisation=how)
+    for spec in lines:
+        line = InvoiceLine.objects.select_for_update().get(pk=spec["line_id"], invoice=inv)
+        amt = Decimal(str(spec["amount"]))
+        if amt <= 0 or amt > line.amount - line.refunded:
+            raise BusinessError("bad_amount", f"Refund for line {line.pk} exceeds what was paid")
+        sessions = int(spec.get("return_sessions") or 0)
+        RefundLine.objects.create(refund=rf, line=line, amount=amt, return_sessions=sessions)
+        InvoiceLine.objects.filter(pk=line.pk).update(refunded=F("refunded") + amt)
+        total += amt
+    rf.amount = total
+    rf.is_full = (inv.refunded + total) >= inv.total
+    rf.save(update_fields=["amount", "is_full"])
+    inv.refunded += total
+    inv.save(update_fields=["refunded"])
+    if method == Refund.Method.WALLET and inv.client_id:
+        from people.models import Client
+        Client.objects.filter(pk=inv.client_id).update(wallet_balance=F("wallet_balance") + total)
+    audit.log("refund." + ("full" if rf.is_full else "partial"), actor=by, outlet=inv.outlet_id, entity="Invoice",
+              entity_id=inv.pk, after={"amount": total, "method": method, "reason": reason}, pin_used=how == "pin")
+    if inv.client_id:
+        notify(inv.client.user, "refund", "Refund processed", f"RM {total} to your {rf.get_method_display().lower()}")
+    return rf

@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+backend/staticfiles/
+backend/media/
+.pytest_cache/
+# Node
+node_modules/
+dist/
+*.local
+# Env & secrets
+.env
+.env.*
+!.env.example
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Real client data (contains salaries / personal data) — never commit
+onboarding/data/
+*.private.csv
+.vite/

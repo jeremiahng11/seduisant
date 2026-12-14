@@ -1,0 +1,3 @@
+staff_code,name,phone,email,role,outlet_code,position,is_beautician,commission_group,team_leader_code,is_team_leader,tl_override_rate,qualified_skus,joined
+SJ-0010,Mandy Lee,+60120000010,mandy@example.com,OUTLET_MANAGER,JB,Outlet Manager,yes,Senior Beauticians,,yes,2,SVC-7DMMFU;SVC-PEEL,2023-04-01
+SJ-0020,Cindy Tan,+60120000020,,STAFF,JB,Senior Beautician,yes,Senior Beauticians,SJ-0010,no,,SVC-7DMMFU,2024-01-15

@@ -1,0 +1,4 @@
+code,name,address,phone,latitude,longitude,geofence_m,wifi_public_ips,mon,tue,wed,thu,fri,sat,sun
+JB,JB Austin Perdana,"(full address)",+607xxxxxxx,1.5600,103.7800,60,203.0.113.10,10:00-21:00,10:00-21:00,10:00-21:00,10:00-21:00,10:00-21:00,10:00-21:00,closed
+KL,KL Mont Kiara,"(full address)",+603xxxxxxx,3.1700,101.6500,60,,10:00-21:00,10:00-21:00,10:00-21:00,10:00-21:00,10:00-21:00,10:00-21:00,10:00-18:00
+SB,Subang Jaya,"(full address)",+603xxxxxxx,3.0800,101.5900,60,,10:00-21:00,10:00-21:00,10:00-21:00,10:00-21:00,10:00-21:00,10:00-21:00,closed

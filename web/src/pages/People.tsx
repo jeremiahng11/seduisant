@@ -1,0 +1,244 @@
+import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import QRCode from "qrcode";
+import { ChevronLeft, ChevronRight, MonitorSmartphone } from "lucide-react";
+import { api, fmtDateTime, fmtTime, isoDate, list } from "../api";
+import { useAuth } from "../auth";
+import { SelectOutlet } from "../components/Layout";
+import { Avatar, Badge, ErrorText, Page } from "../components/ui";
+
+/* ---------------- Duty roster (Mon–Sun) ---------------- */
+const KINDS: Record<string, [string, string]> = { WORK: ["Work", "green"], OFF: ["Off", "grey"], LEAVE: ["Leave", "amber"], STAND_IN: ["Stand-in", "plum"] };
+
+function monday(d: Date) { const x = new Date(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; }
+
+export function Roster() {
+  const { me } = useAuth();
+  const qc = useQueryClient();
+  const [outlet, setOutlet] = useState(String(me?.outlet || "1"));
+  const [start, setStart] = useState(monday(new Date()));
+  const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(start); d.setDate(d.getDate() + i); return d; });
+  const { data: staff = [] } = useQuery({ queryKey: ["staff", outlet], queryFn: () => list(`/staff?outlet=${outlet}&limit=100`) });
+  const { data: shifts = [] } = useQuery({
+    queryKey: ["shifts", outlet, isoDate(start)],
+    queryFn: () => list(`/shifts?outlet=${outlet}&date__gte=${isoDate(days[0])}&date__lte=${isoDate(days[6])}&limit=1000`),
+  });
+  const [err, setErr] = useState<any>(null);
+  const cycle = async (staffId: number, d: Date, cur: any) => {
+    const order = ["WORK", "OFF", "STAND_IN"];
+    const next = cur ? order[(order.indexOf(cur.kind) + 1) % order.length] : "WORK";
+    const body = { staff: staffId, outlet: Number(outlet), date: isoDate(d), kind: next, start: next === "OFF" ? null : "10:00", end: next === "OFF" ? null : "19:00", published: true };
+    setErr(null);
+    try {
+      if (cur) await api(`/shifts/${cur.id}`, { method: "PATCH", body }); else await api("/shifts", { body });
+      qc.invalidateQueries({ queryKey: ["shifts"] });
+    } catch (e) { setErr(e); }
+  };
+  const move = (n: number) => { const d = new Date(start); d.setDate(d.getDate() + 7 * n); setStart(d); };
+  return (
+    <Page title="Duty roster" sub="Monday to Sunday. Click a cell to change the shift. Leave is filled in automatically when approved."
+      actions={<SelectOutlet value={outlet} onChange={setOutlet} />}>
+      <ErrorText error={err} />
+      <div className="card flush">
+        <div className="card-head"><div className="row"><button className="btn sm" onClick={() => move(-1)} aria-label="Previous week"><ChevronLeft size={15} /></button>
+          <b>{days[0].toDateString().slice(4, 10)} – {days[6].toDateString().slice(4, 15)}</b><button className="btn sm" onClick={() => move(1)} aria-label="Next week"><ChevronRight size={15} /></button></div></div>
+        <table className="t">
+          <thead><tr><th>Staff</th>{days.map((d) => <th key={d.toISOString()} style={{ textAlign: "center" }}>{d.toLocaleDateString("en-MY", { weekday: "short", day: "numeric" })}</th>)}</tr></thead>
+          <tbody>{staff.map((s: any) => (
+            <tr key={s.id}><td><div className="row"><Avatar name={s.name} size={26} /><b>{s.name}</b></div></td>
+              {days.map((d) => {
+                const sh = shifts.find((x: any) => x.staff === s.id && x.date === isoDate(d));
+                const [label, tone] = sh ? KINDS[sh.kind] : ["—", "grey"];
+                return <td key={d.toISOString()} style={{ textAlign: "center", padding: 6 }}>
+                  <button className={`badge s-${tone}`} style={{ border: "none", cursor: "pointer", padding: "7px 10px" }} onClick={() => cycle(s.id, d, sh)}>
+                    {label}{sh?.start && sh.kind !== "OFF" ? ` ${sh.start.slice(0, 5)}–${sh.end?.slice(0, 5)}` : ""}</button></td>;
+              })}</tr>
+          ))}</tbody>
+        </table>
+      </div>
+    </Page>
+  );
+}
+
+/* ---------------- Attendance ---------------- */
+export function Attendance() {
+  const qc = useQueryClient();
+  const today = isoDate(new Date());
+  const { data: events = [] } = useQuery({ queryKey: ["clock", today], queryFn: () => list(`/attendance?at__date=${today}&limit=500`), refetchInterval: 20000 });
+  const { data: corr = [] } = useQuery({ queryKey: ["corr"], queryFn: () => list("/attendance-corrections?limit=50") });
+  const { data: devices = [] } = useQuery({ queryKey: ["devices"], queryFn: () => list("/devices?limit=200") });
+  const blocked = events.filter((e: any) => e.result === "BLOCKED");
+  const decide = async (id: number, approve: boolean) => { await api(`/attendance-corrections/${id}/decide`, { body: { approve } }); qc.invalidateQueries({ queryKey: ["corr"] }); };
+  const approveDev = async (id: number) => { await api(`/devices/${id}/approve`, { body: {} }); qc.invalidateQueries({ queryKey: ["devices"] }); };
+  return (
+    <Page title="Attendance" sub="Clock-in only works at the outlet: location, outlet Wi-Fi, live QR, registered phone and selfie must all pass."
+      actions={<a className="btn" href="/kiosk" target="_blank"><MonitorSmartphone size={15} />Open front-desk QR kiosk</a>}>
+      <div className="grid g2">
+        <div className="card flush"><div className="card-head"><h3>Today</h3><span className="small muted">server time</span></div>
+          <table className="t"><tbody>{events.map((e: any) => (
+            <tr key={e.id}><td><b>{e.staff_name}</b></td><td>{e.kind}</td><td>{fmtTime(e.at)}</td>
+              <td><Badge tone={e.result === "BLOCKED" ? "red" : e.result === "CORRECTED" ? "amber" : "green"}>{e.result.toLowerCase()}</Badge></td>
+              <td className="small muted">{Object.entries(e.checks || {}).filter(([, v]: any) => v && v.ok === false).map(([k]) => k).join(", ")}</td></tr>
+          ))}{!events.length && <tr><td className="empty">No clock events yet today</td></tr>}</tbody></table></div>
+        <div className="col">
+          <div className="card"><h3>Blocked attempts today: {blocked.length}</h3>
+            {blocked.slice(0, 6).map((e: any) => <div key={e.id} className="small" style={{ marginTop: 6 }}><b>{e.staff_name}</b> {fmtTime(e.at)} — {Object.values(e.checks).filter((v: any) => !v.ok).map((v: any) => v.detail).join("; ")}</div>)}</div>
+          <div className="card flush"><div className="card-head"><h3>Correction requests</h3></div>
+            <table className="t"><tbody>{corr.filter((c: any) => c.status === "PENDING").map((c: any) => (
+              <tr key={c.id}><td><b>{c.staff_name}</b><div className="small">{c.kind} at {fmtDateTime(c.at)}</div><div className="small muted">{c.reason}</div></td>
+                <td className="num"><div className="row"><button className="btn sm" onClick={() => decide(c.id, false)}>Reject</button><button className="btn sm p" onClick={() => decide(c.id, true)}>Approve</button></div></td></tr>
+            ))}</tbody></table></div>
+          <div className="card flush"><div className="card-head"><h3>Phones waiting for approval</h3></div>
+            <table className="t"><tbody>{devices.filter((d: any) => !d.approved).map((d: any) => (
+              <tr key={d.id}><td><b>{d.user_name}</b><div className="small muted">{d.label} · {fmtDateTime(d.created_at)}</div></td><td className="num"><button className="btn sm p" onClick={() => approveDev(d.id)}>Approve (replaces old phone)</button></td></tr>
+            ))}</tbody></table></div>
+        </div>
+      </div>
+    </Page>
+  );
+}
+
+/** Full-screen front-desk tablet page showing the rotating clock-in QR. */
+export function Kiosk() {
+  const { me } = useAuth();
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [left, setLeft] = useState(30);
+  const [now, setNow] = useState(new Date());
+  useEffect(() => {
+    let timer: any;
+    const load = async () => {
+      const r = await api(`/attendance/kiosk?outlet=${me?.outlet || ""}`);
+      if (canvas.current) QRCode.toCanvas(canvas.current, r.token, { width: 380, margin: 1, color: { dark: "#2B3238" } });
+      setLeft(r.refresh_in);
+      timer = setTimeout(load, Math.max(1, r.refresh_in) * 1000);
+    };
+    load();
+    const tick = setInterval(() => { setNow(new Date()); setLeft((l) => Math.max(0, l - 1)); }, 1000);
+    return () => { clearTimeout(timer); clearInterval(tick); };
+  }, [me]);
+  return (
+    <div style={{ height: "100%", background: "linear-gradient(150deg,#2B3238,#3E4850 60%,#5B4A3E)", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", gap: 64, padding: 40, flexWrap: "wrap" }}>
+      <div>
+        <img src="/logo-white.png" alt="" style={{ height: 54 }} />
+        <div style={{ marginTop: 40, color: "#D8B48A", letterSpacing: ".12em", fontWeight: 600 }}>STAFF CLOCK-IN · {me?.outlet_name?.toUpperCase()}</div>
+        <div style={{ fontSize: 110, fontWeight: 300, lineHeight: 1 }}>{now.toLocaleTimeString("en-MY", { hour: "2-digit", minute: "2-digit", hour12: false })}</div>
+        <div style={{ color: "#C9CFD3", fontSize: 18 }}>{now.toDateString()}</div>
+      </div>
+      <div style={{ textAlign: "center" }}>
+        <div style={{ background: "#fff", borderRadius: 28, padding: 26 }}><canvas ref={canvas} /></div>
+        <div style={{ marginTop: 18, fontSize: 17 }}>Scan with the staff app · <b>My Work → Clock In</b></div>
+        <div style={{ marginTop: 8, color: "#B9C1C6" }}>Code refreshes in {left}s — photos of it stop working</div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- Approvals (leave, extra hours, time-off) ---------------- */
+export function Approvals() {
+  const [tab, setTab] = useState("leave");
+  const qc = useQueryClient();
+  const { data: leave = [] } = useQuery({ queryKey: ["leave-all"], queryFn: () => list("/leave?status=PENDING&limit=100") });
+  const { data: claims = [] } = useQuery({ queryKey: ["eh-all"], queryFn: () => list("/extra-hours?limit=100") });
+  const { data: uses = [] } = useQuery({ queryKey: ["to-all"], queryFn: () => list("/time-off?limit=100") });
+  const [mins, setMins] = useState<Record<number, string>>({});
+  const [err, setErr] = useState<any>(null);
+  const go = async (url: string, body: any) => {
+    setErr(null);
+    try { await api(url, { body }); qc.invalidateQueries(); } catch (e) { setErr(e); }
+  };
+  const open = claims.filter((c: any) => ["PENDING", "NEEDS_VERIFICATION"].includes(c.status));
+  return (
+    <Page title="Leave & extra hours" sub="Managers approve their own outlet's requests. You can't approve your own.">
+      <div className="tabs" style={{ marginBottom: 14 }}>
+        <button className={tab === "leave" ? "on" : ""} onClick={() => setTab("leave")}>Leave / MC ({leave.length})</button>
+        <button className={tab === "eh" ? "on" : ""} onClick={() => setTab("eh")}>Extra hours ({open.length})</button>
+        <button className={tab === "to" ? "on" : ""} onClick={() => setTab("to")}>Time-off use ({uses.filter((u: any) => u.status === "PENDING").length})</button>
+        <button className={tab === "hist" ? "on" : ""} onClick={() => setTab("hist")}>Extra hours history</button>
+      </div>
+      <ErrorText error={err} />
+      {tab === "leave" && <div className="card flush"><table className="t">
+        <thead><tr><th>Staff</th><th>Type</th><th>Dates</th><th>Days</th><th>Reason</th><th /></tr></thead>
+        <tbody>{leave.map((l: any) => (
+          <tr key={l.id}><td className="b">{l.staff_name}</td><td><Badge tone={l.type_name.startsWith("Medical") ? "red" : "blue"}>{l.type_name}</Badge></td><td>{l.starts} → {l.ends}</td><td>{l.days}</td>
+            <td className="small">{l.reason}{l.document && <> · <a href={l.document} target="_blank">document</a></>}</td>
+            <td><div className="row"><button className="btn sm" onClick={() => go(`/leave/${l.id}/decide`, { approve: false })}>Reject</button><button className="btn sm p" onClick={() => go(`/leave/${l.id}/decide`, { approve: true })}>Approve</button></div></td></tr>
+        ))}{!leave.length && <tr><td className="empty">Nothing waiting</td></tr>}</tbody></table></div>}
+      {tab === "eh" && <ClaimTable rows={open} actions={(c: any) => (
+        <div className="row">
+          {c.status === "NEEDS_VERIFICATION" && <input className="input" style={{ width: 110 }} placeholder="Verified min" value={mins[c.id] || ""} onChange={(e) => setMins({ ...mins, [c.id]: e.target.value })} />}
+          <button className="btn sm" onClick={() => go(`/extra-hours/${c.id}/decide`, { approve: false })}>Reject</button>
+          <button className="btn sm p" onClick={() => go(`/extra-hours/${c.id}/decide`, { approve: true, verified_minutes: mins[c.id] })}>Approve</button>
+        </div>)} />}
+      {tab === "hist" && <ClaimTable rows={claims} />}
+      {tab === "to" && <div className="card flush"><table className="t">
+        <thead><tr><th>Staff</th><th>Use</th><th>Date</th><th>Hours</th><th>Status</th><th /></tr></thead>
+        <tbody>{uses.map((u: any) => (
+          <tr key={u.id}><td className="b">{u.staff_name}</td><td>{u.kind.replace("_", " ").toLowerCase()}</td><td>{u.date}</td><td>{u.hours}</td><td><Badge>{u.status.toLowerCase()}</Badge></td>
+            <td>{u.status === "PENDING" && <div className="row"><button className="btn sm" onClick={() => go(`/time-off/${u.id}/decide`, { approve: false })}>Reject</button><button className="btn sm p" onClick={() => go(`/time-off/${u.id}/decide`, { approve: true })}>Approve</button></div>}</td></tr>
+        ))}</tbody></table></div>}
+    </Page>
+  );
+}
+
+export function ClaimTable({ rows, actions }: { rows: any[]; actions?: (c: any) => any }) {
+  const tone: Record<string, string> = { PENDING: "amber", NEEDS_VERIFICATION: "plum", APPROVED: "green", REJECTED: "red", INELIGIBLE: "grey" };
+  return (
+    <div className="card flush"><table className="t">
+      <thead><tr><th>Staff</th><th>Appointment</th><th>Scheduled</th><th>Actual clock</th><th>Extra</th><th>Credit</th><th>Status</th>{actions && <th />}</tr></thead>
+      <tbody>{rows.map((c: any) => (
+        <tr key={c.id}><td className="b">{c.staff_name}</td><td className="small">{c.appointment_code}<br />{fmtDateTime(c.appointment_start)}–{fmtTime(c.appointment_end)}</td>
+          <td className="small">{c.scheduled_start?.slice(0, 5)}–{c.scheduled_end?.slice(0, 5)}</td>
+          <td className="small">{c.clock_in ? fmtTime(c.clock_in) : "—"}–{c.clock_out ? fmtTime(c.clock_out) : "—"}</td>
+          <td>{c.extra_minutes} min</td><td className="b">{c.credit_hours} h</td>
+          <td><Badge tone={tone[c.status]}>{c.status_label}</Badge>{c.reason && <div className="small muted">{c.reason}</div>}</td>
+          {actions && <td>{actions(c)}</td>}</tr>
+      ))}{!rows.length && <tr><td className="empty">Nothing here</td></tr>}</tbody></table></div>
+  );
+}
+
+/* ---------------- HR settings (HR Admin only) ---------------- */
+export function HrSettings() {
+  const qc = useQueryClient();
+  const { data: perms = [] } = useQuery({ queryKey: ["ehp"], queryFn: () => list("/hr/extra-hours-permissions?limit=500") });
+  const { data: staff = [] } = useQuery({ queryKey: ["staff-all"], queryFn: () => list("/staff?limit=500") });
+  const { data: types = [] } = useQuery({ queryKey: ["leave-types"], queryFn: () => list("/leave-types") });
+  const [convert, setConvert] = useState<Record<number, string>>({});
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const setMode = async (staffId: number, mode: string, rate?: string) => {
+    setErr(null);
+    const p = perms.find((x: any) => x.staff === staffId);
+    try {
+      if (p) await api(`/hr/extra-hours-permissions/${p.id}`, { method: "PATCH", body: { mode, ...(rate !== undefined ? { hourly_rate: rate || null } : {}) } });
+      else await api("/hr/extra-hours-permissions", { body: { staff: staffId, mode } });
+      qc.invalidateQueries({ queryKey: ["ehp"] });
+    } catch (e) { setErr(e); }
+  };
+  const doConvert = async (staffId: number) => {
+    setErr(null); setMsg("");
+    try { await api("/hr/extra-hours-permissions/convert", { body: { staff: staffId, hours: convert[staffId] } }); setMsg("Converted — added to this month's payroll."); }
+    catch (e) { setErr(e); }
+  };
+  return (
+    <Page title="HR settings" sub="Extra-hours conversion is set per employee. It is never shown to employees, and they cannot see each other's settings.">
+      <ErrorText error={err} />{msg && <div className="note small">{msg}</div>}
+      <div className="card flush"><div className="card-head"><h3>Extra hours conversion permission</h3></div>
+        <table className="t"><thead><tr><th>Employee</th><th>Allowed conversion</th><th>Hourly rate (if paid)</th><th>Convert credit to payment</th></tr></thead>
+          <tbody>{staff.map((s: any) => {
+            const p = perms.find((x: any) => x.staff === s.id);
+            const mode = p?.mode || "TIME_OFF_ONLY";
+            return (
+              <tr key={s.id}><td className="b">{s.name}<div className="small muted">{s.outlet_name}</div></td>
+                <td><select className="input" value={mode} onChange={(e) => setMode(s.id, e.target.value)}>
+                  <option value="TIME_OFF_ONLY">Time-off credit only</option><option value="TIME_OFF_OR_PAY">Time-off credit or payment</option></select></td>
+                <td><input className="input" style={{ width: 110 }} defaultValue={p?.hourly_rate || ""} disabled={mode !== "TIME_OFF_OR_PAY"} onBlur={(e) => setMode(s.id, mode, e.target.value)} placeholder="RM / h" /></td>
+                <td>{mode === "TIME_OFF_OR_PAY" && <div className="row"><input className="input" style={{ width: 90 }} placeholder="Hours" value={convert[s.id] || ""} onChange={(e) => setConvert({ ...convert, [s.id]: e.target.value })} /><button className="btn sm" onClick={() => doConvert(s.id)}>Convert</button></div>}</td></tr>
+            );
+          })}</tbody></table></div>
+      <div className="card flush" style={{ marginTop: 16 }}><div className="card-head"><h3>Leave types</h3></div>
+        <table className="t"><thead><tr><th>Code</th><th>Type</th><th>Paid</th><th>Document</th><th>Default days</th><th>Reduces commission & SP</th></tr></thead>
+          <tbody>{types.map((t: any) => <tr key={t.id}><td className="b">{t.code}</td><td>{t.name}</td><td>{t.paid ? "Yes" : "No"}</td><td>{t.needs_document ? "Required" : "—"}</td><td>{t.default_days}</td><td>{t.prorates_commission ? <Badge tone="amber">Yes (prorated)</Badge> : "No"}</td></tr>)}</tbody></table></div>
+    </Page>
+  );
+}
+

@@ -1,0 +1,282 @@
+import hashlib
+import hmac
+import math
+import time
+from datetime import datetime, timedelta
+from decimal import ROUND_FLOOR, Decimal
+
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Sum
+from django.utils import timezone
+
+from core import audit, conf
+from core.errors import BusinessError
+from core.notify import notify
+from workforce.models import (ClockEvent, Device, ExtraHoursClaim, ExtraHoursPermission, LeaveRequest,
+                              TimeCreditEntry, TimeOffUse)
+
+
+# =====================================================================
+# Extra working hours & time-off credit
+# =====================================================================
+def credit_hours_for(minutes: int) -> Decimal:
+    """30 min = 0.5 h, 1 h = 1 h, 2 h = 2 h. Under 30 minutes earns nothing. Rounds down to the half hour."""
+    if minutes < int(conf.get("EXTRA_HOURS_MIN_MINUTES")):
+        return Decimal("0")
+    return (Decimal(minutes) / Decimal(30)).to_integral_value(rounding=ROUND_FLOOR) * Decimal("0.5")
+
+
+def _day_clock(staff, day):
+    events = ClockEvent.objects.filter(staff=staff, at__date=day,
+                                       result__in=[ClockEvent.Result.ACCEPTED, ClockEvent.Result.CORRECTED])
+    ins = events.filter(kind=ClockEvent.Kind.IN).order_by("at").values_list("at", flat=True).first()
+    outs = events.filter(kind=ClockEvent.Kind.OUT).order_by("-at").values_list("at", flat=True).first()
+    return ins, outs
+
+
+def evaluate_claim(staff, appointment):
+    """Apply the policy and return a dict ready to save as an ExtraHoursClaim (status + reason + minutes)."""
+    from bookings.models import Appointment
+    from people.models import Shift
+
+    tz = timezone.get_current_timezone()
+    day = timezone.localtime(appointment.start).date()
+    out = dict(date=day, extra_minutes=0, credit_hours=Decimal("0"), reason="")
+
+    if appointment.doer.pk != staff.pk:
+        return {**out, "status": ExtraHoursClaim.Status.INELIGIBLE,
+                "reason": "Appointment is not assigned to you"}
+    shift = Shift.objects.filter(staff=staff, date=day, kind__in=[Shift.Kind.WORK, Shift.Kind.STAND_IN]).first()
+    clock_in, clock_out = _day_clock(staff, day)
+    out.update(scheduled_start=shift.start if shift else None, scheduled_end=shift.end if shift else None,
+               clock_in=clock_in, clock_out=clock_out)
+    if appointment.status in (Appointment.Status.CANCELLED, Appointment.Status.RELEASED):
+        return {**out, "status": ExtraHoursClaim.Status.NEEDS_VERIFICATION,
+                "reason": "Appointment was cancelled — manager must verify work was performed"}
+    if not shift or not shift.start or not shift.end:
+        return {**out, "status": ExtraHoursClaim.Status.INELIGIBLE, "reason": "No scheduled shift that day"}
+    if not clock_in or not clock_out:
+        return {**out, "status": ExtraHoursClaim.Status.INELIGIBLE,
+                "reason": "Actual clock-in and clock-out records are required"}
+
+    s_start = datetime.combine(day, shift.start, tzinfo=tz)
+    s_end = datetime.combine(day, shift.end, tzinfo=tz)
+    buffer = timedelta(minutes=int(conf.get("EXTRA_HOURS_BUFFER_MINUTES")))
+    # Additional work = time the appointment ran outside the shift, limited to what the clock proves.
+    after = max(timedelta(0), min(appointment.end + buffer, clock_out) - s_end)
+    before = max(timedelta(0), s_start - max(appointment.start, clock_in))
+    minutes = int((after + before).total_seconds() // 60)
+    out["extra_minutes"] = minutes
+    if minutes <= 0:
+        return {**out, "status": ExtraHoursClaim.Status.INELIGIBLE,
+                "reason": "No actual additional work outside the scheduled shift"}
+    hours = credit_hours_for(minutes)
+    if hours == 0:
+        return {**out, "status": ExtraHoursClaim.Status.INELIGIBLE,
+                "reason": f"Only {minutes} min — at least {conf.get('EXTRA_HOURS_MIN_MINUTES')} min needed"}
+    return {**out, "status": ExtraHoursClaim.Status.PENDING, "credit_hours": hours}
+
+
+def submit_claim(staff, appointment, note=""):
+    if ExtraHoursClaim.objects.filter(staff=staff, appointment=appointment).exists():
+        raise BusinessError("duplicate_claim", "You already claimed extra hours for this appointment")
+    data = evaluate_claim(staff, appointment)
+    claim = ExtraHoursClaim.objects.create(staff=staff, appointment=appointment, note=note[:200], **data)
+    audit.log("extra_hours.submit", actor=staff.user, outlet=appointment.outlet_id, entity="ExtraHoursClaim",
+              entity_id=claim.pk, after={"status": claim.status, "minutes": claim.extra_minutes,
+                                         "hours": claim.credit_hours})
+    return claim
+
+
+def _can_approve(user, staff):
+    return user.has_cap("hr.approve_all") or (user.has_cap("hr.approve_outlet") and user.outlet_id == staff.user.outlet_id)
+
+
+@transaction.atomic
+def decide_claim(claim, by, approve, verified_minutes=None, note=""):
+    claim = ExtraHoursClaim.objects.select_for_update().get(pk=claim.pk)
+    if not _can_approve(by, claim.staff):
+        raise BusinessError("forbidden", "You cannot approve claims for this staff member", 403)
+    if by.pk == claim.staff.user_id:
+        raise BusinessError("self_approval", "You cannot approve your own claim", 403)
+    if claim.status not in (ExtraHoursClaim.Status.PENDING, ExtraHoursClaim.Status.NEEDS_VERIFICATION):
+        raise BusinessError("not_pending", "This claim is not awaiting a decision")
+    if approve and claim.status == ExtraHoursClaim.Status.NEEDS_VERIFICATION:
+        if verified_minutes is None:
+            raise BusinessError("verify_minutes", "Enter the verified extra minutes for a cancelled appointment")
+        claim.extra_minutes = int(verified_minutes)
+        claim.credit_hours = credit_hours_for(claim.extra_minutes)
+        if claim.credit_hours == 0:
+            raise BusinessError("too_short", "Verified time is under the 30-minute minimum")
+    claim.status = ExtraHoursClaim.Status.APPROVED if approve else ExtraHoursClaim.Status.REJECTED
+    claim.decided_by, claim.decided_at = by, timezone.now()
+    if note:
+        claim.reason = note[:200]
+    claim.save()
+    if approve:
+        TimeCreditEntry.objects.create(staff=claim.staff, kind=TimeCreditEntry.Kind.EARNED,
+                                       hours=claim.credit_hours, claim=claim, by=by)
+    notify(claim.staff.user, "extra_hours", "Extra hours " + ("approved" if approve else "rejected"),
+           f"{claim.credit_hours} h credit" if approve else (note or ""))
+    audit.log("extra_hours." + ("approve" if approve else "reject"), actor=by, outlet=claim.staff.user.outlet_id,
+              entity="ExtraHoursClaim", entity_id=claim.pk, after={"hours": claim.credit_hours})
+    return claim
+
+
+def credit_balance(staff):
+    return TimeCreditEntry.objects.filter(staff=staff).aggregate(s=Sum("hours"))["s"] or Decimal("0")
+
+
+def request_time_off(staff, kind, date, hours, note=""):
+    hours = Decimal(str(hours))
+    if hours <= 0 or hours % Decimal("0.5"):
+        raise BusinessError("bad_hours", "Use time in half-hour steps")
+    pending = TimeOffUse.objects.filter(staff=staff, status=TimeOffUse.Status.PENDING).aggregate(s=Sum("hours"))["s"] or 0
+    if hours + pending > credit_balance(staff):
+        raise BusinessError("insufficient_credit", "Not enough extra-hours credit")
+    return TimeOffUse.objects.create(staff=staff, kind=kind, date=date, hours=hours, note=note[:200])
+
+
+@transaction.atomic
+def decide_time_off(use, by, approve):
+    use = TimeOffUse.objects.select_for_update().get(pk=use.pk)
+    if not _can_approve(by, use.staff) or by.pk == use.staff.user_id:
+        raise BusinessError("forbidden", "Manager approval required", 403)
+    if use.status != TimeOffUse.Status.PENDING:
+        raise BusinessError("not_pending", "Already decided")
+    if approve and use.hours > credit_balance(use.staff):
+        raise BusinessError("insufficient_credit", "Not enough extra-hours credit")
+    use.status = TimeOffUse.Status.APPROVED if approve else TimeOffUse.Status.REJECTED
+    use.decided_by, use.decided_at = by, timezone.now()
+    use.save()
+    if approve:
+        TimeCreditEntry.objects.create(staff=use.staff, kind=TimeCreditEntry.Kind.USED, hours=-use.hours, use=use, by=by)
+    audit.log("time_off." + ("approve" if approve else "reject"), actor=by, entity="TimeOffUse", entity_id=use.pk)
+    return use
+
+
+@transaction.atomic
+def convert_to_pay(staff, hours, by, year, month):
+    """HR Admin only, and only for employees whose hidden permission allows payment."""
+    from compensation.models import PayItem
+    by.require("hr.manage")
+    perm = ExtraHoursPermission.objects.filter(staff=staff).first()
+    if not perm or perm.mode != ExtraHoursPermission.Mode.TIME_OFF_OR_PAY:
+        raise BusinessError("not_allowed", "This employee can only use extra hours as time-off credit", 403)
+    hours = Decimal(str(hours))
+    if hours <= 0 or hours > credit_balance(staff):
+        raise BusinessError("insufficient_credit", "Not enough extra-hours credit")
+    if not perm.hourly_rate:
+        raise BusinessError("no_rate", "Set an hourly rate for this employee first")
+    TimeCreditEntry.objects.create(staff=staff, kind=TimeCreditEntry.Kind.CONVERTED_PAY, hours=-hours, by=by)
+    item = PayItem.objects.create(staff=staff, year=year, month=month, label=f"Extra hours paid ({hours} h)",
+                                  amount=(hours * perm.hourly_rate).quantize(Decimal("0.01")), created_by=by)
+    audit.log("extra_hours.convert_pay", actor=by, entity="StaffProfile", entity_id=staff.pk, after={"hours": hours})
+    return item
+
+
+# =====================================================================
+# Attendance: clock in only at the outlet
+# =====================================================================
+def kiosk_token(outlet_id, at=None):
+    window = int((at or time.time()) // int(conf.get("KIOSK_QR_WINDOW_SECONDS")))
+    sig = hmac.new(settings.SECRET_KEY.encode(), f"kiosk:{outlet_id}:{window}".encode(), hashlib.sha256).hexdigest()[:20]
+    return f"{outlet_id}.{window}.{sig}"
+
+
+def kiosk_token_valid(outlet_id, token):
+    now = time.time()
+    win = int(conf.get("KIOSK_QR_WINDOW_SECONDS"))
+    return any(hmac.compare_digest(kiosk_token(outlet_id, now - k * win), token or "") for k in (0, 1))
+
+
+def haversine_m(lat1, lon1, lat2, lon2):
+    r = 6371000
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return int(2 * r * math.asin(math.sqrt(a)))
+
+
+def device_hash(raw):
+    return hashlib.sha256(f"{settings.SECRET_KEY}:{raw}".encode()).hexdigest()
+
+
+def clock(staff, outlet, kind, *, lat, lng, accuracy, ip, qr, device_id, selfie=None, mock_location=False):
+    """Every check must pass at the same moment. Failures are stored as BLOCKED and the manager is told."""
+    checks = {}
+    dist = None
+    if outlet.latitude is not None and lat is not None:
+        dist = haversine_m(float(lat), float(lng), float(outlet.latitude), float(outlet.longitude))
+        allow = outlet.geofence_m + min(int(accuracy or 0), 50)
+        checks["location"] = {"ok": dist <= allow and not mock_location, "distance_m": dist,
+                              "detail": "Mock location detected" if mock_location else f"{dist} m from outlet"}
+    else:
+        checks["location"] = {"ok": False, "detail": "Location unavailable"}
+    if outlet.network_ips:
+        checks["network"] = {"ok": ip in outlet.network_ips, "detail": "Outlet Wi-Fi" if ip in outlet.network_ips
+                             else "Not on the outlet network"}
+    checks["qr"] = {"ok": kiosk_token_valid(outlet.pk, qr), "detail": "Live outlet QR" if kiosk_token_valid(outlet.pk, qr)
+                    else "QR missing or expired"}
+    dev = Device.objects.filter(user=staff.user, device_hash=device_hash(device_id or "")).first()
+    checks["device"] = {"ok": bool(dev and dev.approved),
+                        "detail": "Registered phone" if dev and dev.approved else "Phone not registered / approved"}
+    provider = conf.get("FACE_MATCH_PROVIDER")
+    checks["face"] = {"ok": selfie is not None, "detail": "Selfie captured" if selfie else "Selfie required",
+                      "provider": provider}
+    ok = all(c["ok"] for c in checks.values())
+    ev = ClockEvent.objects.create(staff=staff, outlet=outlet, kind=kind, at=timezone.now(), checks=checks,
+                                   result=ClockEvent.Result.ACCEPTED if ok else ClockEvent.Result.BLOCKED,
+                                   distance_m=dist, ip=ip, selfie=selfie)
+    if not dev and device_id:
+        Device.objects.get_or_create(user=staff.user, device_hash=device_hash(device_id), defaults={"label": "New phone"})
+    if not ok:
+        from core.models import Role, User
+        failed = ", ".join(k for k, v in checks.items() if not v["ok"])
+        for m in User.objects.filter(role=Role.OUTLET_MANAGER, outlet=outlet, is_active=True):
+            notify(m, "clock_blocked", f"Blocked clock-in · {staff.user.name}", f"Failed: {failed}", event=ev.pk)
+    audit.log(f"clock.{kind.lower()}.{'ok' if ok else 'blocked'}", actor=staff.user, outlet=outlet,
+              entity="ClockEvent", entity_id=ev.pk, after=checks)
+    return ev
+
+
+# =====================================================================
+# Leave
+# =====================================================================
+def leave_days(starts, ends, half_day):
+    if half_day:
+        return Decimal("0.5")
+    return Decimal((ends - starts).days + 1)
+
+
+def apply_leave(staff, leave_type, starts, ends, half_day=False, reason="", document=None):
+    if ends < starts:
+        raise BusinessError("bad_dates", "End date is before start date")
+    if leave_type.needs_document and not document:
+        raise BusinessError("document_required", f"{leave_type.name} needs a supporting document")
+    req = LeaveRequest.objects.create(staff=staff, leave_type=leave_type, starts=starts, ends=ends, half_day=half_day,
+                                      days=leave_days(starts, ends, half_day), reason=reason[:200], document=document)
+    audit.log("leave.apply", actor=staff.user, entity="LeaveRequest", entity_id=req.pk)
+    return req
+
+
+@transaction.atomic
+def decide_leave(req, by, approve):
+    from people.models import Shift
+    if not _can_approve(by, req.staff) or by.pk == req.staff.user_id:
+        raise BusinessError("forbidden", "Manager approval required", 403)
+    if req.status != LeaveRequest.Status.PENDING:
+        raise BusinessError("not_pending", "Already decided")
+    req.status = LeaveRequest.Status.APPROVED if approve else LeaveRequest.Status.REJECTED
+    req.decided_by, req.decided_at = by, timezone.now()
+    req.save()
+    if approve and not req.half_day:
+        d = req.starts
+        while d <= req.ends:
+            Shift.objects.update_or_create(staff=req.staff, date=d, defaults={
+                "outlet_id": req.staff.user.outlet_id, "kind": Shift.Kind.LEAVE, "start": None, "end": None})
+            d += timedelta(days=1)
+    notify(req.staff.user, "leave", f"Leave {'approved' if approve else 'rejected'}", req.leave_type.name)
+    audit.log("leave." + ("approve" if approve else "reject"), actor=by, entity="LeaveRequest", entity_id=req.pk)
+    return req

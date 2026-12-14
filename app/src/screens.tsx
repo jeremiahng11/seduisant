@@ -1,0 +1,337 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, Bell, Check, ChevronLeft, Clock, Gift, Info, MapPin, Repeat, ShieldCheck, Sparkles, Store } from "lucide-react";
+import { api, fmtDate, fmtTime, initials, isoDate, list, rm } from "./api";
+import { useMe } from "./main";
+
+const Back = ({ title }: { title: string }) => {
+  const nav = useNavigate();
+  return <div className="top"><button className="back" onClick={() => nav(-1)} aria-label="Back"><ChevronLeft size={20} /></button><div className="h2">{title}</div></div>;
+};
+const Err = ({ e }: { e: any }) => (e ? <div className="err">{e.message}</div> : null);
+const STATUS: Record<string, [string, string]> = {
+  AWAITING_PAYMENT: ["Payment needed", "a"], CONFIRMED: ["Confirmed", "g"], CHECKED_IN: ["Checked in", "g"],
+  AWAITING_CLIENT: ["Please confirm", "p"], COMPLETED: ["Completed", "n"], FLAGGED: ["Under review", "r"],
+  CANCELLED: ["Cancelled", "r"], RELEASED: ["Released", "n"],
+};
+const Badge = ({ s }: { s: string }) => <span className={`badge ${STATUS[s]?.[1] || "n"}`}>{STATUS[s]?.[0] || s}</span>;
+
+/* ---------------- Login ---------------- */
+export function Login() {
+  const { setMe } = useMe();
+  const [phone, setPhone] = useState("");
+  const [name, setName] = useState("");
+  const [code, setCode] = useState("");
+  const [step, setStep] = useState(0);
+  const [dev, setDev] = useState("");
+  const [err, setErr] = useState<any>(null);
+  if (step === 0) return (
+    <div className="app"><div className="hero">
+      <img src="/logo-white.png" alt="Séduisant" style={{ height: 60, alignSelf: "flex-start" }} />
+      <div style={{ marginTop: "auto" }}>
+        <div className="h1" style={{ fontSize: 34, fontWeight: 500 }}>Beauty that fits your schedule.</div>
+        <p style={{ marginTop: 12, color: "#EAD9C4", lineHeight: 1.55 }}>Book facials, body and wellness treatments at any Séduisant outlet. Pay securely and you're confirmed.</p>
+        <button className="cta" style={{ marginTop: 24, background: "#fff", color: "#2B3238" }} onClick={() => setStep(1)}>Get started <ArrowRight size={18} /></button>
+      </div>
+    </div></div>
+  );
+  const send = async () => { setErr(null); try { const r = await api("/auth/otp/request", { body: { phone } }); setDev(r.dev_code || ""); setStep(2); } catch (e) { setErr(e); } };
+  const verify = async () => {
+    setErr(null);
+    try {
+      const r = await api("/auth/otp/verify", { body: { phone, code, name } });
+      if (r.user.role !== "CLIENT") throw new Error("Staff please use the Séduisant HQ console.");
+      localStorage.setItem("access", r.access); localStorage.setItem("refresh", r.refresh); setMe(r.user);
+    } catch (e) { setErr(e); }
+  };
+  return (
+    <div className="app"><div className="screen col">
+      <div className="h1" style={{ marginTop: 20 }}>Sign in with your mobile number</div>
+      <p className="muted">We'll send a 6-digit code. Existing clients are linked automatically.</p>
+      <input className="input" placeholder="012-345 6789" value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" disabled={step === 2} />
+      {step === 2 && <>
+        <input className="input" placeholder="Your name (new clients)" value={name} onChange={(e) => setName(e.target.value)} />
+        <input className="input" placeholder="6-digit code" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" maxLength={6} />
+        {dev && <div className="note">Development code: <b>{dev}</b></div>}
+      </>}
+      <Err e={err} />
+      <button className="cta" onClick={step === 1 ? send : verify} disabled={!phone}>{step === 1 ? "Send code" : "Verify & continue"}</button>
+      <p className="small muted" style={{ textAlign: "center" }}>By continuing you agree to our Terms and Privacy Notice (PDPA).</p>
+    </div></div>
+  );
+}
+
+/* ---------------- Home ---------------- */
+export function Home() {
+  const { me } = useMe();
+  const { data: appts = [] } = useQuery({ queryKey: ["my-appts"], queryFn: () => list("/appointments?limit=50"), refetchInterval: 30000 });
+  const { data: prof } = useQuery({ queryKey: ["my-profile"], queryFn: () => api("/me/client") });
+  const toPay = appts.filter((a: any) => a.status === "AWAITING_PAYMENT");
+  const toConfirm = appts.filter((a: any) => a.status === "AWAITING_CLIENT");
+  const upcoming = appts.filter((a: any) => ["CONFIRMED", "CHECKED_IN"].includes(a.status)).sort((a: any, b: any) => a.start.localeCompare(b.start));
+  return (
+    <div className="col">
+      <div className="row"><div className="grow"><div className="muted small">Hello</div><div className="h2">{me?.name}</div></div><Link to="/me" className="av" style={{ textDecoration: "none" }}>{initials(me?.name)}</Link></div>
+      {toConfirm.map((a: any) => (
+        <Link key={a.id} to={`/confirm/${a.id}`} className="card" style={{ textDecoration: "none", color: "inherit", border: "2px solid #C9B6E3" }}>
+          <div className="row"><ShieldCheck color="#7A5C9E" /><div className="grow"><b>Please confirm your treatment</b><div className="small muted">{a.items.map((i: any) => i.service_name).join(", ")} with {a.performer_name || a.therapist_name}</div></div><ArrowRight size={18} /></div>
+        </Link>
+      ))}
+      {toPay.map((a: any) => (
+        <div key={a.id} className="card dark">
+          <div className="row"><span className="badge a">Payment needed</span><span className="grow" /><span className="small" style={{ color: "#B9C1C6" }}>{a.source === "STAFF" ? "Booked for you by the outlet" : "Hold expires soon"}</span></div>
+          <div className="b" style={{ marginTop: 10, fontSize: 17 }}>{a.items.map((i: any) => i.service_name).join(" + ")}</div>
+          <div className="small" style={{ color: "#C9CFD3" }}>{fmtDate(a.start)} · {fmtTime(a.start)} · {a.therapist_name} · {a.outlet_name}</div>
+          <div className="row" style={{ marginTop: 12 }}><div className="small grow" style={{ color: "#E9C99F" }}>{a.payment_due_at && `Pay by ${fmtDate(a.payment_due_at)} to keep this slot`}</div>
+            <Link to={`/bookings/${a.id}`} className="pill" style={{ background: "#D8B48A", borderColor: "#D8B48A", color: "#2B3238", textDecoration: "none" }}>Pay {rm(a.amount_due)}</Link></div>
+        </div>
+      ))}
+      <div className="row" style={{ justifyContent: "space-around", margin: "4px 0" }}>
+        {[["/book", Sparkles, "Book"], ["/packages", Gift, "Packages"], ["/bookings", Clock, "Bookings"], ["/me", Bell, "Alerts"]].map(([to, Icon, l]: any) => (
+          <Link key={to} to={to} className="col" style={{ alignItems: "center", gap: 6, textDecoration: "none", color: "inherit" }}>
+            <span className="card" style={{ padding: 15, borderRadius: 18 }}><Icon size={22} color="#8D571F" /></span><span className="small b">{l}</span></Link>
+        ))}
+      </div>
+      <div className="h2" style={{ fontSize: 18 }}>Upcoming</div>
+      {upcoming.slice(0, 3).map((a: any) => (
+        <Link key={a.id} to={`/bookings/${a.id}`} className="card row" style={{ textDecoration: "none", color: "inherit" }}>
+          <div className="tile" style={{ width: 54, height: 54 }}><Sparkles color="#8D571F" /></div>
+          <div className="grow"><b>{a.items.map((i: any) => i.service_name).join(", ")}</b><div className="small muted">{fmtDate(a.start)} · {fmtTime(a.start)} · {a.performer_name || a.therapist_name}</div></div><Badge s={a.status} />
+        </Link>
+      ))}
+      {!upcoming.length && <div className="card muted small">No upcoming treatments. <Link to="/book">Book one →</Link></div>}
+      {prof?.packages?.filter((p: any) => p.sessions_left > 0).slice(0, 2).map((p: any) => (
+        <div key={p.id} className="card row"><Gift color="#8D571F" /><div className="grow"><b>{p.service_name}</b><div className="small muted">{p.sessions_left} of {p.sessions_total} sessions left</div></div>
+          <Link to={`/book?service=${p.service}`} className="pill on" style={{ textDecoration: "none" }}>Book</Link></div>
+      ))}
+    </div>
+  );
+}
+
+/* ---------------- Book ---------------- */
+export function Book() {
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const params = new URLSearchParams(location.search);
+  const [step, setStep] = useState(1);
+  const [outlet, setOutlet] = useState<any>(null);
+  const [service, setService] = useState<any>(null);
+  const [day, setDay] = useState("");
+  const [slot, setSlot] = useState<any>(null);
+  const [staff, setStaff] = useState<number | null>(null);
+  const [preferred, setPreferred] = useState<number | null>(null);
+  const [usePkg, setUsePkg] = useState(true);
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
+  const { data: services = [] } = useQuery({ queryKey: ["services", outlet?.id], enabled: !!outlet, queryFn: () => list(`/services?outlet=${outlet.id}&limit=200`) });
+  const { data: prof } = useQuery({ queryKey: ["my-profile"], queryFn: () => api("/me/client") });
+  const { data: av } = useQuery({ queryKey: ["avail", outlet?.id, service?.id, day], enabled: !!(outlet && service && day), queryFn: () => api(`/availability?outlet=${outlet.id}&service=${service.id}&date=${day}`) });
+  const days = useMemo(() => Array.from({ length: 21 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() + i + 1); return d; }), []);
+  useEffect(() => { if (outlets.length === 1 && !outlet) setOutlet(outlets[0]); }, [outlets, outlet]);
+  useEffect(() => { const sid = params.get("service"); if (sid && services.length && !service) setService(services.find((s: any) => String(s.id) === sid) || null); }, [services]); // eslint-disable-line
+  const pkg = prof?.packages?.find((p: any) => p.service === service?.id && p.sessions_left > 0);
+  const staffNames: Record<string, string> = av?.staff || {};
+  const allStaff = Object.entries(staffNames);
+  const prefFree = !preferred || (slot && slot.staff.includes(preferred));
+
+  const book = async () => {
+    setErr(null); setBusy(true);
+    try {
+      const a = await api("/appointments", { body: { outlet: outlet.id, therapist: staff, start: slot.start,
+        items: [{ service_id: service.id, ...(pkg && usePkg ? { package_balance_id: pkg.id } : {}) }] } });
+      if (a.status === "AWAITING_PAYMENT") await api(`/appointments/${a.id}/pay`, { body: { method: "FPX" } });
+      qc.invalidateQueries();
+      nav(`/bookings/${a.id}?done=1`);
+    } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="col">
+      <div className="top">{step > 1 && <button className="back" onClick={() => setStep(step - 1)} aria-label="Back"><ChevronLeft size={20} /></button>}<div className="h2">{["", "Choose outlet", "Choose treatment", "Date & time", "Review & pay"][step]}</div></div>
+      <div className="steps">{[1, 2, 3, 4].map((k) => <div key={k} className={k <= step ? "on" : ""} />)}</div>
+      {step === 1 && <>
+        {outlets.map((o: any) => (
+          <button key={o.id} className={`card row ${outlet?.id === o.id ? "sel" : ""}`} style={{ textAlign: "left" }} onClick={() => { setOutlet(o); setStep(2); }}>
+            <Store color="#8D571F" /><div className="grow"><b>{o.name}</b><div className="small muted">{o.address}</div></div></button>
+        ))}
+      </>}
+      {step === 2 && <div className="grid2">
+        {services.map((s: any) => (
+          <button key={s.id} className="card" style={{ textAlign: "left", padding: 8 }} onClick={() => { setService(s); setSlot(null); setStep(3); }}>
+            <div className="tile"><Sparkles color="#8D571F" size={28} /></div>
+            <div className="b small" style={{ marginTop: 8 }}>{s.name}</div>
+            <div className="row small" style={{ justifyContent: "space-between" }}><span className="muted">{s.duration_min} min</span><b>{rm(s.normal_price)}</b></div>
+          </button>
+        ))}
+      </div>}
+      {step === 3 && <>
+        <div className="days">{days.map((d) => (
+          <button key={d.toISOString()} className={`day ${day === isoDate(d) ? "on" : ""}`} onClick={() => { setDay(isoDate(d)); setSlot(null); }}>
+            <div className="small">{d.toLocaleDateString("en-MY", { weekday: "short" })}</div><div className="b">{d.getDate()}</div></button>
+        ))}</div>
+        <div className="note"><Info size={16} color="#8D571F" /><span>Same-day bookings aren't available in the app. Please call or WhatsApp the outlet.</span></div>
+        {day && allStaff.length > 0 && <>
+          <div className="label">Preferred beautician</div>
+          <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+            <button className={`pill ${!preferred ? "on" : ""}`} onClick={() => setPreferred(null)}>No preference</button>
+            {allStaff.map(([id, n]) => <button key={id} className={`pill ${preferred === Number(id) ? "on" : ""}`} onClick={() => setPreferred(Number(id))}>{n}</button>)}
+          </div>
+        </>}
+        {day && <div className="slots">{(av?.slots || []).map((s: any) => (
+          <button key={s.start} className={`slot ${slot?.start === s.start ? "on" : ""}`} onClick={() => { setSlot(s); setStaff(preferred && s.staff.includes(preferred) ? preferred : s.staff[0]); }}>{s.time}</button>
+        ))}</div>}
+        {day && av && !av.slots.length && <div className="card muted small">No free times that day — try another date.</div>}
+        {slot && !prefFree && (
+          <div className="card" style={{ border: "1.5px solid #D9CCEA", background: "#F7F3FB" }}>
+            <div className="row"><Repeat color="#7A5C9E" /><div className="grow"><b>{staffNames[String(preferred)]} isn't free at {slot.time}</b><div className="small muted">Request a stand-in: a qualified beautician will take care of you. Same treatment, same price.</div></div></div>
+            <div className="row" style={{ marginTop: 10, flexWrap: "wrap", gap: 6 }}>{slot.staff.map((id: number) => <button key={id} className={`pill ${staff === id ? "on" : ""}`} onClick={() => setStaff(id)}>{staffNames[String(id)]}</button>)}</div>
+          </div>
+        )}
+        <button className="cta" disabled={!slot || !staff} onClick={() => setStep(4)}>Continue</button>
+      </>}
+      {step === 4 && <>
+        <div className="card"><b>{service.name}</b><div className="small muted">{fmtDate(slot.start)} · {slot.time} · {staffNames[String(staff)]} · {outlet.name}</div></div>
+        {pkg && <label className="card row"><input type="checkbox" checked={usePkg} onChange={(e) => setUsePkg(e.target.checked)} /><div className="grow"><b>Use my package</b><div className="small muted">{pkg.sessions_left} of {pkg.sessions_total} sessions left</div></div></label>}
+        <div className="card row"><span className="grow">To pay now</span><b style={{ fontSize: 20 }}>{pkg && usePkg ? rm(0) : rm(service.normal_price)}</b></div>
+        {!(pkg && usePkg) && <div className="card col" style={{ gap: 8 }}><div className="label">Pay with</div>
+          {["FPX online banking", "Card", "Touch 'n Go eWallet", "GrabPay"].map((m, i) => <label key={m} className="row"><input type="radio" name="pm" defaultChecked={i === 0} />{m}</label>)}</div>}
+        <div className="note"><ShieldCheck size={16} color="#8D571F" /><span>Your slot is confirmed the moment payment succeeds.</span></div>
+        <Err e={err} />
+        <button className="cta" disabled={busy} onClick={book}>{pkg && usePkg ? "Confirm booking" : `Pay ${rm(service.normal_price)}`}</button>
+      </>}
+    </div>
+  );
+}
+
+/* ---------------- Bookings ---------------- */
+export function Bookings() {
+  const [tab, setTab] = useState("upcoming");
+  const { data = [] } = useQuery({ queryKey: ["my-appts"], queryFn: () => list("/appointments?limit=100") });
+  const groups: Record<string, string[]> = { pay: ["AWAITING_PAYMENT"], upcoming: ["CONFIRMED", "CHECKED_IN", "AWAITING_CLIENT"], past: ["COMPLETED", "FLAGGED", "CANCELLED", "RELEASED", "NO_SHOW"] };
+  const rows = data.filter((a: any) => groups[tab].includes(a.status));
+  return (
+    <div className="col">
+      <div className="h1">My bookings</div>
+      <div className="row" style={{ background: "#F1E9E4", borderRadius: 14, padding: 4, gap: 4 }}>
+        {[["pay", `To pay (${data.filter((a: any) => a.status === "AWAITING_PAYMENT").length})`], ["upcoming", "Upcoming"], ["past", "Past"]].map(([k, l]) => (
+          <button key={k} className="grow b small" style={{ padding: 9, borderRadius: 11, border: "none", background: tab === k ? "#fff" : "transparent" }} onClick={() => setTab(k)}>{l}</button>
+        ))}
+      </div>
+      {rows.map((a: any) => (
+        <Link key={a.id} to={a.status === "AWAITING_CLIENT" ? `/confirm/${a.id}` : `/bookings/${a.id}`} className="card" style={{ textDecoration: "none", color: "inherit" }}>
+          <div className="row"><Badge s={a.status} /><span className="grow" /><span className="small muted">{a.source === "STAFF" ? "Booked by outlet" : a.code}</span></div>
+          <div className="b" style={{ marginTop: 8 }}>{a.items.map((i: any) => i.service_name).join(" + ")}</div>
+          <div className="small muted">{fmtDate(a.start)} · {fmtTime(a.start)} · {a.performer_name || a.therapist_name} · {a.outlet_name}</div>
+        </Link>
+      ))}
+      {!rows.length && <div className="card muted small">Nothing here.</div>}
+    </div>
+  );
+}
+
+export function BookingDetail() {
+  const { id } = useParams();
+  const qc = useQueryClient();
+  const [err, setErr] = useState<any>(null);
+  const done = new URLSearchParams(location.search).get("done");
+  const { data: a, refetch } = useQuery({ queryKey: ["appt", id], queryFn: () => api(`/appointments/${id}`) });
+  if (!a) return null;
+  const act = async (path: string, body: any = {}) => { setErr(null); try { await api(`/appointments/${id}/${path}`, { body }); qc.invalidateQueries(); refetch(); } catch (e) { setErr(e); } };
+  const hoursAway = (new Date(a.start).getTime() - Date.now()) / 3600000;
+  return (
+    <div className="col">
+      <Back title="Booking" />
+      {done && a.status === "CONFIRMED" && <div className="card" style={{ textAlign: "center" }}><div style={{ width: 70, height: 70, borderRadius: "50%", background: "#E3F2EA", margin: "0 auto", display: "flex", alignItems: "center", justifyContent: "center" }}><Check size={38} color="#3E8E6A" /></div><div className="h2" style={{ marginTop: 10 }}>You're confirmed!</div></div>}
+      <div className="card"><div className="row"><Badge s={a.status} /><span className="grow" /><span className="small muted">{a.code}</span></div>
+        <div className="b" style={{ marginTop: 8, fontSize: 17 }}>{a.items.map((i: any) => i.service_name).join(" + ")}</div>
+        <div className="small muted">{fmtDate(a.start)} · {fmtTime(a.start)}–{fmtTime(a.end)}</div>
+        <div className="row" style={{ marginTop: 10 }}><span className="av" style={{ width: 30, height: 30, fontSize: 11 }}>{initials(a.performer_name || a.therapist_name)}</span><span className="small">{a.performer_name || a.therapist_name}</span><MapPin size={15} color="#8A9399" /><span className="small">{a.outlet_name}</span></div>
+      </div>
+      {a.status === "AWAITING_PAYMENT" && <>
+        <div className="note"><Clock size={16} color="#C8861C" /><span>Pay {rm(a.amount_due)}{a.payment_due_at ? ` by ${fmtDate(a.payment_due_at)} ${fmtTime(a.payment_due_at)}` : ""} to keep this slot. It's confirmed only once paid.</span></div>
+        <button className="cta" onClick={() => act("pay", { method: "FPX" })}>Pay {rm(a.amount_due)}</button>
+      </>}
+      {["AWAITING_PAYMENT", "CONFIRMED"].includes(a.status) && <>
+        {!a.standin_requested ? <button className="cta2" onClick={() => act("standin")}>My beautician can't make it — request a stand-in</button> : <div className="note">Stand-in requested — the outlet will confirm who takes care of you.</div>}
+        {hoursAway > 48 ? <button className="cta2" style={{ color: "var(--red)" }} onClick={() => act("cancel", { reason: "Cancelled by client in app" })}>Cancel booking (refund to wallet)</button>
+          : <div className="note small">Changes within 48 hours are handled by the outlet. Please call or WhatsApp them.</div>}
+      </>}
+      <Err e={err} />
+    </div>
+  );
+}
+
+/* ---------------- Dual confirmation (client side) ---------------- */
+export function ConfirmTreatment() {
+  const { id } = useParams();
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const [dispute, setDispute] = useState(false);
+  const [reason, setReason] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const { data: a } = useQuery({ queryKey: ["appt", id], queryFn: () => api(`/appointments/${id}`) });
+  if (!a) return null;
+  const c = a.confirmation;
+  const go = async (path: string, body: any = {}) => { setErr(null); try { await api(`/appointments/${id}/${path}`, { body }); qc.invalidateQueries(); nav("/"); } catch (e) { setErr(e); } };
+  return (
+    <div className="col">
+      <Back title="Confirm your treatment" />
+      <p className="muted">Your beautician marked this treatment as done. Please check it's correct.</p>
+      <div className="card col" style={{ gap: 8 }}>
+        <div className="row"><span className="av">{initials(c?.summary?.beautician)}</span><div><b>{c?.summary?.beautician}</b><div className="small muted">{fmtDate(a.start)} · {a.outlet_name}</div></div></div>
+        {(c?.summary?.items || []).map((i: any, k: number) => (
+          <div key={k} className="card" style={{ background: "var(--blush)", border: "none" }}>
+            <b>{i.treatment}</b>
+            {i.from_package ? <><div className="small" style={{ marginTop: 4 }}>1 session deducted from your package</div>
+              <div className="prog" style={{ marginTop: 8 }}><div style={{ width: `${(i.sessions_left / i.sessions_total) * 100}%` }} /></div>
+              <div className="small b" style={{ marginTop: 6 }}>{i.sessions_left} of {i.sessions_total} sessions left</div></> : <div className="small muted">Paid treatment</div>}
+          </div>
+        ))}
+      </div>
+      {!dispute ? <>
+        <button className="cta" onClick={() => go("client-confirm")}><Check size={18} />Yes, this is correct</button>
+        <button className="cta2" onClick={() => setDispute(true)}>Something's not right</button>
+      </> : <>
+        <textarea className="input" rows={3} placeholder="Tell us what was different" value={reason} onChange={(e) => setReason(e.target.value)} />
+        <button className="cta" style={{ background: "var(--red)" }} disabled={!reason} onClick={() => go("client-dispute", { reason })}>Report to the outlet manager</button>
+      </>}
+      <Err e={err} />
+      <p className="small muted" style={{ textAlign: "center" }}>Both confirmations are recorded with date and time. If you don't respond within 48 hours, the outlet will review it.</p>
+    </div>
+  );
+}
+
+/* ---------------- Packages & profile ---------------- */
+export function Packages() {
+  const { data: prof } = useQuery({ queryKey: ["my-profile"], queryFn: () => api("/me/client") });
+  return (
+    <div className="col">
+      <div className="h1">My packages</div>
+      {(prof?.packages || []).map((p: any) => (
+        <div key={p.id} className="card col" style={{ gap: 8 }}>
+          <div className="row"><b className="grow">{p.service_name}</b><b style={{ fontSize: 20 }}>{p.sessions_left}</b><span className="small muted">of {p.sessions_total}</span></div>
+          <div className="prog"><div style={{ width: `${(p.sessions_left / p.sessions_total) * 100}%` }} /></div>
+          <div className="row"><span className="small muted grow">{p.expires ? `Expires ${p.expires}` : "No expiry"}</span>{p.sessions_left > 0 && <Link className="pill on" style={{ textDecoration: "none" }} to={`/book?service=${p.service}`}>Book session</Link>}</div>
+        </div>
+      ))}
+      <div className="card dark row"><Gift color="#E9C99F" /><div><b>Wallet {rm(prof?.wallet_balance)}</b><div className="small" style={{ color: "#B9C1C6" }}>Refunds & credits · {prof?.points ?? 0} points</div></div></div>
+    </div>
+  );
+}
+
+export function Me() {
+  const { me, setMe } = useMe();
+  const { data: notes = [] } = useQuery({ queryKey: ["notes"], queryFn: () => list("/notifications?limit=30") });
+  const { data: prof } = useQuery({ queryKey: ["my-profile"], queryFn: () => api("/me/client") });
+  return (
+    <div className="col">
+      <div className="row"><span className="av" style={{ width: 56, height: 56, fontSize: 18 }}>{initials(me?.name)}</span><div><div className="h2">{me?.name}</div><div className="small muted">{prof?.code} · {prof?.tier}</div></div></div>
+      <div className="h2" style={{ fontSize: 18 }}>Notifications</div>
+      {notes.map((n: any) => <div key={n.id} className="card"><b className="small">{n.title}</b><div className="small muted">{n.body}</div></div>)}
+      {!notes.length && <div className="card small muted">No notifications yet</div>}
+      <button className="cta2" onClick={() => { localStorage.clear(); setMe(null); }}>Sign out</button>
+    </div>
+  );
+}

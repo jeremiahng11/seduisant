@@ -1,0 +1,230 @@
+import hashlib
+import json
+
+from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
+from django.core.exceptions import PermissionDenied
+from django.db import models
+from django.utils import timezone
+
+
+class Role(models.TextChoices):
+    OWNER = "OWNER", "Owner"
+    HQ_ADMIN = "HQ_ADMIN", "HQ Admin"
+    HR_ADMIN = "HR_ADMIN", "HR Admin"
+    OUTLET_MANAGER = "OUTLET_MANAGER", "Outlet Manager"
+    FRONT_DESK = "FRONT_DESK", "Front Desk"
+    STAFF = "STAFF", "Staff / Beautician"
+    ACCOUNTS = "ACCOUNTS", "Accounts"
+    CLIENT = "CLIENT", "Client"
+
+
+class UserManager(BaseUserManager):
+    def create_user(self, phone, password=None, **extra):
+        user = self.model(phone=phone, **extra)
+        if password:
+            user.set_password(password)
+        else:
+            user.set_unusable_password()
+        user.save(using=self._db)
+        return user
+
+    def create_superuser(self, phone, password=None, **extra):
+        extra.update(is_staff=True, is_superuser=True, role=Role.OWNER)
+        return self.create_user(phone, password, **extra)
+
+
+class User(AbstractBaseUser, PermissionsMixin):
+    """Single identity for internal users and clients. Login is by mobile number (+ OTP)."""
+
+    phone = models.CharField(max_length=20, unique=True)
+    staff_code = models.CharField(max_length=20, unique=True, null=True, blank=True)
+    name = models.CharField(max_length=120)
+    email = models.EmailField(blank=True)
+    role = models.CharField(max_length=20, choices=Role.choices, default=Role.CLIENT, db_index=True)
+    outlet = models.ForeignKey("core.Outlet", null=True, blank=True, on_delete=models.SET_NULL,
+                               related_name="users", help_text="Home outlet for outlet-scoped roles")
+    extra_caps = models.JSONField(default=list, blank=True, help_text="Capabilities granted on top of the role")
+    revoked_caps = models.JSONField(default=list, blank=True, help_text="Capabilities removed from the role")
+    is_active = models.BooleanField(default=True)
+    is_staff = models.BooleanField(default=False, help_text="Django admin site access")
+    date_joined = models.DateTimeField(default=timezone.now)
+
+    USERNAME_FIELD = "phone"
+    REQUIRED_FIELDS = ["name"]
+    objects = UserManager()
+
+    def __str__(self):
+        return f"{self.name} ({self.get_role_display()})"
+
+    @property
+    def caps(self):
+        from core.permissions import caps_for
+        return caps_for(self)
+
+    def has_cap(self, cap):
+        return cap in self.caps
+
+    def require(self, cap):
+        if not self.has_cap(cap):
+            raise PermissionDenied(f"Missing permission: {cap}")
+
+    @property
+    def is_internal(self):
+        return self.role != Role.CLIENT
+
+
+class Outlet(models.Model):
+    code = models.CharField(max_length=10, unique=True)
+    name = models.CharField(max_length=120)
+    address = models.TextField()
+    phone = models.CharField(max_length=30, blank=True)
+    latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    geofence_m = models.PositiveIntegerField(default=60, help_text="Clock-in radius in metres")
+    network_ips = models.JSONField(default=list, blank=True,
+                                   help_text="Public IPs of the outlet Wi-Fi; clock-in must come from one of these")
+    slot_minutes = models.PositiveSmallIntegerField(default=15)
+    buffer_minutes = models.PositiveSmallIntegerField(default=10)
+    max_app_bookings_per_day = models.PositiveIntegerField(default=200)
+    visible_in_app = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class OperatingHours(models.Model):
+    outlet = models.ForeignKey(Outlet, on_delete=models.CASCADE, related_name="hours")
+    weekday = models.PositiveSmallIntegerField(help_text="0=Monday … 6=Sunday")
+    is_open = models.BooleanField(default=True)
+    opens = models.TimeField(null=True, blank=True)
+    closes = models.TimeField(null=True, blank=True)
+    break_start = models.TimeField(null=True, blank=True)
+    break_end = models.TimeField(null=True, blank=True)
+    last_booking_minutes_before_close = models.PositiveSmallIntegerField(default=60)
+
+    class Meta:
+        unique_together = ("outlet", "weekday")
+        ordering = ["outlet", "weekday"]
+
+
+class Closure(models.Model):
+    outlet = models.ForeignKey(Outlet, on_delete=models.CASCADE, related_name="closures")
+    date = models.DateField()
+    reason = models.CharField(max_length=120)
+    opens = models.TimeField(null=True, blank=True, help_text="Leave empty for full-day closure")
+    closes = models.TimeField(null=True, blank=True)
+
+    class Meta:
+        unique_together = ("outlet", "date")
+
+
+class Room(models.Model):
+    outlet = models.ForeignKey(Outlet, on_delete=models.CASCADE, related_name="rooms")
+    name = models.CharField(max_length=40)
+    room_type = models.CharField(max_length=40, blank=True)
+    is_active = models.BooleanField(default=True)
+
+    def __str__(self):
+        return f"{self.outlet.code} {self.name}"
+
+
+class AuditLog(models.Model):
+    """Append-only, hash-chained log. Updates and deletes are blocked in Python and by a DB trigger."""
+
+    at = models.DateTimeField(default=timezone.now, db_index=True)
+    actor = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name="+")
+    actor_role = models.CharField(max_length=20, blank=True)
+    outlet = models.ForeignKey(Outlet, null=True, on_delete=models.SET_NULL, related_name="+")
+    action = models.CharField(max_length=80, db_index=True)
+    entity = models.CharField(max_length=60, blank=True)
+    entity_id = models.CharField(max_length=40, blank=True)
+    before = models.JSONField(null=True, blank=True)
+    after = models.JSONField(null=True, blank=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    device = models.CharField(max_length=120, blank=True)
+    pin_used = models.BooleanField(default=False)
+    prev_hash = models.CharField(max_length=64, blank=True)
+    hash = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        ordering = ["-at"]
+        indexes = [models.Index(fields=["outlet", "-at"]), models.Index(fields=["entity", "entity_id"])]
+
+    def compute_hash(self):
+        payload = json.dumps([self.prev_hash, self.at.isoformat(), self.actor_id, self.action, self.entity,
+                              self.entity_id, self.before, self.after], sort_keys=True, default=str)
+        return hashlib.sha256(payload.encode()).hexdigest()
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise PermissionDenied("Audit log entries cannot be changed")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise PermissionDenied("Audit log entries cannot be deleted")
+
+
+class Notification(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="notifications")
+    kind = models.CharField(max_length=40)
+    title = models.CharField(max_length=140)
+    body = models.TextField(blank=True)
+    data = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["user", "read_at", "-created_at"])]
+
+
+class OtpCode(models.Model):
+    phone = models.CharField(max_length=20, db_index=True)
+    code_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    used = models.BooleanField(default=False)
+
+
+class DailyPin(models.Model):
+    """One PIN per outlet per day. Stored hashed for checking and encrypted so HQ can reveal it."""
+
+    outlet = models.ForeignKey(Outlet, on_delete=models.CASCADE, related_name="pins")
+    date = models.DateField()
+    pin_hash = models.CharField(max_length=128)
+    pin_encrypted = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    uses = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        unique_together = ("outlet", "date")
+
+
+class PinRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING"
+        APPROVED = "APPROVED"
+        DECLINED = "DECLINED"
+
+    outlet = models.ForeignKey(Outlet, on_delete=models.CASCADE, related_name="pin_requests")
+    requested_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name="pin_requests")
+    reason = models.CharField(max_length=200)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING, db_index=True)
+    decided_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class SystemSetting(models.Model):
+    """Key/value business settings editable by HQ without a deploy."""
+
+    key = models.CharField(max_length=60, unique=True)
+    value = models.JSONField()
+    updated_at = models.DateTimeField(auto_now=True)

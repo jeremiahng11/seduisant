@@ -1,0 +1,161 @@
+from datetime import date
+
+from django.db.models import Q
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+from rest_framework import mixins, serializers, viewsets
+from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+
+from bookings import services
+from bookings.models import Appointment, AppointmentItem, TreatmentConfirmation
+from catalog.models import Service
+from core.errors import BusinessError
+from core.models import Outlet, Role
+from people.models import Client, StaffProfile
+
+
+class ItemSerializer(serializers.ModelSerializer):
+    service_name = serializers.CharField(source="service.name", read_only=True)
+    sessions_left = serializers.IntegerField(source="package_balance.sessions_left", default=None, read_only=True)
+
+    class Meta:
+        model = AppointmentItem
+        fields = ["id", "service", "service_name", "package_balance", "price", "service_points", "sp_status",
+                  "sp_verified_at", "sessions_left"]
+
+
+class ConfirmationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TreatmentConfirmation
+        exclude = ["appointment"]
+
+
+class AppointmentSerializer(serializers.ModelSerializer):
+    items = ItemSerializer(many=True, read_only=True)
+    confirmation = ConfirmationSerializer(read_only=True)
+    client_name = serializers.CharField(source="client.user.name", read_only=True)
+    therapist_name = serializers.CharField(source="therapist.user.name", read_only=True)
+    performer_name = serializers.CharField(source="performer.user.name", default=None, read_only=True)
+    outlet_name = serializers.CharField(source="outlet.name", read_only=True)
+    status_label = serializers.CharField(source="get_status_display", read_only=True)
+
+    class Meta:
+        model = Appointment
+        fields = ["id", "code", "client", "client_name", "outlet", "outlet_name", "therapist", "therapist_name",
+                  "performer", "performer_name", "room", "start", "end", "status", "status_label", "source", "same_day",
+                  "amount_due", "payment_due_at", "paid_at", "standin_requested", "notes", "items", "confirmation",
+                  "cancel_reason"]
+
+
+class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    serializer_class = AppointmentSerializer
+    filterset_fields = {"outlet": ["exact"], "status": ["exact", "in"], "start": ["gte", "lte", "date"],
+                        "therapist": ["exact"]}
+
+    def get_queryset(self):
+        u = self.request.user
+        qs = Appointment.objects.select_related(
+            "client__user", "therapist__user", "performer__user", "outlet", "confirmation"
+        ).prefetch_related("items__service", "items__package_balance")
+        if u.role == Role.CLIENT:
+            return qs.filter(client__user=u).order_by("-start")
+        if u.has_cap("bookings.all"):
+            return qs
+        if u.has_cap("bookings.outlet"):
+            return qs.filter(outlet_id=u.outlet_id)
+        sp = getattr(u, "staff_profile", None)
+        return qs.filter(Q(therapist=sp) | Q(performer=sp))
+
+    def create(self, request):
+        d = request.data
+        u = request.user
+        if u.role == Role.CLIENT:
+            client = u.client
+        else:
+            client = Client.objects.get(pk=d["client"])
+        start = parse_datetime(d["start"])
+        if start is None:
+            raise BusinessError("bad_start", "Invalid start time")
+        appt = services.create_booking(
+            client=client, outlet=Outlet.objects.get(pk=d["outlet"]), therapist=StaffProfile.objects.get(pk=d["therapist"]),
+            start=start, items=d["items"], by=u, pin=d.get("pin"), standin_requested=bool(d.get("standin_requested")),
+            notes=d.get("notes", ""))
+        return Response(self.get_serializer(appt).data, status=201)
+
+    def _act(self, fn, *args, **kwargs):
+        appt = fn(self.get_object(), *args, **kwargs)
+        appt.refresh_from_db()
+        return Response(self.get_serializer(appt).data)
+
+    @action(detail=True, methods=["post"])
+    def pay(self, request, pk=None):
+        from sales.payments import provider
+        appt = self.get_object()
+        checkout = provider().checkout(appt, request.data.get("method", "FPX"))
+        if checkout.get("completed"):
+            return self._act(services.pay_booking, request.user, request.data.get("method", "FPX"), checkout["ref"])
+        return Response(checkout)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        return self._act(services.cancel_booking, request.user, request.data.get("reason", ""), request.data.get("pin"))
+
+    @action(detail=True, methods=["post"])
+    def reschedule(self, request, pk=None):
+        th = StaffProfile.objects.filter(pk=request.data.get("therapist")).first()
+        return self._act(services.reschedule, request.user, parse_datetime(request.data["start"]),
+                         request.data.get("pin"), th)
+
+    @action(detail=True, methods=["post"])
+    def checkin(self, request, pk=None):
+        return self._act(services.check_in, request.user)
+
+    @action(detail=True, methods=["post"])
+    def standin(self, request, pk=None):
+        if request.user.role == Role.CLIENT:
+            appt = self.get_object()
+            Appointment.objects.filter(pk=appt.pk).update(standin_requested=True)
+            return Response(self.get_serializer(Appointment.objects.get(pk=appt.pk)).data)
+        return self._act(services.assign_standin, StaffProfile.objects.get(pk=request.data["staff"]), request.user,
+                         request.data.get("pin"))
+
+    @action(detail=True, methods=["post"], url_path="beautician-confirm")
+    def beautician_confirm(self, request, pk=None):
+        return self._act(services.beautician_confirm, request.user)
+
+    @action(detail=True, methods=["post"], url_path="client-confirm")
+    def client_confirm(self, request, pk=None):
+        return self._act(services.client_confirm, request.user)
+
+    @action(detail=True, methods=["post"], url_path="client-dispute")
+    def client_dispute(self, request, pk=None):
+        return self._act(services.client_dispute, request.user, request.data.get("reason", ""))
+
+    @action(detail=True, methods=["post"])
+    def resolve(self, request, pk=None):
+        return self._act(services.resolve_flag, request.user, bool(request.data.get("verified")),
+                         request.data.get("note", ""))
+
+    @action(detail=False, methods=["get"])
+    def flagged(self, request):
+        request.user.require("confirmations.review")
+        qs = self.get_queryset().filter(status=Appointment.Status.FLAGGED)
+        return Response(self.get_serializer(qs[:200], many=True).data)
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def availability(request):
+    p = request.query_params
+    outlet = Outlet.objects.get(pk=p["outlet"])
+    service = Service.objects.get(pk=p["service"])
+    day = date.fromisoformat(p["date"])
+    if day <= timezone.localdate() and not (request.user.is_authenticated and request.user.is_internal):
+        return Response({"slots": [], "note": "Same-day bookings are made by the outlet."})
+    th = StaffProfile.objects.filter(pk=p.get("therapist")).first() if p.get("therapist") else None
+    slots = services.availability(outlet, service, day, th)
+    names = dict(StaffProfile.objects.filter(pk__in={s for x in slots for s in x["staff"]})
+                 .values_list("pk", "user__name"))
+    return Response({"slots": slots, "staff": names})

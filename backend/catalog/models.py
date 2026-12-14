@@ -1,0 +1,111 @@
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
+from django.db import models
+from django.utils import timezone
+
+
+class Category(models.Model):
+    name = models.CharField(max_length=80, unique=True)
+    sort = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ["sort", "name"]
+        verbose_name_plural = "categories"
+
+    def __str__(self):
+        return self.name
+
+
+class PricedItem(models.Model):
+    """Flexible pricing: staff may sell anywhere between min_price and max_price.
+    Below min_price needs management approval or an authorised promotion."""
+
+    sku = models.CharField(max_length=30, unique=True)
+    name = models.CharField(max_length=120)
+    normal_price = models.DecimalField(max_digits=10, decimal_places=2)
+    min_price = models.DecimalField(max_digits=10, decimal_places=2)
+    max_price = models.DecimalField(max_digits=10, decimal_places=2)
+    outlets = models.ManyToManyField("core.Outlet", blank=True, related_name="+",
+                                     help_text="Outlets where this item is sold")
+    is_active = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        abstract = True
+        ordering = ["name"]
+
+    def clean(self):
+        if not (self.min_price <= self.normal_price <= self.max_price):
+            raise ValidationError("Normal price must sit between minimum and maximum price")
+
+    def __str__(self):
+        return self.name
+
+
+class Service(PricedItem):
+    category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="services")
+    duration_min = models.PositiveSmallIntegerField(default=60)
+    buffer_min = models.PositiveSmallIntegerField(default=10)
+    service_points = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("0"),
+                                         help_text="Normal service point entitlement per completed treatment")
+    room_type = models.CharField(max_length=40, blank=True)
+    bookable_in_app = models.BooleanField(default=True)
+    one_per_client = models.BooleanField(default=False, help_text="e.g. First Trial")
+    consent_required = models.BooleanField(default=False)
+    description = models.TextField(blank=True)
+
+
+class Package(PricedItem):
+    """A bundle of treatment sessions, e.g. Diamond Peel × 10."""
+
+    service = models.ForeignKey(Service, on_delete=models.PROTECT, related_name="packages")
+    sessions = models.PositiveSmallIntegerField()
+    validity_days = models.PositiveIntegerField(null=True, blank=True, help_text="Empty = no expiry")
+
+
+class Product(PricedItem):
+    brand = models.CharField(max_length=80, blank=True)
+    barcode = models.CharField(max_length=40, blank=True, db_index=True)
+    sold_in_eshop = models.BooleanField(default=True)
+    is_backbar = models.BooleanField(default=False)
+
+
+class Stock(models.Model):
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="stock")
+    outlet = models.ForeignKey("core.Outlet", on_delete=models.CASCADE, related_name="stock")
+    quantity = models.IntegerField(default=0)
+    reorder_level = models.IntegerField(default=5)
+
+    class Meta:
+        unique_together = ("product", "outlet")
+
+
+class PromoCampaign(models.Model):
+    """An authorised promotion. Promo prices (even below an item's minimum) only apply inside a live campaign."""
+
+    name = models.CharField(max_length=120)
+    starts = models.DateField()
+    ends = models.DateField()
+    outlets = models.ManyToManyField("core.Outlet", blank=True, related_name="+", help_text="Empty = all outlets")
+    authorised_by = models.ForeignKey("core.User", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    authorised_at = models.DateTimeField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+
+    def __str__(self):
+        return self.name
+
+    def is_live(self, outlet_id, on=None):
+        on = on or timezone.localdate()
+        if not (self.is_active and self.authorised_by_id and self.starts <= on <= self.ends):
+            return False
+        ids = list(self.outlets.values_list("id", flat=True))
+        return not ids or outlet_id in ids
+
+
+class PromoItem(models.Model):
+    campaign = models.ForeignKey(PromoCampaign, on_delete=models.CASCADE, related_name="items")
+    service = models.ForeignKey(Service, null=True, blank=True, on_delete=models.CASCADE)
+    package = models.ForeignKey(Package, null=True, blank=True, on_delete=models.CASCADE)
+    product = models.ForeignKey(Product, null=True, blank=True, on_delete=models.CASCADE)
+    promo_price = models.DecimalField(max_digits=10, decimal_places=2)
