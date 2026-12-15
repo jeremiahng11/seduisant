@@ -1,3 +1,4 @@
+import { ComingUp } from "./Extra";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, CheckCircle2, MapPin, QrCode, XCircle } from "lucide-react";
@@ -20,6 +21,7 @@ export function MyDay() {
   };
   return (
     <Page title={`Hi ${me?.name.split(" ")[0]}, you have ${data.length} client${data.length === 1 ? "" : "s"} today`} sub={me?.outlet_name || ""}>
+      <div style={{ marginBottom: 16 }}><ComingUp mine title="Your next appointments" /></div>
       <div className="grid g3" style={{ marginBottom: 16 }}>
         <Kpi label="My sales this month" value={rm(c?.monthly_sales)} hint={c?.target ? `Target ${rm(c.target)}` : undefined} />
         <Kpi label="My commission (live)" value={rm(c?.commission)} hint={c && (c.target_achieved ? "Target achieved — full rate" : "Below target — 50% rate")} tone={c?.target_achieved ? undefined : "#C8861C"} />

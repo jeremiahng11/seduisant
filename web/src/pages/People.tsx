@@ -1,8 +1,9 @@
+import { RecordLeave, ShiftEditor, TeamLeave } from "./Extra";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import { ChevronLeft, ChevronRight, MonitorSmartphone } from "lucide-react";
-import { api, fmtDateTime, fmtTime, isoDate, list } from "../api";
+import { CURRENCY, api, fmtDateTime, fmtTime, isoDate, list } from "../api";
 import { useAuth } from "../auth";
 import { SelectOutlet } from "../components/Layout";
 import { Avatar, Badge, ErrorText, Page } from "../components/ui";
@@ -24,20 +25,20 @@ export function Roster() {
     queryFn: () => list(`/shifts?outlet=${outlet}&date__gte=${isoDate(days[0])}&date__lte=${isoDate(days[6])}&limit=1000`),
   });
   const [err, setErr] = useState<any>(null);
-  const cycle = async (staffId: number, d: Date, cur: any) => {
-    const order = ["WORK", "OFF", "STAND_IN"];
-    const next = cur ? order[(order.indexOf(cur.kind) + 1) % order.length] : "WORK";
-    const body = { staff: staffId, outlet: Number(outlet), date: isoDate(d), kind: next, start: next === "OFF" ? null : "10:00", end: next === "OFF" ? null : "19:00", published: true };
+  const [cell, setCell] = useState<any>(null);
+  const copyLast = async () => {
+    const prev = new Date(start); prev.setDate(prev.getDate() - 7);
     setErr(null);
     try {
-      if (cur) await api(`/shifts/${cur.id}`, { method: "PATCH", body }); else await api("/shifts", { body });
+      const r: any = await api("/shifts/copy-week", { body: { outlet: Number(outlet), from: isoDate(prev), to: isoDate(start) } });
       qc.invalidateQueries({ queryKey: ["shifts"] });
+      alert(`${r.created} shift${r.created === 1 ? "" : "s"} copied from last week. Days already filled and leave were kept.`);
     } catch (e) { setErr(e); }
   };
   const move = (n: number) => { const d = new Date(start); d.setDate(d.getDate() + 7 * n); setStart(d); };
   return (
-    <Page title="Duty roster" sub="Monday to Sunday. Click a cell to change the shift. Leave is filled in automatically when approved."
-      actions={<SelectOutlet value={outlet} onChange={setOutlet} />}>
+    <Page title="Duty roster" sub="Monday to Sunday. Click a day to set working hours, stand-in or day off. Approved leave fills in automatically."
+      actions={<><button className="btn" onClick={copyLast}>Copy last week</button><SelectOutlet value={outlet} onChange={setOutlet} /></>}>
       <ErrorText error={err} />
       <div className="card flush">
         <div className="card-head"><div className="row"><button className="btn sm" onClick={() => move(-1)} aria-label="Previous week"><ChevronLeft size={15} /></button>
@@ -50,12 +51,13 @@ export function Roster() {
                 const sh = shifts.find((x: any) => x.staff === s.id && x.date === isoDate(d));
                 const [label, tone] = sh ? KINDS[sh.kind] : ["—", "grey"];
                 return <td key={d.toISOString()} style={{ textAlign: "center", padding: 6 }}>
-                  <button className={`badge s-${tone}`} style={{ border: "none", cursor: "pointer", padding: "7px 10px" }} onClick={() => cycle(s.id, d, sh)}>
+                  <button className={`badge s-${tone}`} style={{ border: "none", cursor: "pointer", padding: "7px 10px" }} onClick={() => setCell({ staff: s, date: isoDate(d), shift: sh })}>
                     {label}{sh?.start && sh.kind !== "OFF" ? ` ${sh.start.slice(0, 5)}–${sh.end?.slice(0, 5)}` : ""}</button></td>;
               })}</tr>
           ))}</tbody>
         </table>
       </div>
+      {cell && <ShiftEditor cell={cell} outlet={outlet} onClose={() => setCell(null)} />}
     </Page>
   );
 }
@@ -138,6 +140,8 @@ export function Approvals() {
   const [tab, setTab] = useState("leave");
   const qc = useQueryClient();
   const { data: leave = [] } = useQuery({ queryKey: ["leave-all"], queryFn: () => list("/leave?status=PENDING&limit=100") });
+  const { data: upcomingLeave = [] } = useQuery({ queryKey: ["leave-upcoming"], queryFn: () => list(`/leave?status=APPROVED&ends__gte=${isoDate(new Date())}&limit=200`) });
+  const [record, setRecord] = useState(false);
   const { data: claims = [] } = useQuery({ queryKey: ["eh-all"], queryFn: () => list("/extra-hours?limit=100") });
   const { data: uses = [] } = useQuery({ queryKey: ["to-all"], queryFn: () => list("/time-off?limit=100") });
   const [mins, setMins] = useState<Record<number, string>>({});
@@ -148,9 +152,12 @@ export function Approvals() {
   };
   const open = claims.filter((c: any) => ["PENDING", "NEEDS_VERIFICATION"].includes(c.status));
   return (
-    <Page title="Leave & extra hours" sub="Managers approve their own outlet's requests. You can't approve your own.">
+    <Page title="Staff leave & hours" sub="HQ manages every outlet; outlet managers manage their own staff. Nobody approves their own request."
+      actions={<button className="btn p" onClick={() => setRecord(true)}>Record leave</button>}>
       <div className="tabs" style={{ marginBottom: 14 }}>
         <button className={tab === "leave" ? "on" : ""} onClick={() => setTab("leave")}>Leave / MC ({leave.length})</button>
+        <button className={tab === "approved" ? "on" : ""} onClick={() => setTab("approved")}>Upcoming leave ({upcomingLeave.length})</button>
+        <button className={tab === "team" ? "on" : ""} onClick={() => setTab("team")}>Balances</button>
         <button className={tab === "eh" ? "on" : ""} onClick={() => setTab("eh")}>Extra hours ({open.length})</button>
         <button className={tab === "to" ? "on" : ""} onClick={() => setTab("to")}>Time-off use ({uses.filter((u: any) => u.status === "PENDING").length})</button>
         <button className={tab === "hist" ? "on" : ""} onClick={() => setTab("hist")}>Extra hours history</button>
@@ -161,7 +168,7 @@ export function Approvals() {
         <tbody>{leave.map((l: any) => (
           <tr key={l.id}><td className="b">{l.staff_name}</td><td><Badge tone={l.type_name.startsWith("Medical") ? "red" : "blue"}>{l.type_name}</Badge></td><td>{l.starts} → {l.ends}</td><td>{l.days}</td>
             <td className="small">{l.reason}{l.document && <> · <a href={l.document} target="_blank">document</a></>}</td>
-            <td><div className="row"><button className="btn sm" onClick={() => go(`/leave/${l.id}/decide`, { approve: false })}>Reject</button><button className="btn sm p" onClick={() => go(`/leave/${l.id}/decide`, { approve: true })}>Approve</button></div></td></tr>
+            <td><div className="row"><button className="btn sm" onClick={() => go(`/leave/${l.id}/decide`, { approve: false })}>Reject</button><button className="btn sm" onClick={() => go(`/leave/${l.id}/cancel`, { reason: "Cancelled by manager" })}>Cancel</button><button className="btn sm p" onClick={() => go(`/leave/${l.id}/decide`, { approve: true })}>Approve</button></div></td></tr>
         ))}{!leave.length && <tr><td className="empty">Nothing waiting</td></tr>}</tbody></table></div>}
       {tab === "eh" && <ClaimTable rows={open} actions={(c: any) => (
         <div className="row">
@@ -170,6 +177,15 @@ export function Approvals() {
           <button className="btn sm p" onClick={() => go(`/extra-hours/${c.id}/decide`, { approve: true, verified_minutes: mins[c.id] })}>Approve</button>
         </div>)} />}
       {tab === "hist" && <ClaimTable rows={claims} />}
+      {tab === "approved" && <div className="card flush"><table className="t">
+        <thead><tr><th>Staff</th><th>Type</th><th>Dates</th><th>Days</th><th>Approved by</th><th /></tr></thead>
+        <tbody>{upcomingLeave.map((l: any) => (
+          <tr key={l.id}><td className="b">{l.staff_name}</td><td><Badge tone={l.type_name.startsWith("Medical") ? "red" : "blue"}>{l.type_name}</Badge></td><td>{l.starts} → {l.ends}</td><td>{l.days}</td>
+            <td className="small">{l.decided_by_name || "—"}</td>
+            <td><button className="btn sm" onClick={() => confirm(`Cancel ${l.staff_name}'s ${l.type_name}? The roster days will be freed.`) && go(`/leave/${l.id}/cancel`, { reason: "Cancelled by manager" })}>Cancel leave</button></td></tr>
+        ))}{!upcomingLeave.length && <tr><td className="empty">No upcoming leave</td></tr>}</tbody></table></div>}
+      {tab === "team" && <TeamLeave />}
+      {record && <RecordLeave onClose={() => setRecord(false)} />}
       {tab === "to" && <div className="card flush"><table className="t">
         <thead><tr><th>Staff</th><th>Use</th><th>Date</th><th>Hours</th><th>Status</th><th /></tr></thead>
         <tbody>{uses.map((u: any) => (
@@ -231,7 +247,7 @@ export function HrSettings() {
               <tr key={s.id}><td className="b">{s.name}<div className="small muted">{s.outlet_name}</div></td>
                 <td><select className="input" value={mode} onChange={(e) => setMode(s.id, e.target.value)}>
                   <option value="TIME_OFF_ONLY">Time-off credit only</option><option value="TIME_OFF_OR_PAY">Time-off credit or payment</option></select></td>
-                <td><input className="input" style={{ width: 110 }} defaultValue={p?.hourly_rate || ""} disabled={mode !== "TIME_OFF_OR_PAY"} onBlur={(e) => setMode(s.id, mode, e.target.value)} placeholder="RM / h" /></td>
+                <td><input className="input" style={{ width: 110 }} defaultValue={p?.hourly_rate || ""} disabled={mode !== "TIME_OFF_OR_PAY"} onBlur={(e) => setMode(s.id, mode, e.target.value)} placeholder={CURRENCY.symbol + " / h"} /></td>
                 <td>{mode === "TIME_OFF_OR_PAY" && <div className="row"><input className="input" style={{ width: 90 }} placeholder="Hours" value={convert[s.id] || ""} onChange={(e) => setConvert({ ...convert, [s.id]: e.target.value })} /><button className="btn sm" onClick={() => doConvert(s.id)}>Convert</button></div>}</td></tr>
             );
           })}</tbody></table></div>

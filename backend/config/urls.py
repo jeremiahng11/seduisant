@@ -1,4 +1,5 @@
 from django.conf import settings
+from sales import transactions as tx
 from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
@@ -53,9 +54,12 @@ api = [
     path("auth/refresh", TokenRefreshView.as_view()),
     path("me", core.me),
     path("me/client", people.my_profile),
+    path("me/transactions", tx.my_transactions),
+    path("transactions", tx.transactions),
     path("dashboard", core.dashboard),
     path("reports/sales", core.sales_report),
     path("health", core.health),
+    path("config", core.config),
     path("pins/today", core.pins_today),
     path("pins/<int:outlet_id>/reveal", core.pin_reveal),
     path("pins/<int:outlet_id>/regenerate", core.pin_regenerate),

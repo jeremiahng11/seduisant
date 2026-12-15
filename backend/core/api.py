@@ -1,3 +1,4 @@
+import json
 import hashlib
 import secrets
 from datetime import timedelta
@@ -13,11 +14,11 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from core import audit, pins
+from core import audit, currency, pins
 from core.cache import PublicCacheMixin, bump
 from core.errors import BusinessError
 from core.models import (AuditLog, Closure, DailyPin, Notification, OperatingHours, OtpCode, Outlet, PinRequest,
-                         Role, Room, User)
+                         Role, Room, SystemSetting, User)
 from core.permissions import CAPS, HasCap, IsInternal, ROLE_CAPS, caps_for
 
 
@@ -167,6 +168,21 @@ class OutletViewSet(PublicCacheMixin, viewsets.ModelViewSet):
         if self.action in ("list", "retrieve"):
             return [AllowAny()]
         return [HasCap.of("outlets.manage")()]
+
+    def perform_create(self, serializer):
+        super().perform_create(serializer)
+        audit.log("outlet.create", outlet=serializer.instance, entity="Outlet", entity_id=serializer.instance.pk,
+                  after=serializer.data)
+
+    def perform_update(self, serializer):
+        before = OutletSerializer(serializer.instance).data
+        super().perform_update(serializer)
+        audit.log("outlet.update", outlet=serializer.instance, entity="Outlet", entity_id=serializer.instance.pk,
+                  before={k: v for k, v in before.items() if k not in ("hours", "rooms")},
+                  after={k: v for k, v in serializer.data.items() if k not in ("hours", "rooms")})
+
+    def perform_destroy(self, instance):
+        raise BusinessError("not_allowed", "Outlets are deactivated, not deleted. Switch it off instead.", 400)
 
     @action(detail=True, methods=["put"], url_path="hours")
     def set_hours(self, request, pk=None):
@@ -322,6 +338,11 @@ class NotificationViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     def get_queryset(self):
         return Notification.objects.filter(user=self.request.user)
 
+    @action(detail=True, methods=["post"])
+    def read(self, request, pk=None):
+        self.get_queryset().filter(pk=pk, read_at__isnull=True).update(read_at=timezone.now())
+        return Response({"ok": True})
+
     @action(detail=False, methods=["post"])
     def read_all(self, request):
         self.get_queryset().filter(read_at__isnull=True).update(read_at=timezone.now())
@@ -351,8 +372,65 @@ class AuditViewSet(viewsets.ReadOnlyModelViewSet):
             qs = qs.filter(outlet_id=u.outlet_id)
         # Payroll actions are only visible to payroll holders.
         if not u.has_cap("payroll.view"):
-            qs = qs.exclude(action__startswith="payroll.").exclude(action__startswith="salary.")
+            qs = (qs.exclude(action__startswith="payroll.").exclude(action__startswith="salary.")
+                  .exclude(entity__startswith="payroll").exclude(entity__startswith="commission/statements")
+                  .exclude(entity__startswith="admin/compensation"))
+        # The per-employee extra-hours payment setting is HR-only.
+        if not (u.has_cap("hr.manage") or u.has_cap("payroll.view")):
+            qs = qs.exclude(entity__startswith="hr/").exclude(entity="ExtraHoursPermission")
+        p = self.request.query_params
+        if p.get("from"):
+            qs = qs.filter(at__date__gte=p["from"])
+        if p.get("to"):
+            qs = qs.filter(at__date__lte=p["to"])
+        if p.get("q"):
+            t = p["q"]
+            qs = qs.filter(Q(action__icontains=t) | Q(entity__icontains=t) | Q(entity_id=t) | Q(actor__name__icontains=t))
+        if p.get("kind") == "business":
+            qs = qs.exclude(action__startswith="request.")
+        elif p.get("kind") == "requests":
+            qs = qs.filter(action__startswith="request.")
+        elif p.get("kind") == "security":
+            qs = qs.filter(Q(action__startswith="auth.") | Q(action__contains=".denied") | Q(pin_used=True)
+                           | Q(action__startswith="pin"))
         return qs
+
+    def list(self, request, *args, **kwargs):
+        if request.query_params.get("export") == "csv":
+            return self._csv(self.filter_queryset(self.get_queryset()))
+        return super().list(request, *args, **kwargs)
+
+    def _csv(self, qs):
+        import csv
+        from django.http import StreamingHttpResponse
+
+        class Echo:
+            def write(self, v):
+                return v
+        w = csv.writer(Echo())
+        audit.log("audit.export", after={k: v for k, v in self.request.query_params.items()})
+
+        def gen():
+            yield "\ufeff" + w.writerow(["When", "User", "Role", "Outlet", "Action", "Entity", "ID", "PIN",
+                                          "IP", "Device", "Before", "After", "Hash"])
+            for e in qs[:100000].iterator():
+                yield w.writerow([timezone.localtime(e.at).strftime("%Y-%m-%d %H:%M:%S"),
+                                  e.actor.name if e.actor else "System", e.actor_role,
+                                  e.outlet.name if e.outlet else "", e.action, e.entity, e.entity_id,
+                                  "yes" if e.pin_used else "", e.ip or "", e.device,
+                                  json.dumps(e.before, default=str) if e.before else "",
+                                  json.dumps(e.after, default=str) if e.after else "", e.hash])
+        r = StreamingHttpResponse(gen(), content_type="text/csv; charset=utf-8")
+        r["Content-Disposition"] = f'attachment; filename="audit-{timezone.localdate():%Y%m%d}.csv"'
+        return r
+
+    @action(detail=False, methods=["get"])
+    def verify(self, request):
+        """Re-computes the hash chain: proves nothing was edited or removed."""
+        if not request.user.has_cap("audit.all"):
+            raise BusinessError("forbidden", "HQ only", 403)
+        ok, bad = audit.verify_chain()
+        return Response({"ok": ok, "first_bad_id": bad, "entries": AuditLog.objects.count()})
 
 
 # ---------------- Dashboard ----------------
@@ -432,3 +510,23 @@ def sales_report(request):
         "by_outlet": [{"name": r["outlet__name"], "amount": str((r["a"] or 0) - (r["r"] or 0))} for r in by_outlet],
         "by_item": [{"name": k, "qty": q, "amount": str(a)} for k, (q, a) in top],
     })
+
+
+@api_view(["GET", "PUT"])
+@permission_classes([AllowAny])
+def config(request):
+    """Public app settings (currency). PUT: HQ / Owner switch the currency (MYR or SGD)."""
+    if request.method == "PUT":
+        u = request.user
+        if not (u.is_authenticated and u.has_cap("settings.manage")):
+            raise BusinessError("forbidden", "Only HQ can change system settings", 403)
+        new = str(request.data.get("currency", "")).upper()
+        if new not in currency.CURRENCIES:
+            raise BusinessError("bad_currency", "Currency must be MYR or SGD")
+        old = currency.code()
+        SystemSetting.objects.update_or_create(key="CURRENCY", defaults={"value": new})
+        cache.delete("setting:CURRENCY")
+        audit.log("settings.currency", entity="SystemSetting", entity_id="CURRENCY",
+                  before={"currency": old}, after={"currency": new})
+    c = currency.info()
+    return Response({**c, "currencies": list(currency.CURRENCIES.values()), "timezone": settings.TIME_ZONE})

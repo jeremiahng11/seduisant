@@ -54,6 +54,7 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "core.middleware.RequestContextMiddleware",
+    "core.middleware.AuditTrailMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -179,6 +180,8 @@ LOGGING = {
 
 # --- Business settings (all overridable per deployment; most are also editable in the Settings table) ---
 SEDUISANT = {
+    "CURRENCY": os.environ.get("CURRENCY", "MYR"),
+    "STAFF_REMINDER_MINUTES": 60,
     "SLOT_MINUTES": 15,
     "CLIENT_PAYMENT_HOLD_MINUTES": 15,          # client checkout hold before a slot is released
     "STAFF_BOOKING_REMINDER_DAYS": 3,           # reminder for staff-made unpaid bookings

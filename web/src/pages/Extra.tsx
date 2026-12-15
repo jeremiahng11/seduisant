@@ -1,0 +1,260 @@
+import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { Download, ShieldCheck } from "lucide-react";
+import { api, download, fmtDateTime, fmtTime, isoDate, list, rm } from "../api";
+import { useAuth } from "../auth";
+
+import { Badge, ErrorText, Field, Kpi, Modal, Page, Status } from "../components/ui";
+
+const qs = (o: Record<string, any>) => Object.entries(o).filter(([, v]) => v !== "" && v != null).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+
+/* ---------------- Transactions history ---------------- */
+const METHODS = ["", "FPX", "CARD", "EWALLET", "DUITNOW", "CASH", "WALLET"];
+export function Transactions() {
+  const { can, me } = useAuth();
+  const monthStart = isoDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const [f, setF] = useState({ from: monthStart, to: isoDate(new Date()), kind: "", method: "", channel: "", q: "", outlet: "" });
+  const [page, setPage] = useState(0);
+  const set = (k: string, v: string) => { setF({ ...f, [k]: v }); setPage(0); };
+  const query = qs({ ...f, limit: 50, offset: page * 50 });
+  const { data, isFetching } = useQuery({ queryKey: ["tx", query], queryFn: () => api(`/transactions?${query}`), placeholderData: (p) => p });
+  const [err, setErr] = useState<any>(null);
+  const exportCsv = async () => {
+    setErr(null);
+    try { await download(`/transactions?${qs({ ...f, export: "csv" })}`, `transactions-${f.from}-to-${f.to}.csv`); } catch (e) { setErr(e); }
+  };
+  const rows = data?.results || [];
+  return (
+    <Page title="Transactions" sub={can("reports.group", "bookings.all") ? "Every payment and refund across all outlets" : `Payments and refunds at ${me?.outlet_name}`}
+      actions={<button className="btn" onClick={exportCsv}><Download size={15} />Export CSV</button>}>
+      <div className="grid g3" style={{ marginBottom: 16 }}>
+        <Kpi label="Payments received" value={rm(data?.totals?.payments)} />
+        <Kpi label="Refunded" value={rm(data?.totals?.refunds)} tone="#C2514A" />
+        <Kpi label="Net" value={rm(data?.totals?.net)} hint={`${data?.count ?? 0} transactions`} />
+      </div>
+      <div className="card" style={{ marginBottom: 14 }}>
+        <div className="row" style={{ flexWrap: "wrap", alignItems: "flex-end", gap: 10 }}>
+          <Field label="From"><input className="input" type="date" value={f.from} onChange={(e) => set("from", e.target.value)} /></Field>
+          <Field label="To"><input className="input" type="date" value={f.to} onChange={(e) => set("to", e.target.value)} /></Field>
+          <Field label="Type"><select className="input" value={f.kind} onChange={(e) => set("kind", e.target.value)}><option value="">All</option><option value="PAYMENT">Payments</option><option value="REFUND">Refunds</option></select></Field>
+          <Field label="Method"><select className="input" value={f.method} onChange={(e) => set("method", e.target.value)}>{METHODS.map((m) => <option key={m} value={m}>{m || "All"}</option>)}</select></Field>
+          <Field label="Channel"><select className="input" value={f.channel} onChange={(e) => set("channel", e.target.value)}><option value="">All</option><option value="APP">App</option><option value="POS">Outlet</option><option value="ESHOP">e-Shop</option></select></Field>
+          {can("reports.group", "bookings.all") && <SelectOutletAll value={f.outlet} onChange={(v) => set("outlet", v)} />}
+          <Field label="Search"><input className="input" placeholder="Invoice, client or phone" value={f.q} onChange={(e) => set("q", e.target.value)} style={{ minWidth: 220 }} /></Field>
+        </div>
+      </div>
+      <ErrorText error={err} />
+      <div className="card flush" style={{ opacity: isFetching ? 0.7 : 1 }}>
+        <table className="t">
+          <thead><tr><th>Date</th><th>Type</th><th>Invoice</th><th>Client</th><th>Outlet</th><th>Method</th><th>By</th><th style={{ textAlign: "right" }}>Amount</th></tr></thead>
+          <tbody>{rows.map((r: any) => (
+            <tr key={r.kind + r.id}>
+              <td className="small">{fmtDateTime(r.at)}</td>
+              <td><Badge tone={r.kind === "REFUND" ? "red" : "green"}>{r.kind === "REFUND" ? "Refund" : "Payment"}</Badge></td>
+              <td className="b">{r.invoice_code}<div className="small muted">{r.channel === "APP" ? "App" : r.channel === "POS" ? "Outlet" : r.channel}</div></td>
+              <td>{r.client_name || "Walk-in"}<div className="small muted">{r.client_phone}</div></td>
+              <td className="small">{r.outlet_name}</td>
+              <td className="small">{r.method}{r.note && <div className="muted">{r.note}</div>}</td>
+              <td className="small">{r.by_name || "—"}</td>
+              <td className="num b" style={{ textAlign: "right", color: r.kind === "REFUND" ? "#C2514A" : undefined }}>{r.kind === "REFUND" ? "− " : ""}{rm(r.amount, r.currency)}</td>
+            </tr>
+          ))}{!rows.length && <tr><td className="empty" colSpan={8}>No transactions for these filters</td></tr>}</tbody>
+        </table>
+        <div className="row" style={{ justifyContent: "flex-end", padding: 12 }}>
+          <span className="small muted">{data?.count ? `${page * 50 + 1}–${Math.min((page + 1) * 50, data.count)} of ${data.count}` : ""}</span>
+          <button className="btn sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
+          <button className="btn sm" disabled={!data || (page + 1) * 50 >= data.count} onClick={() => setPage(page + 1)}>Next</button>
+        </div>
+      </div>
+    </Page>
+  );
+}
+
+function SelectOutletAll({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { data = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
+  return <Field label="Outlet"><select className="input" value={value} onChange={(e) => onChange(e.target.value)}><option value="">All outlets</option>{data.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>;
+}
+
+/* ---------------- System settings (currency) ---------------- */
+export function Settings() {
+  const { data, refetch } = useQuery({ queryKey: ["config"], queryFn: () => api("/config") });
+  const [err, setErr] = useState<any>(null);
+  const [saved, setSaved] = useState(false);
+  const change = async (code: string) => {
+    if (code === data?.code) return;
+    if (!confirm(`Switch the platform currency to ${code}? New sales will be in ${code}. Past invoices keep their own currency.`)) return;
+    setErr(null); setSaved(false);
+    try { await api("/config", { method: "PUT", body: { currency: code } }); await refetch(); setSaved(true); setTimeout(() => location.reload(), 600); } catch (e) { setErr(e); }
+  };
+  return (
+    <Page title="Settings" sub="Applies to every outlet, the staff console and the client app">
+      <div className="card" style={{ maxWidth: 640 }}>
+        <h3>Currency</h3>
+        <p className="small muted" style={{ marginTop: 4 }}>Prices, payments, reports and receipts use this currency. Malaysian Ringgit is the default.</p>
+        <div className="grid g2" style={{ marginTop: 14 }}>
+          {(data?.currencies || []).map((c: any) => (
+            <button key={c.code} className="card" onClick={() => change(c.code)}
+              style={{ textAlign: "left", cursor: "pointer", borderColor: c.code === data?.code ? "#8D571F" : undefined, borderWidth: c.code === data?.code ? 2 : 1 }}>
+              <div className="row"><b className="grow" style={{ fontSize: 22 }}>{c.symbol}</b>{c.code === data?.code && <Badge tone="bronze">In use</Badge>}</div>
+              <div className="b" style={{ marginTop: 6 }}>{c.name}</div><div className="small muted">{c.code}</div>
+            </button>
+          ))}
+        </div>
+        <ErrorText error={err} />
+        {saved && <div className="note" style={{ marginTop: 12 }}>Saved. Reloading…</div>}
+        <p className="small muted" style={{ marginTop: 12 }}>Every change is recorded in the audit trail.</p>
+      </div>
+    </Page>
+  );
+}
+
+/* ---------------- Coming up (dashboard card) ---------------- */
+export function ComingUp({ mine = false, title = "Coming up" }: { mine?: boolean; title?: string }) {
+  const { can } = useAuth();
+  const calendar = can("bookings.all", "bookings.outlet");
+  const { data = [] } = useQuery({ queryKey: ["upcoming", mine], queryFn: () => api(`/appointments/upcoming?hours=24${mine ? "&mine=1" : ""}`), refetchInterval: 30000 });
+  const now = Date.now();
+  return (
+    <div className="card flush">
+      <div className="card-head"><h3>{title}</h3>{calendar && <Link to="/appointments" className="small b">Calendar →</Link>}</div>
+      {data.map((a: any) => {
+        const mins = Math.round((new Date(a.start).getTime() - now) / 60000);
+        const when = mins <= 0 ? "now" : mins < 60 ? `in ${mins} min` : mins < 24 * 60 ? `in ${Math.floor(mins / 60)} h ${mins % 60 ? `${mins % 60} min` : ""}` : "";
+        const sameDay = new Date(a.start).toDateString() === new Date().toDateString();
+        return (
+          <Link key={a.id} to={calendar ? `/appointments?date=${a.start.slice(0, 10)}&open=${a.id}` : "/me/day"} className="up-row" style={{ color: "inherit", textDecoration: "none" }}>
+            <div className="up-time">{fmtTime(a.start)}<div className="up-in">{sameDay ? when : new Date(a.start).toLocaleDateString("en-MY", { weekday: "short" })}</div></div>
+            <div className="grow"><b>{a.client_name}</b><div className="small muted">{a.items.map((i: any) => i.service_name).join(", ")} · {a.performer_name || a.therapist_name}</div></div>
+            <Status s={a.status} />
+          </Link>
+        );
+      })}
+      {!data.length && <div className="empty" style={{ padding: 16 }}>Nothing in the next 24 hours</div>}
+    </div>
+  );
+}
+
+/* ---------------- Leave: record on behalf, cancel, team balances ---------------- */
+export function RecordLeave({ onClose }: { onClose: () => void }) {
+  const { can, me } = useAuth();
+  const qc = useQueryClient();
+  const { data: staff = [] } = useQuery({ queryKey: ["staff-all", me?.outlet], queryFn: () => list(`/staff?limit=300${can("hr.approve_all") ? "" : `&outlet=${me?.outlet}`}`) });
+  const { data: types = [] } = useQuery({ queryKey: ["leave-types"], queryFn: () => list("/leave-types") });
+  const [d, setD] = useState<any>({ staff: "", leave_type: "", starts: isoDate(new Date()), ends: isoDate(new Date()), half_day: false, reason: "", approve: true });
+  const [err, setErr] = useState<any>(null);
+  const save = async () => {
+    setErr(null);
+    try { await api("/leave", { body: d }); qc.invalidateQueries(); onClose(); } catch (e) { setErr(e); }
+  };
+  return (
+    <Modal title="Record leave for a staff member" onClose={onClose}>
+      <div className="col">
+        <Field label="Staff"><select className="input" value={d.staff} onChange={(e) => setD({ ...d, staff: e.target.value })}>
+          <option value="">Choose…</option>{staff.filter((s: any) => s.id !== me?.staff_id).map((s: any) => <option key={s.id} value={s.id}>{s.name}{s.outlet_name ? ` · ${s.outlet_name}` : ""}</option>)}</select></Field>
+        <Field label="Leave type"><select className="input" value={d.leave_type} onChange={(e) => setD({ ...d, leave_type: e.target.value })}>
+          <option value="">Choose…</option>{types.map((t: any) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
+        <div className="grid g2">
+          <Field label="From"><input className="input" type="date" value={d.starts} onChange={(e) => setD({ ...d, starts: e.target.value, ends: e.target.value > d.ends ? e.target.value : d.ends })} /></Field>
+          <Field label="To"><input className="input" type="date" value={d.ends} onChange={(e) => setD({ ...d, ends: e.target.value })} /></Field>
+        </div>
+        <Field label="Reason / note"><input className="input" value={d.reason} onChange={(e) => setD({ ...d, reason: e.target.value })} placeholder="e.g. MC slip received at outlet" /></Field>
+        <label className="row small"><input type="checkbox" checked={d.half_day} onChange={(e) => setD({ ...d, half_day: e.target.checked })} /> Half day</label>
+        <label className="row small"><input type="checkbox" checked={d.approve} onChange={(e) => setD({ ...d, approve: e.target.checked })} /> Approve now (the roster updates straight away)</label>
+        <ErrorText error={err} />
+        <button className="btn p" disabled={!d.staff || !d.leave_type} onClick={save} style={{ justifyContent: "center" }}>Save leave</button>
+        <p className="small muted">The staff member is notified. Logged in the audit trail.</p>
+      </div>
+    </Modal>
+  );
+}
+
+export function TeamLeave() {
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const [outlet, setOutlet] = useState("");
+  const { data = [] } = useQuery({ queryKey: ["leave-team", outlet], queryFn: () => api(`/leave/team${outlet ? `?outlet=${outlet}` : ""}`) });
+  const codes = useMemo(() => Array.from(new Set(data.flatMap((s: any) => s.balances.map((b: any) => b.code)))) as string[], [data]);
+  const editable = can("hr.manage", "hr.approve_all");
+  const setDays = async (staff: number, leave_type: number, days: string) => {
+    if (days === "") return;
+    await api("/leave/entitlement", { method: "PUT", body: { staff, leave_type, days } });
+    qc.invalidateQueries({ queryKey: ["leave-team"] });
+  };
+  return (
+    <div className="col">
+      {can("hr.approve_all") && <div className="row"><SelectOutletAll value={outlet} onChange={setOutlet} /></div>}
+      <div className="card flush"><table className="t">
+        <thead><tr><th>Staff</th>{codes.map((c) => <th key={c} style={{ textAlign: "center" }}>{c}<div className="small muted">left / entitled</div></th>)}</tr></thead>
+        <tbody>{data.map((s: any) => (
+          <tr key={s.staff}><td><b>{s.name}</b><div className="small muted">{s.outlet}</div></td>
+            {codes.map((c) => {
+              const b = s.balances.find((x: any) => x.code === c);
+              if (!b) return <td key={c} style={{ textAlign: "center" }} className="muted">—</td>;
+              return <td key={c} style={{ textAlign: "center" }}>
+                <b style={{ color: Number(b.balance) <= 0 ? "#C2514A" : undefined }}>{Number(b.balance)}</b> /{" "}
+                {editable ? <input className="input" style={{ width: 56, padding: "4px 6px", display: "inline-block" }} defaultValue={Number(b.entitled)} onBlur={(e) => e.target.value !== String(Number(b.entitled)) && setDays(s.staff, b.leave_type, e.target.value)} /> : Number(b.entitled)}
+                {Number(b.pending) > 0 && <div className="small" style={{ color: "#C8861C" }}>{Number(b.pending)} pending</div>}
+              </td>;
+            })}</tr>
+        ))}{!data.length && <tr><td className="empty">No staff</td></tr>}</tbody>
+      </table></div>
+      <p className="small muted">{editable ? "Change an entitlement by editing the number. " : "Entitlements are set by HQ or HR. "}Balances count approved leave this year.</p>
+    </div>
+  );
+}
+
+/* ---------------- Roster cell editor ---------------- */
+export function ShiftEditor({ cell, outlet, onClose }: { cell: { staff: any; date: string; shift: any }; outlet: string; onClose: () => void }) {
+  const qc = useQueryClient();
+  const sh = cell.shift;
+  const [d, setD] = useState({ kind: sh?.kind || "WORK", start: sh?.start?.slice(0, 5) || "10:00", end: sh?.end?.slice(0, 5) || "19:00" });
+  const [err, setErr] = useState<any>(null);
+  const done = () => { qc.invalidateQueries({ queryKey: ["shifts"] }); onClose(); };
+  const save = async () => {
+    const off = d.kind === "OFF";
+    const body = { staff: cell.staff.id, outlet: Number(outlet), date: cell.date, kind: d.kind, start: off ? null : d.start, end: off ? null : d.end, published: true };
+    try { if (sh) await api(`/shifts/${sh.id}`, { method: "PATCH", body }); else await api("/shifts", { body }); done(); } catch (e) { setErr(e); }
+  };
+  const remove = async () => { try { await api(`/shifts/${sh.id}`, { method: "DELETE" }); done(); } catch (e) { setErr(e); } };
+  if (sh?.kind === "LEAVE") return (
+    <Modal title={`${cell.staff.name} · ${cell.date}`} onClose={onClose}>
+      <p>On approved leave. To put {cell.staff.name.split(" ")[0]} back on the roster, cancel the leave in <Link to="/approvals" onClick={onClose}>Leave &amp; Extra Hours</Link>.</p>
+    </Modal>
+  );
+  return (
+    <Modal title={`${cell.staff.name} · ${new Date(cell.date).toDateString()}`} onClose={onClose}>
+      <div className="col">
+        <div className="tabs">{[["WORK", "Working"], ["STAND_IN", "Stand-in"], ["OFF", "Off"]].map(([k, l]) => <button key={k} className={d.kind === k ? "on" : ""} onClick={() => setD({ ...d, kind: k })}>{l}</button>)}</div>
+        {d.kind !== "OFF" && <div className="grid g2">
+          <Field label="Start"><input className="input" type="time" value={d.start} onChange={(e) => setD({ ...d, start: e.target.value })} /></Field>
+          <Field label="End"><input className="input" type="time" value={d.end} onChange={(e) => setD({ ...d, end: e.target.value })} /></Field>
+        </div>}
+        <ErrorText error={err} />
+        <div className="row">
+          {sh && <button className="btn" onClick={remove}>Clear day</button>}
+          <button className="btn p grow" onClick={save} style={{ justifyContent: "center" }}>Save</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* ---------------- Audit tools ---------------- */
+export function AuditTools({ filters }: { filters: Record<string, any> }) {
+  const { can } = useAuth();
+  const [res, setRes] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const verify = async () => { setErr(null); try { setRes(await api("/audit/verify")); } catch (e) { setErr(e); } };
+  const exp = async () => { setErr(null); try { await download(`/audit?${qs({ ...filters, export: "csv" })}`, `audit-trail-${isoDate(new Date())}.csv`); } catch (e) { setErr(e); } };
+  return (
+    <div className="row">
+      {res && <Badge tone={res.ok ? "green" : "red"}>{res.ok ? `Chain intact · ${res.entries} entries` : `Broken at #${res.first_bad_id}`}</Badge>}
+      <ErrorText error={err} />
+      {can("audit.all") && <button className="btn" onClick={verify}><ShieldCheck size={15} />Verify integrity</button>}
+      <button className="btn" onClick={exp}><Download size={15} />Export CSV</button>
+    </div>
+  );
+}
+
+

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
-import { api, fmtDateTime, list, rm } from "../api";
+import { CURRENCY, api, fmtDateTime, list, rm } from "../api";
 import { useAuth } from "../auth";
 import { useProtected } from "../components/Layout";
 import { Avatar, Badge, Drawer, ErrorText, Field, Page } from "../components/ui";
@@ -72,7 +72,7 @@ function NewSale({ onClose }: { onClose: () => void }) {
                 <div className="row"><b className="grow">{l.it.name}</b><button className="btn sm" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={14} /></button></div>
                 <div className="small muted">Allowed: {rm(l.it.min_price)} – {rm(l.it.max_price)} · normal {rm(l.it.normal_price)}</div>
                 <div className="row">
-                  <Field label="Price (RM)"><input className="input" type="number" step="0.01" value={l.price} onChange={(e) => upd(i, "price", e.target.value)} /></Field>
+                  <Field label={`Price (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={l.price} onChange={(e) => upd(i, "price", e.target.value)} /></Field>
                   <Field label="Qty"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 70 }} /></Field>
                   <Field label="Credit to"><select className="input" value={l.staff} onChange={(e) => upd(i, "staff", e.target.value)}><option value="">—</option>{staff.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
                 </div>
@@ -120,7 +120,7 @@ function RefundDrawer({ inv, onClose }: { inv: any; onClose: () => void }) {
       <div className="tabs"><button className={!full ? "on" : ""} onClick={() => setFull(false)}>Partial refund</button><button className={full ? "on" : ""} onClick={() => setFull(true)}>Full refund</button></div>
       {!full && inv.lines.map((l: any) => (
         <div key={l.id} className="row card"><div className="grow"><b>{l.name}</b><div className="small muted">Paid {rm(Number(l.unit_price) * l.qty)} · already refunded {rm(l.refunded)}</div></div>
-          <input className="input" style={{ width: 120 }} type="number" step="0.01" placeholder="RM" value={amounts[l.id] || ""} onChange={(e) => setAmounts({ ...amounts, [l.id]: e.target.value })} /></div>
+          <input className="input" style={{ width: 120 }} type="number" step="0.01" placeholder={CURRENCY.symbol} value={amounts[l.id] || ""} onChange={(e) => setAmounts({ ...amounts, [l.id]: e.target.value })} /></div>
       ))}
       <Field label="Refund to"><select className="input" value={method} onChange={(e) => setMethod(e.target.value)}><option value="WALLET">Client wallet (instant)</option><option value="ORIGINAL">Original payment method</option></select></Field>
       <Field label="Reason (required)"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>

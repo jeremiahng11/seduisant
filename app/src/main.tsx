@@ -4,8 +4,8 @@ import { BrowserRouter, Navigate, NavLink, Route, Routes } from "react-router-do
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CalendarCheck, CalendarPlus, House, Package, UserRound } from "lucide-react";
 import "./styles.css";
-import { api } from "./api";
-import { Book, Bookings, BookingDetail, ConfirmTreatment, Home, Login, Me, Packages } from "./screens";
+import { api, loadConfig } from "./api";
+import { Book, Bookings, BookingDetail, ConfirmTreatment, Home, Login, Me, Packages, Payments } from "./screens";
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 15000, retry: 1, refetchOnWindowFocus: true } } });
 
@@ -48,6 +48,7 @@ function App() {
               <Route path="/confirm/:id" element={<ConfirmTreatment />} />
               <Route path="/packages" element={<Packages />} />
               <Route path="/me" element={<Me />} />
+              <Route path="/payments" element={<Payments />} />
               <Route path="*" element={<Navigate to="/" />} />
             </Routes>
           </Shell>
@@ -57,6 +58,6 @@ function App() {
   );
 }
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
+loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode><QueryClientProvider client={qc}><App /></QueryClientProvider></React.StrictMode>,
-);
+));

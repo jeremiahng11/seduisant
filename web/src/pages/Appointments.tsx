@@ -23,6 +23,15 @@ export default function Appointments() {
   const qc = useQueryClient();
   const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
   useEffect(() => { if (!outlet && outlets.length) setOutlet(String(outlets[0].id)); }, [outlets, outlet]);
+  // Deep link from a notification: /appointments?date=YYYY-MM-DD&open=<id>
+  useEffect(() => {
+    const id = params.get("open");
+    if (!id) return;
+    api(`/appointments/${id}`).then((a: any) => {
+      setOutlet(String(a.outlet)); setDay(a.start.slice(0, 10)); setOpen(a);
+      const next = new URLSearchParams(params); next.delete("open"); next.delete("date"); setParams(next, { replace: true });
+    }).catch(() => {});
+  }, [params]);
   const { data: staff = [] } = useQuery({
     queryKey: ["staff", outlet], enabled: !!outlet, queryFn: () => list(`/staff?outlet=${outlet}&is_beautician=true&limit=100`),
   });

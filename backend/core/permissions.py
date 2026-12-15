@@ -11,6 +11,7 @@ from core.models import Role
 CAPS = {
     # organisation
     "outlets.manage": "Create and edit outlets, hours, rooms",
+    "settings.manage": "System settings such as currency",
     "users.manage": "Add internal users and set their roles",
     "catalog.manage": "Edit services, packages, products and price ranges",
     "pricing.approve": "Approve selling prices below the minimum",
@@ -48,7 +49,7 @@ CAPS = {
 ROLE_CAPS = {
     Role.OWNER: set(CAPS),
     Role.HQ_ADMIN: {
-        "outlets.manage", "users.manage", "catalog.manage", "pricing.approve", "promo.manage",
+        "outlets.manage", "settings.manage", "users.manage", "catalog.manage", "pricing.approve", "promo.manage",
         "bookings.all", "sales.pos", "refund.direct", "confirmations.review", "pins.hold",
         "reports.group", "audit.all", "staff.manage", "hr.approve_all", "attendance.all", "commission.rules",
     },

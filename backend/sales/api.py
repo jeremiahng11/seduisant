@@ -33,7 +33,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Invoice
-        fields = ["id", "code", "outlet", "outlet_name", "client", "client_name", "appointment", "channel", "status",
+        fields = ["id", "code", "outlet", "outlet_name", "client", "client_name", "appointment", "channel", "status", "currency",
                   "total", "refunded", "created_at", "paid_at", "lines"]
 
 

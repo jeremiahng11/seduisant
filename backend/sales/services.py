@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from catalog.models import PromoItem
 from core import audit, pins
+from core import currency
 from core.errors import BusinessError
 from core.notify import notify
 from people.models import PackageBalance, SessionLedger
@@ -35,7 +36,7 @@ def check_price(item_type, item, unit_price, outlet_id, promo_campaign=None):
     if unit_price <= 0:
         raise BusinessError("bad_price", "Price must be above zero")
     if unit_price > item.max_price:
-        raise BusinessError("above_max", f"Maximum selling price for {item.name} is RM {item.max_price}",
+        raise BusinessError("above_max", f"Maximum selling price for {item.name} is {currency.fmt(item.max_price)}",
                             extra={"max_price": str(item.max_price)})
     if promo_campaign is not None:
         if not promo_campaign.is_live(outlet_id):
@@ -44,7 +45,7 @@ def check_price(item_type, item, unit_price, outlet_id, promo_campaign=None):
         if not promo:
             raise BusinessError("not_in_promo", f"{item.name} is not part of {promo_campaign.name}")
         if unit_price < promo.promo_price:
-            raise BusinessError("below_promo", f"Promotional price is RM {promo.promo_price}")
+            raise BusinessError("below_promo", f"Promotional price is {currency.fmt(promo.promo_price)}")
         return InvoiceLine.PriceStatus.PROMO
     if unit_price >= item.min_price:
         return InvoiceLine.PriceStatus.OK
@@ -56,7 +57,7 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None):
     """lines: [{item_type, item_id, qty, unit_price, promo_campaign_id?, credits:[{staff_id, share}], reason?}]"""
     from catalog.models import Package, Product, PromoCampaign, Service
     models = {"SERVICE": Service, "PACKAGE": Package, "PRODUCT": Product}
-    inv = Invoice.objects.create(code=new_code("INV"), outlet=outlet, client=client, channel=channel, created_by=by,
+    inv = Invoice.objects.create(code=new_code("INV"), currency=currency.code(), outlet=outlet, client=client, channel=channel, created_by=by,
                                  appointment=appointment)
     total = Decimal("0")
     needs_approval = False
@@ -188,5 +189,5 @@ def refund(inv, by, *, lines, method, reason, pin=None):
     audit.log("refund." + ("full" if rf.is_full else "partial"), actor=by, outlet=inv.outlet_id, entity="Invoice",
               entity_id=inv.pk, after={"amount": total, "method": method, "reason": reason}, pin_used=how == "pin")
     if inv.client_id:
-        notify(inv.client.user, "refund", "Refund processed", f"RM {total} to your {rf.get_method_display().lower()}")
+        notify(inv.client.user, "refund", "Refund processed", f"{currency.fmt(total, inv.currency)} to your {rf.get_method_display().lower()}")
     return rf

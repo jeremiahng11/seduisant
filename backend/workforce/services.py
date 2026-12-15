@@ -13,7 +13,7 @@ from django.utils import timezone
 from core import audit, conf
 from core.errors import BusinessError
 from core.notify import notify
-from workforce.models import (ClockEvent, Device, ExtraHoursClaim, ExtraHoursPermission, LeaveRequest,
+from workforce.models import (ClockEvent, Device, ExtraHoursClaim, ExtraHoursPermission, LeaveEntitlement, LeaveRequest,
                               TimeCreditEntry, TimeOffUse)
 
 
@@ -250,15 +250,69 @@ def leave_days(starts, ends, half_day):
     return Decimal((ends - starts).days + 1)
 
 
-def apply_leave(staff, leave_type, starts, ends, half_day=False, reason="", document=None):
+def apply_leave(staff, leave_type, starts, ends, half_day=False, reason="", document=None, by=None):
+    """Staff apply for themselves; HQ or the outlet manager can also record leave for their staff."""
+    by = by or staff.user
+    on_behalf = by.pk != staff.user_id
+    if on_behalf and not _can_approve(by, staff):
+        raise BusinessError("forbidden", "You can only record leave for your own outlet's staff", 403)
     if ends < starts:
         raise BusinessError("bad_dates", "End date is before start date")
-    if leave_type.needs_document and not document:
+    if leave_type.needs_document and not document and not on_behalf:
         raise BusinessError("document_required", f"{leave_type.name} needs a supporting document")
+    overlap = LeaveRequest.objects.filter(staff=staff, status__in=[LeaveRequest.Status.PENDING, LeaveRequest.Status.APPROVED],
+                                          starts__lte=ends, ends__gte=starts).exists()
+    if overlap:
+        raise BusinessError("overlap", "There is already leave on these dates")
     req = LeaveRequest.objects.create(staff=staff, leave_type=leave_type, starts=starts, ends=ends, half_day=half_day,
                                       days=leave_days(starts, ends, half_day), reason=reason[:200], document=document)
-    audit.log("leave.apply", actor=staff.user, entity="LeaveRequest", entity_id=req.pk)
+    audit.log("leave.record" if on_behalf else "leave.apply", actor=by, outlet=staff.user.outlet_id,
+              entity="LeaveRequest", entity_id=req.pk,
+              after={"staff": staff.pk, "type": leave_type.code, "starts": starts, "ends": ends, "days": req.days})
+    if on_behalf:
+        notify(staff.user, "leave", f"{by.name} recorded {leave_type.name} for you", f"{starts:%d %b} – {ends:%d %b}")
     return req
+
+
+@transaction.atomic
+def cancel_leave(req, by, reason=""):
+    """Staff can withdraw their own pending request; HQ or the outlet manager can cancel pending or approved leave."""
+    from people.models import Shift
+    req = LeaveRequest.objects.select_for_update().get(pk=req.pk)
+    own = by.pk == req.staff.user_id
+    if req.status == LeaveRequest.Status.PENDING and own:
+        pass
+    elif req.status in (LeaveRequest.Status.PENDING, LeaveRequest.Status.APPROVED) and _can_approve(by, req.staff) and not own:
+        pass
+    else:
+        raise BusinessError("forbidden", "This leave cannot be cancelled by you", 403)
+    was = req.status
+    req.status, req.decided_by, req.decided_at = LeaveRequest.Status.CANCELLED, by, timezone.now()
+    req.save(update_fields=["status", "decided_by", "decided_at"])
+    if was == LeaveRequest.Status.APPROVED:   # free the roster days again so the manager can re-assign them
+        Shift.objects.filter(staff=req.staff, date__gte=req.starts, date__lte=req.ends, kind=Shift.Kind.LEAVE).delete()
+    if not own:
+        notify(req.staff.user, "leave", f"{req.leave_type.name} cancelled", reason or f"{req.starts:%d %b} – {req.ends:%d %b}")
+    audit.log("leave.cancel", actor=by, outlet=req.staff.user.outlet_id, entity="LeaveRequest", entity_id=req.pk,
+              before={"status": was}, after={"reason": reason})
+    return req
+
+
+def leave_balances(staff, year=None):
+    year = year or timezone.localdate().year
+    taken = {}
+    for r in LeaveRequest.objects.filter(staff=staff, status=LeaveRequest.Status.APPROVED, starts__year=year):
+        taken[r.leave_type_id] = taken.get(r.leave_type_id, 0) + r.days
+    pending = {}
+    for r in LeaveRequest.objects.filter(staff=staff, status=LeaveRequest.Status.PENDING, starts__year=year):
+        pending[r.leave_type_id] = pending.get(r.leave_type_id, 0) + r.days
+    out = []
+    for e in LeaveEntitlement.objects.filter(staff=staff, year=year).select_related("leave_type"):
+        t = taken.get(e.leave_type_id, 0)
+        out.append({"leave_type": e.leave_type_id, "type": e.leave_type.name, "code": e.leave_type.code,
+                    "entitled": e.days + e.carried, "taken": t, "pending": pending.get(e.leave_type_id, 0),
+                    "balance": e.days + e.carried - t})
+    return out
 
 
 @transaction.atomic
