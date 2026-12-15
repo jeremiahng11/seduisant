@@ -167,7 +167,8 @@ export function Approvals() {
         <thead><tr><th>Staff</th><th>Type</th><th>Dates</th><th>Days</th><th>Reason</th><th /></tr></thead>
         <tbody>{leave.map((l: any) => (
           <tr key={l.id}><td className="b">{l.staff_name}</td><td><Badge tone={l.type_name.startsWith("Medical") ? "red" : "blue"}>{l.type_name}</Badge></td><td>{l.starts} → {l.ends}</td><td>{l.days}</td>
-            <td className="small">{l.reason}{l.document && <> · <a href={l.document} target="_blank">document</a></>}</td>
+            <td className="small">{l.reason}{l.document && <> · <a href={l.document} target="_blank">document</a></>}
+              {l.clashes?.length > 0 && <div style={{ color: "#C8861C", marginTop: 4 }}><b>{l.clashes.length} booking{l.clashes.length > 1 ? "s" : ""} on these days</b> — approving flags {l.clashes.length > 1 ? "them" : "it"} for a stand-in: {l.clashes.map((c: any) => `${c.client} ${new Date(c.start).toLocaleString("en-MY", { weekday: "short", hour: "2-digit", minute: "2-digit" })}`).join(", ")}</div>}</td>
             <td><div className="row"><button className="btn sm" onClick={() => go(`/leave/${l.id}/decide`, { approve: false })}>Reject</button><button className="btn sm" onClick={() => go(`/leave/${l.id}/cancel`, { reason: "Cancelled by manager" })}>Cancel</button><button className="btn sm p" onClick={() => go(`/leave/${l.id}/decide`, { approve: true })}>Approve</button></div></td></tr>
         ))}{!leave.length && <tr><td className="empty">Nothing waiting</td></tr>}</tbody></table></div>}
       {tab === "eh" && <ClaimTable rows={open} actions={(c: any) => (

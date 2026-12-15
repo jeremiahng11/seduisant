@@ -14,6 +14,18 @@ class BusinessError(Exception):
 
 
 def exception_handler(exc, context):
+    from django.core.exceptions import ObjectDoesNotExist
+    from django.utils.datastructures import MultiValueDictKeyError
+    if isinstance(exc, (MultiValueDictKeyError, KeyError)):
+        key = str(exc.args[0]) if exc.args else "field"
+        return Response({"code": "missing_field", "detail": f"'{key.strip(chr(39))}' is required"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    if isinstance(exc, ObjectDoesNotExist):
+        return Response({"code": "not_found", "detail": str(exc) or "Not found"}, status=status.HTTP_404_NOT_FOUND)
+    from decimal import InvalidOperation
+    if isinstance(exc, (ValueError, InvalidOperation)) and context.get("request") is not None:
+        # bad user input (dates, numbers, ids). Real programming errors still surface as TypeError/AttributeError.
+        return Response({"code": "bad_value", "detail": str(exc)[:200]}, status=status.HTTP_400_BAD_REQUEST)
     if isinstance(exc, BusinessError):
         return Response({"code": exc.code, "detail": exc.detail, **exc.extra}, status=exc.status_code)
     if isinstance(exc, DjPermissionDenied):

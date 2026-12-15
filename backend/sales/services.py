@@ -57,6 +57,8 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None):
     """lines: [{item_type, item_id, qty, unit_price, promo_campaign_id?, credits:[{staff_id, share}], reason?}]"""
     from catalog.models import Package, Product, PromoCampaign, Service
     models = {"SERVICE": Service, "PACKAGE": Package, "PRODUCT": Product}
+    if client is None and any(spec.get("item_type") == "PACKAGE" for spec in lines):
+        raise BusinessError("client_required", "Choose the client who is buying the package")
     inv = Invoice.objects.create(code=new_code("INV"), currency=currency.code(), outlet=outlet, client=client, channel=channel, created_by=by,
                                  appointment=appointment)
     total = Decimal("0")

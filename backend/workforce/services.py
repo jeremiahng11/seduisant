@@ -152,7 +152,8 @@ def decide_time_off(use, by, approve):
     use.save()
     if approve:
         TimeCreditEntry.objects.create(staff=use.staff, kind=TimeCreditEntry.Kind.USED, hours=-use.hours, use=use, by=by)
-    audit.log("time_off." + ("approve" if approve else "reject"), actor=by, entity="TimeOffUse", entity_id=use.pk)
+    audit.log("time_off." + ("approve" if approve else "reject"), actor=by, outlet=use.staff.user.outlet_id,
+              entity="TimeOffUse", entity_id=use.pk)
     return use
 
 
@@ -172,7 +173,8 @@ def convert_to_pay(staff, hours, by, year, month):
     TimeCreditEntry.objects.create(staff=staff, kind=TimeCreditEntry.Kind.CONVERTED_PAY, hours=-hours, by=by)
     item = PayItem.objects.create(staff=staff, year=year, month=month, label=f"Extra hours paid ({hours} h)",
                                   amount=(hours * perm.hourly_rate).quantize(Decimal("0.01")), created_by=by)
-    audit.log("extra_hours.convert_pay", actor=by, entity="StaffProfile", entity_id=staff.pk, after={"hours": hours})
+    audit.log("extra_hours.convert_pay", actor=by, outlet=staff.user.outlet_id, entity="StaffProfile",
+              entity_id=staff.pk, after={"hours": hours})
     return item
 
 
@@ -293,6 +295,8 @@ def cancel_leave(req, by, reason=""):
     req.save(update_fields=["status", "decided_by", "decided_at"])
     if was == LeaveRequest.Status.APPROVED:   # free the roster days again so the manager can re-assign them
         Shift.objects.filter(staff=req.staff, date__gte=req.starts, date__lte=req.ends, kind=Shift.Kind.LEAVE).delete()
+        from bookings.services import bump_availability
+        transaction.on_commit(bump_availability)
     if not own:
         notify(req.staff.user, "leave", f"{req.leave_type.name} cancelled", reason or f"{req.starts:%d %b} – {req.ends:%d %b}")
     audit.log("leave.cancel", actor=by, outlet=req.staff.user.outlet_id, entity="LeaveRequest", entity_id=req.pk,
@@ -382,6 +386,31 @@ def roll_over_entitlements(year=None):
     return n
 
 
+def leave_clashes(staff, starts, ends):
+    """Active appointments the staff member is booked to perform on these dates."""
+    from django.db.models import Q
+    from bookings.models import Appointment
+    return list(Appointment.objects.filter(
+        Q(performer=staff) | Q(performer__isnull=True, therapist=staff), status__in=Appointment.ACTIVE,
+        start__date__gte=starts, start__date__lte=ends).select_related("client__user", "outlet").order_by("start"))
+
+
+def flag_leave_clashes(req, by):
+    """Approved leave over booked appointments: mark them as needing a stand-in and tell the outlet and HQ."""
+    from bookings.models import Appointment
+    from bookings.services import bump_availability, notify_staff
+    from core.models import Role, User
+    clashes = leave_clashes(req.staff, req.starts, req.ends)
+    if req.half_day:
+        return [a.pk for a in clashes]   # half day: we can't tell which half; just report them
+    for a in clashes:
+        Appointment.objects.filter(pk=a.pk).update(standin_requested=True)
+        notify_staff(a, "standin_needed", f"Stand-in needed: {req.staff.user.name} is on leave", exclude=by,
+                     extra_users=User.objects.filter(role=Role.HQ_ADMIN, is_active=True))
+    transaction.on_commit(bump_availability)
+    return [a.pk for a in clashes]
+
+
 @transaction.atomic
 def decide_leave(req, by, approve):
     from people.models import Shift
@@ -392,12 +421,19 @@ def decide_leave(req, by, approve):
     req.status = LeaveRequest.Status.APPROVED if approve else LeaveRequest.Status.REJECTED
     req.decided_by, req.decided_at = by, timezone.now()
     req.save()
+    affected = []
     if approve and not req.half_day:
         d = req.starts
         while d <= req.ends:
             Shift.objects.update_or_create(staff=req.staff, date=d, defaults={
                 "outlet_id": req.staff.user.outlet_id, "kind": Shift.Kind.LEAVE, "start": None, "end": None})
             d += timedelta(days=1)
+    if approve:
+        affected = flag_leave_clashes(req, by)
     notify(req.staff.user, "leave", f"Leave {'approved' if approve else 'rejected'}", req.leave_type.name)
-    audit.log("leave." + ("approve" if approve else "reject"), actor=by, entity="LeaveRequest", entity_id=req.pk)
+    req.affected_appointments = affected
+    audit.log("leave." + ("approve" if approve else "reject"), actor=by, outlet=req.staff.user.outlet_id,
+              entity="LeaveRequest", entity_id=req.pk,
+              after={"staff": req.staff.user.name, "type": req.leave_type.code, "starts": req.starts, "ends": req.ends,
+                     "appointments_affected": affected})
     return req

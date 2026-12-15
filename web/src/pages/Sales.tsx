@@ -36,12 +36,20 @@ function NewSale({ onClose }: { onClose: () => void }) {
   const [lines, setLines] = useState<any[]>([]);
   const [err, setErr] = useState<any>(null);
   const [inv, setInv] = useState<any>(null);
-  const outlet = me?.outlet;
+  const [client, setClient] = useState<any>(null);
+  const [q, setQ] = useState("");
+  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets"), enabled: !me?.outlet });
+  const [pickOutlet, setPickOutlet] = useState<any>("");
+  const outlet = me?.outlet || pickOutlet || outlets[0]?.id;
+  const { data: found = [] } = useQuery({ queryKey: ["clients", q], enabled: q.length > 1, queryFn: () => list(`/clients?q=${encodeURIComponent(q)}&limit=6`) });
+  const { data: packages = [] } = useQuery({ queryKey: ["pkg-all", outlet], queryFn: () => list(`/packages?limit=300${outlet ? `&outlet=${outlet}` : ""}`) });
   const { data: services = [] } = useQuery({ queryKey: ["svc-all", outlet], queryFn: () => list(`/services?limit=300${outlet ? `&outlet=${outlet}` : ""}`) });
   const { data: products = [] } = useQuery({ queryKey: ["prd-all", outlet], queryFn: () => list(`/products?limit=300${outlet ? `&outlet=${outlet}` : ""}`) });
   const { data: promos = [] } = useQuery({ queryKey: ["promos"], queryFn: () => list("/promos") });
   const { data: staff = [] } = useQuery({ queryKey: ["staff", outlet], queryFn: () => list(`/staff?limit=200${outlet ? `&outlet=${outlet}` : ""}`) });
-  const items = [...services.map((s: any) => ({ ...s, t: "SERVICE" })), ...products.map((p: any) => ({ ...p, t: "PRODUCT" }))];
+  const items = [...services.map((s: any) => ({ ...s, t: "SERVICE" })), ...packages.map((p: any) => ({ ...p, t: "PACKAGE", name: `${p.name} (package)` })),
+    ...products.map((p: any) => ({ ...p, t: "PRODUCT" }))];
+  const needsClient = lines.some((l) => l.it.t === "PACKAGE") && !client;
   const add = (key: string) => {
     const it = items.find((x) => `${x.t}:${x.id}` === key);
     if (it) setLines([...lines, { it, price: it.normal_price, qty: 1, promo: "", staff: me?.staff_id || "", reason: "" }]);
@@ -51,7 +59,7 @@ function NewSale({ onClose }: { onClose: () => void }) {
   const submit = async () => {
     setErr(null);
     try {
-      const r = await api("/invoices", { body: { outlet, lines: lines.map((l) => ({
+      const r = await api("/invoices", { body: { outlet, client: client?.id, lines: lines.map((l) => ({
         item_type: l.it.t, item_id: l.it.id, qty: l.qty, unit_price: l.price, promo_campaign_id: l.promo || undefined, reason: l.reason,
         credits: l.staff ? [{ staff_id: Number(l.staff), share: 100 }] : [] })) } });
       setInv(r);
@@ -62,6 +70,15 @@ function NewSale({ onClose }: { onClose: () => void }) {
     <Drawer title="New sale" onClose={onClose}>
       {!inv ? (
         <>
+          {!me?.outlet && <Field label="Outlet"><select className="input" value={outlet || ""} onChange={(e) => setPickOutlet(e.target.value)}>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>}
+          {client ? (
+            <div className="card row" style={{ background: "var(--blush)", border: "none" }}><b className="grow">{client.name} <span className="small muted">{client.code}</span></b><button className="btn sm" onClick={() => setClient(null)}>Change</button></div>
+          ) : (
+            <Field label="Client (leave empty for walk-in)">
+              <input className="input" placeholder="Name, phone or client code" value={q} onChange={(e) => setQ(e.target.value)} />
+              <div className="col" style={{ gap: 4 }}>{found.map((c: any) => <button key={c.id} className="btn" style={{ justifyContent: "flex-start" }} onClick={() => { setClient(c); setQ(""); }}>{c.name} <span className="muted small">{c.code} · {c.phone}</span></button>)}</div>
+            </Field>
+          )}
           <Field label="Add item"><select className="input" value="" onChange={(e) => add(e.target.value)}>
             <option value="">Choose service or product…</option>{items.map((x) => <option key={`${x.t}:${x.id}`} value={`${x.t}:${x.id}`}>{x.name} · {rm(x.min_price)}–{rm(x.max_price)}</option>)}</select></Field>
           {lines.map((l, i) => {
@@ -86,7 +103,8 @@ function NewSale({ onClose }: { onClose: () => void }) {
           })}
           <div className="row"><b className="grow">Total</b><b style={{ fontSize: 18 }}>{rm(total)}</b></div>
           <ErrorText error={err} />
-          <button className="btn p" disabled={!lines.length} onClick={submit}>Create invoice</button>
+          {needsClient && <div className="note warn small">Choose the client buying the package — the sessions go into her account.</div>}
+          <button className="btn p" disabled={!lines.length || needsClient} onClick={submit}>Create invoice</button>
         </>
       ) : (
         <>

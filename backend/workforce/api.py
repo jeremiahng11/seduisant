@@ -32,7 +32,10 @@ def _scope(qs, user, all_cap, outlet_cap, staff_field="staff"):
 @permission_classes([HasCap.of("bookings.outlet", "bookings.all")])
 def kiosk(request):
     """Front-desk tablet: the live, rotating clock-in QR for this outlet."""
-    outlet_id = int(request.query_params.get("outlet") or request.user.outlet_id)
+    outlet_id = request.query_params.get("outlet") or request.user.outlet_id
+    if not outlet_id:
+        raise BusinessError("outlet_required", "Choose an outlet for the kiosk")
+    outlet_id = int(outlet_id)
     from core import conf
     win = int(conf.get("KIOSK_QR_WINDOW_SECONDS"))
     now = timezone.now().timestamp()
@@ -160,6 +163,15 @@ class LeaveTypeViewSet(viewsets.ModelViewSet):
 class LeaveSerializer(serializers.ModelSerializer):
     staff_name = serializers.CharField(source="staff.user.name", read_only=True)
     decided_by_name = serializers.CharField(source="decided_by.name", read_only=True, default=None)
+    clashes = serializers.SerializerMethodField()
+
+    def get_clashes(self, r):
+        """Appointments this leave would leave without a beautician (shown before approving)."""
+        if r.status not in (LeaveRequest.Status.PENDING, LeaveRequest.Status.APPROVED):
+            return []
+        return [{"id": a.pk, "start": a.start, "client": a.client.user.name, "outlet": a.outlet.name,
+                 "standin_requested": a.standin_requested}
+                for a in services.leave_clashes(r.staff, r.starts, r.ends)]
     type_name = serializers.CharField(source="leave_type.name", read_only=True)
 
     class Meta:

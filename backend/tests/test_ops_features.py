@@ -281,3 +281,68 @@ def test_client_app_booking_does_not_alert_hq(hq, tess, jb, cindy, svc):
     a = _book(tess, tess, jb, cindy, svc, day=5)
     assert not Notification.objects.filter(user=hq, kind="booking_by_staff", data__appointment=a.pk).exists()
     assert AuditLog.objects.filter(action="booking.create", entity_id=str(a.pk)).exists()
+
+
+# ---------------- Regression tests from the platform audit ----------------
+def test_missing_or_bad_query_params_give_400_not_500(api, hq, cindy):
+    assert api(hq).get("/api/availability").status_code == 400
+    assert api(hq).get("/api/availability", {"outlet": 1, "service": 1, "date": "nope"}).status_code == 400
+    assert api(hq).get("/api/reports/sales").status_code == 200            # defaults to this month
+    assert api(cindy).get("/api/commission/statements/mine").status_code == 200
+    assert api(hq).get("/api/attendance/kiosk").status_code == 400         # HQ has no outlet of its own
+
+
+def test_desk_records_payment_without_online_gateway(api, frontdesk, tess, jb, cindy, svc, monkeypatch):
+    from sales import payments
+    called = []
+    monkeypatch.setattr(payments, "provider", lambda: called.append(1) or (_ for _ in ()).throw(AssertionError))
+    a = _book(frontdesk, tess, jb, cindy, svc, day=6)
+    r = api(frontdesk).post(f"/api/appointments/{a.pk}/pay", {"method": "CASH"}, format="json")
+    assert r.status_code == 200 and r.json()["status"] == "CONFIRMED" and not called
+    assert api(frontdesk).post(f"/api/appointments/{a.pk}/pay", {"method": "BITCOIN"}, format="json").status_code == 400
+
+
+def test_approving_leave_over_bookings_flags_them_for_a_standin(api, manager, hq, frontdesk, tess, jb, cindy, svc):
+    a = _book(frontdesk, tess, jb, cindy, svc, day=8)
+    d = timezone.localtime(a.start).date().isoformat()
+    r = api(cindy).post("/api/leave", {"leave_type": _lt("UL").pk, "starts": d, "ends": d}, format="json")
+    assert [c["id"] for c in r.json()["clashes"]] == [a.pk]          # visible before approving
+    r = api(manager).post(f"/api/leave/{r.json()['id']}/decide", {"approve": True}, format="json")
+    assert r.status_code == 200
+    a.refresh_from_db()
+    assert a.standin_requested
+    assert Notification.objects.filter(user=hq, kind="standin_needed", data__appointment=a.pk).exists()
+    assert AuditLog.objects.filter(action="leave.approve", outlet=jb).exists()   # visible in the manager's audit
+
+
+def test_colleagues_do_not_see_commission_setup(api, cindy, hq):
+    row = api(cindy).get("/api/staff").json()["results"][0]
+    assert "tl_override_rate" not in row and "commission_group" not in row
+    assert "tl_override_rate" in api(hq).get("/api/staff").json()["results"][0]
+
+
+def test_salary_change_logged_with_old_and_new_amount(api, owner, cindy):
+    from compensation.models import SalaryProfile
+    s = SalaryProfile.objects.filter(staff=cindy.staff_profile).first()
+    api(owner).patch(f"/api/payroll/salaries/{s.pk}", {"basic_salary": "2600.00"}, format="json")
+    e = AuditLog.objects.filter(action="salary.change").latest("id")
+    assert e.before["basic_salary"] != e.after["basic_salary"] and e.after["basic_salary"] == "2600.00"
+
+
+def test_pos_package_sale_needs_a_client(api, frontdesk, jb):
+    from catalog.models import Package
+    pkg = Package.objects.first()
+    r = api(frontdesk).post("/api/invoices", {"outlet": jb.pk, "lines": [{"item_type": "PACKAGE", "item_id": pkg.pk, "qty": 1,
+                                                                         "unit_price": str(pkg.normal_price), "credits": []}]}, format="json")
+    assert r.status_code == 400 and r.json()["code"] == "client_required"
+
+
+def test_dashboard_sales_today_is_net_of_refunds(api, hq, frontdesk, tess, jb, svc):
+    from sales import services as sales
+    before = D(str(api(hq).get("/api/dashboard").json()["sales_today"]))
+    inv = _paid_sale(frontdesk, tess, jb, svc, svc["EY-002"].normal_price)
+    line = inv.lines.first()
+    sales.refund(inv, hq, lines=[{"line_id": line.pk, "amount": line.amount}], method="WALLET", reason="x")
+    from django.core.cache import cache
+    cache.clear()
+    assert D(str(api(hq).get("/api/dashboard").json()["sales_today"])) == before

@@ -467,7 +467,8 @@ def dashboard(request):
         if scope:
             by_outlet = by_outlet.filter(outlet_id=scope)
         data = {
-            "sales_today": inv.aggregate(s=Sum("total"))["s"] or 0,
+            # net of refunds, matching "Sales by outlet" and the Transactions page
+            "sales_today": (lambda t: (t["s"] or 0) - (t["r"] or 0))(inv.aggregate(s=Sum("total"), r=Sum("refunded"))),
             "appointments_today": ap.exclude(status__in=[Appointment.Status.CANCELLED, Appointment.Status.RELEASED]).count(),
             "awaiting_payment": unpaid.count(),
             "awaiting_payment_amount": unpaid.aggregate(s=Sum("amount_due"))["s"] or 0,
@@ -498,8 +499,9 @@ def sales_report(request):
 
     from sales.models import Invoice, InvoiceLine
     u = request.user
-    d_from = date.fromisoformat(request.query_params.get("from"))
-    d_to = date.fromisoformat(request.query_params.get("to"))
+    today = timezone.localdate()
+    d_from = date.fromisoformat(request.query_params.get("from") or today.replace(day=1).isoformat())
+    d_to = date.fromisoformat(request.query_params.get("to") or today.isoformat())
     inv = Invoice.objects.filter(status=Invoice.Status.PAID, paid_at__date__gte=d_from, paid_at__date__lte=d_to)
     if not u.has_cap("reports.group"):
         inv = inv.filter(outlet_id=u.outlet_id)
