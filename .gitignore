@@ -22,3 +22,6 @@ dist/
 onboarding/data/
 *.private.csv
 .vite/
+
+# Redis snapshot from local runs
+dump.rdb
