@@ -216,9 +216,21 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
         AppointmentItem.objects.create(appointment=appt, service=svc, package_balance=bal,
                                        price=Decimal("0") if bal else svc.normal_price, service_points=svc.service_points)
     transaction.on_commit(bump_availability)
-    audit.log("booking.create", actor=by, outlet=outlet, entity="Appointment", entity_id=appt.pk,
-              after={"start": start, "status": status, "same_day": same_day, "amount": amount},
+    audit.log("booking.create" if not is_staff else "booking.create_by_staff", actor=by, outlet=outlet,
+              entity="Appointment", entity_id=appt.pk,
+              after={"client": f"{client.user.name} ({client.code})", "services": [svc.name for svc, _ in services],
+                     "beautician": therapist.user.name, "outlet": outlet.name, "start": start,
+                     "booked_by": f"{by.name} ({by.get_role_display()})", "source": appt.source,
+                     "status": status, "same_day": same_day, "amount": amount,
+                     "packages_used": sum(1 for _, bal in services if bal)},
               pin_used=same_day and not by.has_cap("bookings.all"))
+    if is_staff:   # HQ admins see every booking staff make for clients
+        hq = User.objects.filter(role=Role.HQ_ADMIN, is_active=True).exclude(pk=by.pk)
+        for admin in hq:
+            notify(admin, "booking_by_staff", f"{by.name} booked for {client.user.name}",
+                   f"{', '.join(svc.name for svc, _ in services)} · {timezone.localtime(start):%a %d %b, %H:%M} · "
+                   f"{therapist.user.name} · {outlet.name}", appointment=appt.pk,
+                   date=timezone.localtime(start).date().isoformat())
     if is_staff and status == S.AWAITING_PAYMENT:
         notify(client.user, "payment_request", "Please pay to confirm your booking",
                f"{outlet.name} · {start:%a %d %b, %I:%M %p} · {currency.fmt(amount)}", appointment=appt.pk)

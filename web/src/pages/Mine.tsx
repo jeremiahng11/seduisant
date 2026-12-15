@@ -225,7 +225,9 @@ export function MyLeave() {
   const t = types.find((x: any) => String(x.id) === String(f.leave_type));
   return (
     <Page title="My leave" sub="Entitlements are set by HR. Approved leave updates the roster automatically.">
-      <div className="grid g4" style={{ marginBottom: 16 }}>{bal.map((b: any) => <Kpi key={b.code} label={b.type} value={`${b.balance}`} hint={`of ${b.entitled} days left`} />)}</div>
+      <div className="grid g4" style={{ marginBottom: 16 }}>{bal.filter((b: any) => b.entitled === null ? Number(b.taken) > 0 : Number(b.entitled) > 0).map((b: any) => b.entitled === null
+        ? <Kpi key={b.code} label={b.type} value={`${Number(b.taken)}`} hint="days taken this year" />
+        : <Kpi key={b.code} label={b.type} value={`${Number(b.balance)}`} hint={`of ${Number(b.entitled)} days left`} />)}</div>
       <div className="grid g2">
         <div className="card col"><h3>Apply</h3>
           <Field label="Leave type"><select className="input" value={f.leave_type} onChange={(e) => setF({ ...f, leave_type: e.target.value })}><option value="">Choose…</option>{types.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>

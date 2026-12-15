@@ -224,9 +224,11 @@ export function Users() {
   const save = async () => {
     setErr(null);
     try {
-      const body = { ...form, outlet: form.outlet || null, staff_profile: undefined, is_beautician: form.is_beautician };
+      const ents = Object.entries(form.ents || {}).map(([leave_type, days]) => ({ leave_type: Number(leave_type), days }));
+      const body = { ...form, outlet: form.outlet || null, staff_profile: undefined, is_beautician: form.is_beautician,
+        ents: undefined, leave_entitlements: ents.length ? ents : undefined };
       if (form.id) await api(`/users/${form.id}`, { method: "PATCH", body }); else await api("/users", { body });
-      setForm(null); qc.invalidateQueries({ queryKey: ["users"] });
+      setForm(null); qc.invalidateQueries({ queryKey: ["users"] }); qc.invalidateQueries({ queryKey: ["leave-team"] });
     } catch (e) { setErr(e); }
   };
   return (
@@ -255,12 +257,41 @@ export function Users() {
             <option value="">HQ / all outlets</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>
           <label className="row note"><Toggle on={!!form.is_beautician} onChange={(v) => setForm({ ...form, is_beautician: v })} /><span><b>Also performs treatments</b><br /><span className="small muted">Gets her own schedule, clients and commission — sees only her own figures.</span></span></label>
           {form.id && <label className="row"><Toggle on={form.is_active} onChange={(v) => setForm({ ...form, is_active: v })} />Account active</label>}
+          {form.role !== "CLIENT" && <LeaveEntitlementEditor staffId={form.staff_id} value={form.ents || {}} onChange={(ents) => setForm({ ...form, ents })} />}
           <div className="small muted">Permissions for this type: {meta?.roles.find((r: any) => r.value === form.role)?.caps.join(", ")}</div>
           <ErrorText error={err} />
           <button className="btn p" onClick={save}>{form.id ? "Save" : "Create user"}</button>
         </Drawer>
       )}
     </Page>
+  );
+}
+
+/** Leave days per type for this staff member (this year). Each person can have different numbers. */
+function LeaveEntitlementEditor({ staffId, value, onChange }: { staffId?: number; value: Record<string, string>; onChange: (v: Record<string, string>) => void }) {
+  const year = new Date().getFullYear();
+  const { data: types = [] } = useQuery({ queryKey: ["leave-types"], queryFn: () => list("/leave-types") });
+  const { data: cur = [] } = useQuery({ queryKey: ["ent", staffId], enabled: !!staffId, queryFn: () => api(`/leave/entitlement?staff=${staffId}`) });
+  const rows = types.map((t: any) => {
+    const c = cur.find((b: any) => b.leave_type === t.id);
+    return { ...t, days: c ? c.days : staffId ? 0 : t.default_days, taken: c?.taken ?? 0, pending: c?.pending ?? 0 };
+  });
+  return (
+    <div className="card" style={{ padding: 14 }}>
+      <div className="row"><b className="grow">Leave entitlement · {year}</b><span className="small muted">days per year</span></div>
+      <table className="t" style={{ marginTop: 8 }}>
+        <thead><tr><th>Type</th><th style={{ width: 90 }}>Days</th><th>Used</th></tr></thead>
+        <tbody>{rows.map((t: any) => (
+          <tr key={t.id}><td>{t.name}{t.needs_document && <div className="small muted">Needs document</div>}</td>
+            <td>{t.paid
+              ? <input className="input" type="number" min={0} step={0.5} style={{ padding: "4px 8px" }}
+                  value={value[t.id] ?? Number(t.days)} onChange={(e) => onChange({ ...value, [t.id]: e.target.value })} />
+              : <span className="small muted">No limit</span>}</td>
+            <td className="small">{Number(t.taken)}{Number(t.pending) > 0 && <span style={{ color: "#C8861C" }}> + {Number(t.pending)} pending</span>}</td></tr>
+        ))}</tbody>
+      </table>
+      <p className="small muted" style={{ marginTop: 8 }}>Unpaid leave has no limit and reduces commission for the days off. Changes are logged.</p>
+    </div>
   );
 }
 

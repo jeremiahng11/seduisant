@@ -110,7 +110,7 @@ function PinProvider({ children }: { children: ReactNode }) {
   );
 }
 
-const BOOKING_KINDS = ["booking_new", "booking_paid", "booking_changed", "booking_cancelled", "booking_upcoming", "booking_digest", "standin"];
+const BOOKING_KINDS = ["booking_new", "booking_by_staff", "booking_paid", "booking_changed", "booking_cancelled", "booking_upcoming", "booking_digest", "standin"];
 
 /** Bell + live pop-ups. Polls every 20 s; anything that arrived since the last check pops up bottom-right. */
 function Notifications() {

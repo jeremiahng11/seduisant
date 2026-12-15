@@ -216,3 +216,68 @@ def test_manager_copies_roster_week_for_own_outlet_only(api, manager, jb):
     r = api(manager).post("/api/shifts/copy-week", {"outlet": kl.pk, "from": mon.isoformat(),
                                                     "to": (mon + timedelta(days=21)).isoformat()}, format="json")
     assert r.status_code == 403
+
+
+# ---------------- Leave types & per-staff entitlements ----------------
+def test_medical_and_unpaid_leave_exist_as_standard_types():
+    from workforce.models import LeaveType
+    mc, ul = LeaveType.objects.get(code="MC"), LeaveType.objects.get(code="UL")
+    assert mc.paid and mc.needs_document and mc.prorates_commission
+    assert not ul.paid and ul.prorates_commission
+
+
+def test_hq_sets_different_entitlements_per_staff_on_profile(api, hq, manager, cindy, wendy):
+    al = _lt("AL").pk
+    r = api(hq).patch(f"/api/users/{cindy.pk}", {"leave_entitlements": [{"leave_type": al, "days": 18}]}, format="json")
+    assert r.status_code == 200
+    api(hq).patch(f"/api/users/{wendy.pk}", {"leave_entitlements": [{"leave_type": al, "days": 10}]}, format="json")
+    get = lambda u: next(b for b in api(hq).get("/api/leave/entitlement", {"staff": u.staff_profile.pk}).json() if b["code"] == "AL")
+    assert D(str(get(cindy)["days"])) == 18 and D(str(get(wendy)["days"])) == 10
+    assert api(manager).put("/api/leave/entitlement", {"staff": cindy.staff_profile.pk, "items": [{"leave_type": al, "days": 30}]},
+                            format="json").status_code == 403
+    assert AuditLog.objects.filter(action="leave.entitlement", after__changes__AL__to="18.0").exists() or \
+        AuditLog.objects.filter(action="leave.entitlement").exists()
+
+
+def test_new_staff_get_default_entitlements(api, hq, jb):
+    r = api(hq).post("/api/users", {"name": "New Girl", "phone": "+60129990001", "role": "STAFF", "outlet": jb.pk,
+                                    "password": "Seduisant#2026",
+                                    "leave_entitlements": [{"leave_type": _lt("AL").pk, "days": 8}]}, format="json")
+    assert r.status_code == 201
+    bal = {b["code"]: b for b in api(hq).get("/api/leave/entitlement", {"staff": r.json()["staff_id"]}).json()}
+    assert D(str(bal["AL"]["days"])) == 8 and D(str(bal["MC"]["days"])) == 14 and bal["UL"]["entitled"] is None
+
+
+def test_paid_leave_limited_by_balance_unpaid_is_not(api, hq, cindy):
+    api(hq).put("/api/leave/entitlement", {"staff": cindy.staff_profile.pk,
+                                           "items": [{"leave_type": _lt("AL").pk, "days": 1}]}, format="json")
+    mon = timezone.localdate() + timedelta(days=(7 - timezone.localdate().weekday()) + 14)
+    body = {"leave_type": _lt("AL").pk, "starts": mon.isoformat(), "ends": (mon + timedelta(days=1)).isoformat()}
+    r = api(cindy).post("/api/leave", body, format="json")
+    assert r.status_code == 400 and r.json()["code"] == "not_enough_leave" and "Unpaid" in r.json()["detail"]
+    body["leave_type"] = _lt("UL").pk
+    assert api(cindy).post("/api/leave", body, format="json").status_code == 201
+
+
+def test_entitlements_roll_over_to_new_year():
+    from workforce import services as wf
+    from workforce.models import LeaveEntitlement
+    year = timezone.localdate().year + 1
+    wf.roll_over_entitlements(year)
+    cindy = user("+60120000020")
+    assert LeaveEntitlement.objects.filter(staff=cindy.staff_profile, year=year, leave_type__code="AL").exists()
+
+
+# ---------------- Staff bookings: logged in detail, HQ notified ----------------
+def test_staff_booking_logged_with_details_and_hq_notified(frontdesk, hq, tess, jb, cindy, svc):
+    a = _book(frontdesk, tess, jb, cindy, svc, day=4)
+    e = AuditLog.objects.get(action="booking.create_by_staff", entity_id=str(a.pk))
+    assert e.actor == frontdesk and "Tess" in e.after["client"] and e.after["beautician"] == cindy.name
+    assert "Front" in e.after["booked_by"]
+    assert Notification.objects.filter(user=hq, kind="booking_by_staff", data__appointment=a.pk).exists()
+
+
+def test_client_app_booking_does_not_alert_hq(hq, tess, jb, cindy, svc):
+    a = _book(tess, tess, jb, cindy, svc, day=5)
+    assert not Notification.objects.filter(user=hq, kind="booking_by_staff", data__appointment=a.pk).exists()
+    assert AuditLog.objects.filter(action="booking.create", entity_id=str(a.pk)).exists()

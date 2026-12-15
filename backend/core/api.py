@@ -203,11 +203,13 @@ class UserSerializer(serializers.ModelSerializer):
     caps = serializers.SerializerMethodField()
     is_beautician = serializers.BooleanField(source="staff_profile.is_beautician", required=False)
     password = serializers.CharField(write_only=True, required=False, min_length=8)
+    staff_id = serializers.IntegerField(source="staff_profile.id", read_only=True, default=None)
+    leave_entitlements = serializers.ListField(child=serializers.DictField(), write_only=True, required=False)
 
     class Meta:
         model = User
         fields = ["id", "name", "phone", "email", "staff_code", "role", "outlet", "is_active", "extra_caps",
-                  "revoked_caps", "caps", "is_beautician", "password"]
+                  "revoked_caps", "caps", "is_beautician", "password", "staff_id", "leave_entitlements"]
 
     def get_caps(self, u):
         return sorted(caps_for(u))
@@ -233,14 +235,23 @@ class UserSerializer(serializers.ModelSerializer):
         beautician = data.pop("staff_profile", {}).get("is_beautician", data.get("role") == Role.STAFF)
         data["phone"] = normalise_phone(data["phone"])
         password = data.pop("password", None)
+        ents = data.pop("leave_entitlements", None)
         user = User.objects.create_user(data.pop("phone"), password, **data)
         if user.role != Role.CLIENT:
-            StaffProfile.objects.create(user=user, is_beautician=beautician)
+            from workforce import services as wf
+            sp = StaffProfile.objects.create(user=user, is_beautician=beautician)
+            wf.ensure_entitlements(sp)
+            if ents:
+                wf.set_entitlements(sp, timezone.localdate().year, ents, by=self.context["request"].user)
         audit.log("user.create", entity="User", entity_id=user.pk, after={"role": user.role, "outlet": user.outlet_id})
         return user
 
     def update(self, user, data):
         sp = data.pop("staff_profile", None)
+        ents = data.pop("leave_entitlements", None)
+        if ents and hasattr(user, "staff_profile"):
+            from workforce import services as wf
+            wf.set_entitlements(user.staff_profile, timezone.localdate().year, ents, by=self.context["request"].user)
         if data.get("password"):
             user.set_password(data.pop("password"))
         before = {"role": user.role, "outlet": user.outlet_id, "extra": user.extra_caps, "active": user.is_active}
