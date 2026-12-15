@@ -17,7 +17,7 @@ def deliver_notification(notification_id):
 @shared_task
 def rotate_daily_pins():
     from core.pins import rotate_all
-    rotate_all()
+    return {"outlets": rotate_all()}
 
 
 @shared_task

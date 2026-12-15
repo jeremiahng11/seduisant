@@ -29,8 +29,11 @@ def ensure_pin(outlet, date=None):
 
 
 def rotate_all(date=None):
+    n = 0
     for o in Outlet.objects.filter(is_active=True):
         ensure_pin(o, date)
+        n += 1
+    return n
 
 
 def regenerate(outlet, by):

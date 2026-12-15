@@ -1,0 +1,218 @@
+"""Currency, staff booking notifications, transactions, leave & roster management, full audit trail."""
+from datetime import date, timedelta
+from decimal import Decimal as D
+
+import pytest
+from django.utils import timezone
+
+from bookings import services as bk
+from bookings.models import Appointment
+from core.models import AuditLog, Notification
+from tests.conftest import at, user
+
+pytestmark = pytest.mark.django_db
+
+
+# ---------------- Currency ----------------
+def test_currency_defaults_to_myr_and_hq_can_switch_to_sgd(api, hq, manager):
+    assert api().get("/api/config").json()["code"] == "MYR"
+    assert api(manager).put("/api/config", {"currency": "SGD"}, format="json").status_code == 403
+    r = api(hq).put("/api/config", {"currency": "SGD"}, format="json")
+    assert r.status_code == 200 and r.json()["symbol"] == "S$"
+    assert api(hq).put("/api/config", {"currency": "USD"}, format="json").status_code == 400
+    assert AuditLog.objects.filter(action="settings.currency").exists()
+
+
+def test_invoice_keeps_its_currency_after_switch(api, hq, frontdesk, tess, jb, svc):
+    from sales import services as sales
+    inv = sales.create_invoice(outlet=jb, client=tess.client, channel="POS", by=frontdesk,
+                               lines=[{"item_type": "SERVICE", "item_id": svc["EY-002"].pk, "qty": 1,
+                                       "unit_price": svc["EY-002"].normal_price, "credits": []}])
+    assert inv.currency == "MYR"
+    api(hq).put("/api/config", {"currency": "SGD"}, format="json")
+    inv.refresh_from_db()
+    assert inv.currency == "MYR"
+
+
+# ---------------- Staff notifications ----------------
+def _book(by, tess, jb, therapist, svc, day=2, hh=11):
+    return bk.create_booking(client=tess.client, outlet=jb, therapist=therapist.staff_profile, start=at(day, hh),
+                             items=[{"service_id": svc["EY-002"].pk}], by=by)
+
+
+def test_new_staff_booking_notifies_beautician_and_outlet_desk(frontdesk, manager, tess, jb, cindy, svc):
+    a = _book(frontdesk, tess, jb, cindy, svc)
+    to = set(Notification.objects.filter(kind="booking_new", data__appointment=a.pk).values_list("user__phone", flat=True))
+    assert cindy.phone in to and manager.phone in to
+    assert frontdesk.phone not in to          # the person who made it is not told about it
+
+
+def test_app_booking_announced_to_staff_once_paid(tess, jb, cindy, svc):
+    a = _book(tess, tess, jb, cindy, svc)
+    assert not Notification.objects.filter(kind="booking_new", data__appointment=a.pk).exists()
+    bk.pay_booking(a, tess)
+    assert Notification.objects.filter(kind="booking_new", data__appointment=a.pk, user=cindy).exists()
+
+
+def test_cancel_and_move_notify_staff(frontdesk, manager, tess, jb, cindy, svc):
+    from core.crypto import decrypt
+    from core import pins
+    a = _book(frontdesk, tess, jb, cindy, svc, day=3)
+    pin = decrypt(pins.ensure_pin(jb).pin_encrypted)
+    bk.reschedule(a, frontdesk, at(3, 14), pin=pin)
+    assert Notification.objects.filter(kind="booking_changed", user=cindy, data__appointment=a.pk).exists()
+    bk.cancel_booking(a, frontdesk, "Client asked", pin=pin)
+    assert Notification.objects.filter(kind="booking_cancelled", user=cindy, data__appointment=a.pk).exists()
+
+
+def test_upcoming_reminder_sent_once(frontdesk, tess, jb, cindy, svc):
+    a = _book(frontdesk, tess, jb, cindy, svc)
+    Appointment.objects.filter(pk=a.pk).update(status=Appointment.Status.CONFIRMED,
+                                               start=timezone.now() + timedelta(minutes=40),
+                                               end=timezone.now() + timedelta(minutes=100))
+    assert bk.remind_staff_upcoming() >= 1
+    assert bk.remind_staff_upcoming() == 0
+    n = Notification.objects.get(kind="booking_upcoming", data__appointment=a.pk)
+    assert n.user == cindy and "min" in n.title
+
+
+def test_upcoming_endpoint_scoped(api, frontdesk, tess, jb, cindy, wendy, svc):
+    a = _book(frontdesk, tess, jb, cindy, svc, day=1, hh=16)
+    Appointment.objects.filter(pk=a.pk).update(start=timezone.now() + timedelta(hours=2),
+                                               end=timezone.now() + timedelta(hours=3))
+    ids = [x["id"] for x in api(cindy).get("/api/appointments/upcoming").json()]
+    assert a.pk in ids
+    assert a.pk not in [x["id"] for x in api(wendy).get("/api/appointments/upcoming").json()]
+    assert api(tess).get("/api/appointments/upcoming").status_code == 403
+
+
+# ---------------- Transactions ----------------
+def _paid_sale(frontdesk, tess, jb, svc, price):
+    from sales import services as sales
+    inv = sales.create_invoice(outlet=jb, client=tess.client, channel="POS", by=frontdesk,
+                               lines=[{"item_type": "SERVICE", "item_id": svc["EY-002"].pk, "qty": 1,
+                                       "unit_price": price, "credits": []}])
+    sales.mark_paid(inv, "CARD", inv.total, "", by=frontdesk)
+    return inv
+
+
+def test_transactions_list_totals_refunds_and_scope(api, hq, accounts, frontdesk, cindy, tess, jb, svc):
+    from sales import services as sales
+    inv = _paid_sale(frontdesk, tess, jb, svc, svc["EY-002"].normal_price)
+    line = inv.lines.first()
+    sales.refund(inv, hq, lines=[{"line_id": line.pk, "amount": line.amount}], method="WALLET", reason="Test")
+    r = api(hq).get("/api/transactions", {"q": inv.code}).json()
+    kinds = sorted(x["kind"] for x in r["results"])
+    assert kinds == ["PAYMENT", "REFUND"]
+    assert D(r["totals"]["net"]) == 0
+    assert api(accounts).get("/api/transactions").status_code == 200
+    assert api(cindy).get("/api/transactions").status_code == 403          # plain beautician: no
+    other = user("+60120000011")                                          # KL manager: not JB's sales
+    assert inv.code not in [x["invoice_code"] for x in api(other).get("/api/transactions").json()["results"]]
+    mine = api(tess).get("/api/me/transactions").json()["results"]
+    assert inv.code in [x["invoice_code"] for x in mine]
+
+
+def test_transactions_csv_export_is_logged(api, hq, frontdesk, tess, jb, svc):
+    _paid_sale(frontdesk, tess, jb, svc, svc["EY-002"].normal_price)
+    r = api(hq).get("/api/transactions", {"export": "csv"})
+    body = b"".join(r.streaming_content).decode()
+    assert "Invoice" in body and "Payment" in body
+    assert AuditLog.objects.filter(action="transactions.export").exists()
+
+
+# ---------------- Leave & roster ----------------
+def _lt(code):
+    from workforce.models import LeaveType
+    return LeaveType.objects.get(code=code)
+
+
+def test_manager_records_and_approves_leave_for_own_staff_only(api, manager, cindy):
+    d = (timezone.localdate() + timedelta(days=10)).isoformat()
+    r = api(manager).post("/api/leave", {"staff": cindy.staff_profile.pk, "leave_type": _lt("AL").pk,
+                                         "starts": d, "ends": d, "approve": True}, format="json")
+    assert r.status_code == 201 and r.json()["status"] == "APPROVED"
+    kl_staff = user("+60120000023")   # Priya, KL
+    r = api(manager).post("/api/leave", {"staff": kl_staff.staff_profile.pk, "leave_type": _lt("AL").pk,
+                                         "starts": d, "ends": d}, format="json")
+    assert r.status_code == 403
+
+
+def test_manager_cancels_approved_leave_and_frees_roster(api, manager, cindy):
+    from people.models import Shift
+    d = timezone.localdate() + timedelta(days=11)
+    r = api(manager).post("/api/leave", {"staff": cindy.staff_profile.pk, "leave_type": _lt("AL").pk,
+                                         "starts": d.isoformat(), "ends": d.isoformat(), "approve": True}, format="json")
+    assert Shift.objects.filter(staff=cindy.staff_profile, date=d, kind=Shift.Kind.LEAVE).exists()
+    r = api(manager).post(f"/api/leave/{r.json()['id']}/cancel", {"reason": "Changed plans"}, format="json")
+    assert r.status_code == 200 and r.json()["status"] == "CANCELLED"
+    assert not Shift.objects.filter(staff=cindy.staff_profile, date=d, kind=Shift.Kind.LEAVE).exists()
+
+
+def test_team_balances_scoped_and_entitlements_hq_only(api, manager, hq, cindy):
+    names = [x["name"] for x in api(manager).get("/api/leave/team").json()]
+    assert cindy.name in names and "Priya R." not in " ".join(names)
+    body = {"staff": cindy.staff_profile.pk, "leave_type": _lt("AL").pk, "days": 16}
+    assert api(manager).put("/api/leave/entitlement", body, format="json").status_code == 403
+    r = api(hq).put("/api/leave/entitlement", body, format="json")
+    assert r.status_code == 200 and any(b["code"] == "AL" and D(str(b["entitled"])) >= 16 for b in r.json())
+
+
+def test_staff_cannot_delete_roster_shift_but_manager_can(api, manager, cindy):
+    from people.models import Shift
+    s = Shift.objects.filter(staff=cindy.staff_profile).first()
+    assert api(cindy).delete(f"/api/shifts/{s.pk}").status_code == 403
+    assert api(manager).delete(f"/api/shifts/{s.pk}").status_code == 204
+
+
+def test_only_hq_manages_outlets(api, manager, hq, jb):
+    assert api(manager).patch(f"/api/outlets/{jb.pk}", {"phone": "1"}, format="json").status_code == 403
+    assert api(hq).patch(f"/api/outlets/{jb.pk}", {"phone": "+6071234567"}, format="json").status_code == 200
+
+
+# ---------------- Full audit trail ----------------
+def test_every_write_is_logged_with_secrets_hidden(api, manager, cindy):
+    before = AuditLog.objects.count()
+    d = (timezone.localdate() + timedelta(days=12)).isoformat()
+    api(manager).post("/api/leave", {"staff": cindy.staff_profile.pk, "leave_type": _lt("AL").pk,
+                                     "starts": d, "ends": d, "pin": "1234"}, format="json")
+    e = AuditLog.objects.filter(action="request.create", entity="leave").latest("id")
+    assert e.actor == manager and e.after["data"]["pin"] == "[hidden]" and e.after["status"] == 201
+    assert AuditLog.objects.count() >= before + 2   # request entry + business event
+
+
+def test_refused_attempts_and_sign_ins_are_logged(api, accounts):
+    api(accounts).get("/api/payroll/salaries")
+    assert AuditLog.objects.filter(action="request.view.denied", actor=accounts, entity__startswith="payroll").exists()
+    api().post("/api/auth/otp/verify", {"phone": accounts.phone, "code": "000000"}, format="json")
+    e = AuditLog.objects.filter(action="auth.login.failed").latest("id")
+    assert e.actor == accounts and "code" not in (e.after or {})
+
+
+def test_payroll_entries_hidden_from_hq_audit_view(api, owner, hq):
+    api(owner).get("/api/payroll/salaries")
+    owner_view = [e["entity"] for e in api(owner).get("/api/audit", {"q": "payroll"}).json()["results"]]
+    hq_view = [e["entity"] for e in api(hq).get("/api/audit", {"q": "payroll"}).json()["results"]]
+    assert any(x.startswith("payroll") for x in owner_view)
+    assert not any(x.startswith("payroll") for x in hq_view)
+
+
+def test_audit_chain_verifies_and_exports(api, hq):
+    r = api(hq).get("/api/audit/verify").json()
+    assert r["ok"] is True
+    csv = b"".join(api(hq).get("/api/audit", {"export": "csv"}).streaming_content).decode()
+    assert "Action" in csv
+
+
+def test_manager_copies_roster_week_for_own_outlet_only(api, manager, jb):
+    from datetime import date as d
+    from people.models import Shift
+    today = timezone.localdate()
+    mon = today - timedelta(days=today.weekday())
+    r = api(manager).post("/api/shifts/copy-week", {"outlet": jb.pk, "from": mon.isoformat(),
+                                                    "to": (mon + timedelta(days=21)).isoformat()}, format="json")
+    assert r.status_code == 200 and r.json()["created"] > 0
+    kl = user("+60120000011").outlet
+    r = api(manager).post("/api/shifts/copy-week", {"outlet": kl.pk, "from": mon.isoformat(),
+                                                    "to": (mon + timedelta(days=21)).isoformat()}, format="json")
+    assert r.status_code == 403

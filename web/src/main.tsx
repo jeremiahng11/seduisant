@@ -3,10 +3,12 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "./styles.css";
+import { loadConfig } from "./api";
 import { AuthProvider, useAuth } from "./auth";
 import Layout from "./components/Layout";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
+import { Settings, Transactions } from "./pages/Extra";
 import Appointments from "./pages/Appointments";
 import { Audit, Outlets, Pins, Reports, Reviews, Users } from "./pages/Ops";
 import { Clients, Pos, Pricing } from "./pages/Sales";
@@ -35,7 +37,7 @@ function Home() {
   return me?.role === "STAFF" ? <Navigate to="/me/day" replace /> : <Dashboard />;
 }
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
+loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <QueryClientProvider client={qc}>
       <AuthProvider>
@@ -61,6 +63,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
               <Route path="users" element={<Need caps={["users.manage"]}><Users /></Need>} />
               <Route path="reports" element={<Need caps={["reports.group", "reports.outlet"]}><Reports /></Need>} />
               <Route path="audit" element={<Need caps={["audit.all", "audit.outlet"]}><Audit /></Need>} />
+              <Route path="transactions" element={<Need caps={["sales.pos", "bookings.all", "bookings.outlet", "reports.group"]}><Transactions /></Need>} />
+              <Route path="settings" element={<Need caps={["settings.manage"]}><Settings /></Need>} />
               <Route path="me/day" element={<MyDay />} />
               <Route path="me/clock" element={<Clock />} />
               <Route path="me/clients" element={<MyClients />} />
@@ -75,4 +79,4 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
       </AuthProvider>
     </QueryClientProvider>
   </React.StrictMode>,
-);
+));

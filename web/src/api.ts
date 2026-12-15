@@ -58,8 +58,15 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
 
 export const list = <T = any>(path: string) => api<{ results: T[]; count: number }>(path).then((r: any) => (r && r.results ? r.results : r) as T[]);
 
-export const rm = (n: number | string | null | undefined) =>
-  "RM " + Number(n || 0).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const SYMBOLS: Record<string, string> = { MYR: "RM", SGD: "S$" };
+/** Platform currency, loaded from /api/config before the app renders (MYR unless HQ chose SGD). */
+export const CURRENCY = { code: "MYR", symbol: "RM", locale: "en-MY" };
+export const loadConfig = () =>
+  fetch(BASE + "/config").then((r) => r.json()).then((c) => { if (c?.code) Object.assign(CURRENCY, { code: c.code, symbol: c.symbol, locale: c.locale }); }).catch(() => {});
+
+/** Format money. Pass the record's own currency (e.g. invoice.currency) when it has one. */
+export const rm = (n: number | string | null | undefined, code?: string) =>
+  (code ? SYMBOLS[code] || code : CURRENCY.symbol) + " " + Number(n || 0).toLocaleString(CURRENCY.locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export const initials = (name = "") => name.split(" ").filter(Boolean).map((x) => x[0]).join("").slice(0, 2).toUpperCase();
 
@@ -79,3 +86,15 @@ export const STATUS: Record<string, [string, string]> = {
   RELEASED: ["Released (unpaid)", "s-grey"],
   NO_SHOW: ["No-show", "s-red"],
 };
+
+/** Download a CSV (or any file) from an authenticated endpoint. */
+export async function download(path: string, filename: string) {
+  const go = () => fetch(`${BASE}${path}`, { headers: { Authorization: `Bearer ${localStorage.getItem("access") || ""}`, "X-Device-Id": deviceId() } });
+  let res = await go();
+  if (res.status === 401 && (await refresh())) res = await go();
+  if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => null));
+  const url = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement("a"), { href: url, download: filename });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}

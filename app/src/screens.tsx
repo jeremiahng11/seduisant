@@ -328,10 +328,33 @@ export function Me() {
   return (
     <div className="col">
       <div className="row"><span className="av" style={{ width: 56, height: 56, fontSize: 18 }}>{initials(me?.name)}</span><div><div className="h2">{me?.name}</div><div className="small muted">{prof?.code} · {prof?.tier}</div></div></div>
+      <Link to="/payments" className="card row" style={{ textDecoration: "none", color: "inherit" }}>
+        <div className="grow"><b>Payment history</b><div className="small muted">Payments and refunds, with receipt numbers</div></div><ArrowRight size={18} />
+      </Link>
       <div className="h2" style={{ fontSize: 18 }}>Notifications</div>
       {notes.map((n: any) => <div key={n.id} className="card"><b className="small">{n.title}</b><div className="small muted">{n.body}</div></div>)}
       {!notes.length && <div className="card small muted">No notifications yet</div>}
       <button className="cta2" onClick={() => { localStorage.clear(); setMe(null); }}>Sign out</button>
+    </div>
+  );
+}
+
+export function Payments() {
+  const { data } = useQuery({ queryKey: ["my-tx"], queryFn: () => api("/me/transactions?limit=100") });
+  const rows = data?.results || [];
+  return (
+    <div className="col">
+      <Back title="Payment history" />
+      <div className="card row"><div className="grow small muted">Paid in total</div><b>{rm(data?.totals?.payments)}</b></div>
+      {rows.map((r: any) => (
+        <div key={r.kind + r.id} className="card">
+          <div className="row"><b className="grow">{r.kind === "REFUND" ? "Refund" : "Payment"} · {r.invoice_code}</b>
+            <b style={{ color: r.kind === "REFUND" ? "#3E8E6A" : undefined }}>{r.kind === "REFUND" ? "+ " : ""}{rm(r.amount, r.currency)}</b></div>
+          <div className="small muted">{fmtDate(r.at)} {fmtTime(r.at)} · {r.outlet_name} · {r.kind === "REFUND" ? (r.method === "WALLET" ? "to your wallet" : "to your original payment") : r.method}</div>
+          {r.kind === "REFUND" && r.note && <div className="small muted">{r.note}</div>}
+        </div>
+      ))}
+      {!rows.length && <div className="card small muted">No payments yet</div>}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 from django.db.models import Q
 from django.utils import timezone
@@ -83,6 +83,23 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
             start=start, items=d["items"], by=u, pin=d.get("pin"), standin_requested=bool(d.get("standin_requested")),
             notes=d.get("notes", ""))
         return Response(self.get_serializer(appt).data, status=201)
+
+    @action(detail=False, methods=["get"])
+    def upcoming(self, request):
+        """Next appointments for the dashboard: own bookings for beauticians, the outlet for managers/desk, all for HQ."""
+        if request.user.role == Role.CLIENT:
+            raise BusinessError("forbidden", "Staff only", 403)
+        now = timezone.now()
+        hours = min(int(request.query_params.get("hours", 24)), 72)
+        qs = self.get_queryset().filter(start__gte=now - timedelta(minutes=15), start__lte=now + timedelta(hours=hours),
+                                        status__in=[Appointment.Status.AWAITING_PAYMENT, Appointment.Status.CONFIRMED,
+                                                    Appointment.Status.CHECKED_IN])
+        if request.query_params.get("mine"):
+            sp = getattr(request.user, "staff_profile", None)
+            qs = qs.filter(Q(therapist=sp, performer__isnull=True) | Q(performer=sp))
+        if request.query_params.get("outlet"):
+            qs = qs.filter(outlet_id=request.query_params["outlet"])
+        return Response(self.get_serializer(qs.order_by("start")[:12], many=True).data)
 
     def _act(self, fn, *args, **kwargs):
         appt = fn(self.get_object(), *args, **kwargs)

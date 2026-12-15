@@ -1,9 +1,10 @@
+import { AuditTools } from "./Extra";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, RefreshCw, Send } from "lucide-react";
 import { api, fmtDateTime, isoDate, list, rm } from "../api";
 import { ROLE_LABEL, useAuth } from "../auth";
-import { Avatar, Badge, Drawer, ErrorText, Field, Page, Status, Toggle } from "../components/ui";
+import { Avatar, Badge, Drawer, ErrorText, Field, Modal, Page, Status, Toggle } from "../components/ui";
 
 /* ---------------- Treatment reviews (dual confirmation exceptions) ---------------- */
 export function Reviews() {
@@ -118,22 +119,42 @@ function PinRequestPage() {
 }
 
 /* ---------------- Audit ---------------- */
+const KIND_TABS = [["", "Everything"], ["business", "Business events"], ["security", "Sign-ins & security"], ["requests", "All requests"]];
 export function Audit() {
-  const [pinOnly, setPinOnly] = useState(false);
-  const { data = [] } = useQuery({ queryKey: ["audit", pinOnly], queryFn: () => list(`/audit?limit=200${pinOnly ? "&pin_used=true" : ""}`) });
+  const [f, setF] = useState({ kind: "", q: "", from: "", to: "", pin_used: "" });
+  const [page, setPage] = useState(0);
+  const query = Object.entries({ ...f, limit: 100, offset: page * 100 }).filter(([, v]) => v !== "").map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
+  const { data } = useQuery({ queryKey: ["audit", query], queryFn: () => api(`/audit?${query}`), placeholderData: (p) => p });
+  const rows = data?.results || [];
+  const set = (k: string, v: string) => { setF({ ...f, [k]: v }); setPage(0); };
+  const tone = (a: string) => a.includes("denied") || a.includes("fail") || a.includes("block") ? "red" : a.startsWith("pin") ? "bronze" : a.startsWith("auth") ? "blue" : a.startsWith("request.") ? "grey" : "green";
   return (
-    <Page title="Audit trail" sub="Every sign-in, booking change, price, commission rule, PIN use and stock edit. Entries cannot be edited or deleted."
-      actions={<label className="row small b"><Toggle on={pinOnly} onChange={setPinOnly} />PIN actions only</label>}>
+    <Page title="Audit trail" sub="Every action by every user: sign-ins, changes, refused attempts and views of sensitive data. Entries cannot be edited or deleted."
+      actions={<AuditTools filters={f} />}>
+      <div className="card" style={{ marginBottom: 14 }}>
+        <div className="row" style={{ flexWrap: "wrap", alignItems: "flex-end", gap: 10 }}>
+          <div className="tabs">{KIND_TABS.map(([k, l]) => <button key={k} className={f.kind === k ? "on" : ""} onClick={() => set("kind", k)}>{l}</button>)}</div>
+          <Field label="From"><input className="input" type="date" value={f.from} onChange={(e) => set("from", e.target.value)} /></Field>
+          <Field label="To"><input className="input" type="date" value={f.to} onChange={(e) => set("to", e.target.value)} /></Field>
+          <Field label="Search"><input className="input" placeholder="User, action, record or ID" value={f.q} onChange={(e) => set("q", e.target.value)} style={{ minWidth: 220 }} /></Field>
+          <label className="row small b"><Toggle on={f.pin_used === "true"} onChange={(v) => set("pin_used", v ? "true" : "")} />PIN used</label>
+        </div>
+      </div>
       <div className="card flush">
         <table className="t">
           <thead><tr><th>Time</th><th>User</th><th>Outlet</th><th>Action</th><th>Details</th><th>PIN</th><th>Device / IP</th></tr></thead>
-          <tbody>{data.map((e: any) => (
+          <tbody>{rows.map((e: any) => (
             <tr key={e.id}><td className="small">{fmtDateTime(e.at)}</td><td><b>{e.actor_name || "System"}</b><div className="small muted">{ROLE_LABEL[e.actor_role] || ""}</div></td>
-              <td className="small">{e.outlet_name || "—"}</td><td><Badge tone={e.action.includes("fail") || e.action.includes("block") ? "red" : e.action.startsWith("pin") ? "bronze" : "grey"}>{e.action}</Badge></td>
-              <td className="small" style={{ maxWidth: 380, wordBreak: "break-word" }}>{e.entity} {e.entity_id}{e.before && <span className="muted"> · before {JSON.stringify(e.before)}</span>}{e.after && <span> → {JSON.stringify(e.after)}</span>}</td>
+              <td className="small">{e.outlet_name || "—"}</td><td><Badge tone={tone(e.action)}>{e.action}</Badge></td>
+              <td className="small" style={{ maxWidth: 420, wordBreak: "break-word" }}><b>{e.entity} {e.entity_id}</b>{e.before && <span className="muted"> · before {JSON.stringify(e.before)}</span>}{e.after && <span> → {JSON.stringify(e.after)}</span>}</td>
               <td>{e.pin_used ? "✓" : ""}</td><td className="small muted">{e.device?.slice(0, 8)}<br />{e.ip}</td></tr>
-          ))}</tbody>
+          ))}{!rows.length && <tr><td className="empty" colSpan={7}>No entries</td></tr>}</tbody>
         </table>
+        <div className="row" style={{ justifyContent: "flex-end", padding: 12 }}>
+          <span className="small muted">{data?.count ? `${page * 100 + 1}–${Math.min((page + 1) * 100, data.count)} of ${data.count}` : ""}</span>
+          <button className="btn sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Newer</button>
+          <button className="btn sm" disabled={!data || (page + 1) * 100 >= data.count} onClick={() => setPage(page + 1)}>Older</button>
+        </div>
       </div>
     </Page>
   );
@@ -145,19 +166,22 @@ export function Outlets() {
   const qc = useQueryClient();
   const { data = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
   const [edit, setEdit] = useState<any>(null);
+  const [form, setForm] = useState<any>(null);
   return (
-    <Page title="Outlets" sub="Each outlet has its own address, operating hours, rooms, staff, service menu, stock and daily PIN.">
+    <Page title="Outlets" sub="Only HQ can add or change outlets. Each outlet has its own address, hours, rooms, staff, menu, stock and daily PIN."
+      actions={<button className="btn p" onClick={() => setForm({})}>Add outlet</button>}>
       <div className="grid g2">
         {data.map((o: any) => (
           <div key={o.id} className="card col">
             <div className="row"><b className="grow" style={{ fontSize: 16 }}>{o.name}</b><Badge tone={o.is_active ? "green" : "grey"}>{o.is_active ? "Open" : "Inactive"}</Badge></div>
             <div className="small muted">{o.address}</div>
             <div className="small">{o.rooms.length} rooms · clock-in radius {o.geofence_m} m · {o.network_ips.length ? `${o.network_ips.length} outlet Wi-Fi IPs` : "Wi-Fi IP not set"}</div>
-            <button className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setEdit(o)}>Operating hours</button>
+            <div className="row"><button className="btn sm" onClick={() => setForm(o)}>Edit details</button><button className="btn sm" onClick={() => setEdit(o)}>Operating hours</button></div>
           </div>
         ))}
       </div>
       {edit && <HoursEditor o={edit} onClose={() => { setEdit(null); qc.invalidateQueries({ queryKey: ["outlets"] }); }} />}
+      {form && <OutletForm o={form} onClose={() => { setForm(null); qc.invalidateQueries({ queryKey: ["outlets"] }); }} />}
     </Page>
   );
 }
@@ -262,5 +286,33 @@ export function Reports() {
         ))}
       </div>
     </Page>
+  );
+}
+
+function OutletForm({ o, onClose }: { o: any; onClose: () => void }) {
+  const [d, setD] = useState<any>({ code: "", name: "", address: "", phone: "", latitude: "", longitude: "", geofence_m: 60, is_active: true, visible_in_app: true, ...o, network_ips: (o.network_ips || []).join(", ") });
+  const [err, setErr] = useState<any>(null);
+  const f = (k: string) => (e: any) => setD({ ...d, [k]: e.target.value });
+  const save = async () => {
+    setErr(null);
+    const body = { code: d.code, name: d.name, address: d.address, phone: d.phone, latitude: d.latitude || null, longitude: d.longitude || null,
+      geofence_m: Number(d.geofence_m) || 60, network_ips: String(d.network_ips).split(",").map((x) => x.trim()).filter(Boolean), is_active: d.is_active, visible_in_app: d.visible_in_app };
+    try { if (o.id) await api(`/outlets/${o.id}`, { method: "PATCH", body }); else await api("/outlets", { body }); onClose(); } catch (e) { setErr(e); }
+  };
+  return (
+    <Modal title={o.id ? `Edit ${o.name}` : "Add outlet"} onClose={onClose}>
+      <div className="col">
+        <div className="grid g2"><Field label="Code"><input className="input" value={d.code} onChange={f("code")} placeholder="JB" /></Field><Field label="Phone"><input className="input" value={d.phone} onChange={f("phone")} /></Field></div>
+        <Field label="Name"><input className="input" value={d.name} onChange={f("name")} /></Field>
+        <Field label="Address"><textarea className="input" rows={2} value={d.address} onChange={f("address")} /></Field>
+        <div className="grid g3"><Field label="Latitude"><input className="input" value={d.latitude ?? ""} onChange={f("latitude")} /></Field><Field label="Longitude"><input className="input" value={d.longitude ?? ""} onChange={f("longitude")} /></Field><Field label="Clock-in radius (m)"><input className="input" type="number" value={d.geofence_m} onChange={f("geofence_m")} /></Field></div>
+        <Field label="Outlet Wi-Fi public IPs (comma separated)"><input className="input" value={d.network_ips} onChange={f("network_ips")} /></Field>
+        <label className="row small b"><Toggle on={d.is_active} onChange={(v) => setD({ ...d, is_active: v })} />Open (inactive outlets take no bookings)</label>
+        <label className="row small b"><Toggle on={d.visible_in_app} onChange={(v) => setD({ ...d, visible_in_app: v })} />Shown in the client app</label>
+        <ErrorText error={err} />
+        <button className="btn p" onClick={save} style={{ justifyContent: "center" }}>Save outlet</button>
+        <p className="small muted">Changes are recorded in the audit trail.</p>
+      </div>
+    </Modal>
   );
 }

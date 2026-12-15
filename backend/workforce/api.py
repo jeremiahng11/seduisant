@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 
 from django.db.models import Q
 from django.utils import timezone
@@ -7,10 +8,12 @@ from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 
 from bookings.models import Appointment
+from core import audit
 from core.errors import BusinessError
 from core.middleware import client_ip
 from core.models import Outlet
 from core.permissions import HasCap, IsInternal
+from people.models import StaffProfile
 from workforce import services
 from workforce.models import (AttendanceCorrection, ClockEvent, Device, ExtraHoursClaim, ExtraHoursPermission,
                               LeaveEntitlement, LeaveRequest, LeaveType, TimeCreditEntry, TimeOffUse)
@@ -153,6 +156,7 @@ class LeaveTypeViewSet(viewsets.ModelViewSet):
 
 class LeaveSerializer(serializers.ModelSerializer):
     staff_name = serializers.CharField(source="staff.user.name", read_only=True)
+    decided_by_name = serializers.CharField(source="decided_by.name", read_only=True, default=None)
     type_name = serializers.CharField(source="leave_type.name", read_only=True)
 
     class Meta:
@@ -162,22 +166,36 @@ class LeaveSerializer(serializers.ModelSerializer):
 
 
 class LeaveViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
+    """Staff: own leave.  Outlet manager: own outlet's staff.  HQ / HR: everyone.
+    Managers and HQ can record leave on a staff member's behalf, approve, reject and cancel it."""
     serializer_class = LeaveSerializer
     permission_classes = [IsInternal]
-    filterset_fields = ["status"]
+    filterset_fields = {"status": ["exact", "in"], "staff": ["exact"], "starts": ["gte", "lte"], "ends": ["gte", "lte"]}
 
     def get_queryset(self):
-        qs = LeaveRequest.objects.select_related("staff__user", "leave_type").order_by("-created_at")
+        qs = LeaveRequest.objects.select_related("staff__user", "leave_type", "decided_by").order_by("-created_at")
         if self.request.query_params.get("mine"):
             return qs.filter(staff__user=self.request.user)
         return _scope(qs, self.request.user, "hr.approve_all", "hr.approve_outlet")
 
+    def _staff(self, staff_id):
+        u = self.request.user
+        if not staff_id:
+            return u.staff_profile
+        sp = StaffProfile.objects.select_related("user").get(pk=staff_id)
+        if sp.user_id != u.pk and not services._can_approve(u, sp):
+            raise BusinessError("forbidden", "Not your outlet's staff", 403)
+        return sp
+
     def create(self, request):
         d = request.data
-        req = services.apply_leave(request.user.staff_profile, LeaveType.objects.get(pk=d["leave_type"]),
+        staff = self._staff(d.get("staff"))
+        req = services.apply_leave(staff, LeaveType.objects.get(pk=d["leave_type"]),
                                    date.fromisoformat(d["starts"]), date.fromisoformat(d["ends"]),
                                    str(d.get("half_day")).lower() == "true", d.get("reason", ""),
-                                   request.FILES.get("document"))
+                                   request.FILES.get("document"), by=request.user)
+        if str(d.get("approve")).lower() == "true" and staff.user_id != request.user.pk:
+            req = services.decide_leave(req, request.user, True)
         return Response(LeaveSerializer(req).data, status=201)
 
     @action(detail=True, methods=["post"])
@@ -185,18 +203,47 @@ class LeaveViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, viewsets.Gene
         return Response(LeaveSerializer(services.decide_leave(self.get_object(), request.user,
                                                               bool(request.data.get("approve")))).data)
 
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        req = LeaveRequest.objects.select_related("staff__user", "leave_type").get(pk=pk)
+        if req.staff.user_id != request.user.pk and not services._can_approve(request.user, req.staff):
+            raise BusinessError("forbidden", "Not your outlet's staff", 403)
+        return Response(LeaveSerializer(services.cancel_leave(req, request.user, request.data.get("reason", ""))).data)
+
     @action(detail=False, methods=["get"])
     def balances(self, request):
-        sp = request.user.staff_profile
-        year = timezone.localdate().year
-        out = []
-        for e in LeaveEntitlement.objects.filter(staff=sp, year=year).select_related("leave_type"):
-            taken = sum(r.days for r in LeaveRequest.objects.filter(staff=sp, leave_type=e.leave_type,
-                                                                    status=LeaveRequest.Status.APPROVED,
-                                                                    starts__year=year))
-            out.append({"type": e.leave_type.name, "code": e.leave_type.code, "entitled": e.days + e.carried,
-                        "taken": taken, "balance": e.days + e.carried - taken})
-        return Response(out)
+        return Response(services.leave_balances(self._staff(request.query_params.get("staff"))))
+
+    @action(detail=False, methods=["get"])
+    def team(self, request):
+        """Leave balances for every staff member the caller manages (this year)."""
+        u = request.user
+        if not (u.has_cap("hr.approve_all") or u.has_cap("hr.approve_outlet")):
+            raise BusinessError("forbidden", "Managers only", 403)
+        qs = StaffProfile.objects.select_related("user", "user__outlet").filter(user__is_active=True)
+        if not u.has_cap("hr.approve_all"):
+            qs = qs.filter(user__outlet_id=u.outlet_id)
+        if request.query_params.get("outlet"):
+            qs = qs.filter(user__outlet_id=request.query_params["outlet"])
+        return Response([{"staff": sp.pk, "name": sp.user.name, "outlet": sp.user.outlet.name if sp.user.outlet else "",
+                          "balances": services.leave_balances(sp)} for sp in qs.order_by("user__name")])
+
+    @action(detail=False, methods=["put"])
+    def entitlement(self, request):
+        """HQ / HR set a staff member's yearly entitlement for one leave type."""
+        u = request.user
+        if not (u.has_cap("hr.manage") or u.has_cap("hr.approve_all")):
+            raise BusinessError("forbidden", "Only HQ or HR can change leave entitlements", 403)
+        d = request.data
+        sp = StaffProfile.objects.get(pk=d["staff"])
+        year = int(d.get("year") or timezone.localdate().year)
+        ent = LeaveEntitlement.objects.filter(staff=sp, leave_type_id=d["leave_type"], year=year).first()
+        before = str(ent.days) if ent else None
+        LeaveEntitlement.objects.update_or_create(staff=sp, leave_type_id=d["leave_type"], year=year,
+                                                  defaults={"days": Decimal(str(d["days"]))})
+        audit.log("leave.entitlement", outlet=sp.user.outlet_id, entity="LeaveEntitlement", entity_id=sp.pk,
+                  before={"days": before}, after={"type": d["leave_type"], "year": year, "days": d["days"]})
+        return Response(services.leave_balances(sp, year))
 
 
 # ---------------- Extra hours ----------------

@@ -23,6 +23,7 @@ class Invoice(models.Model):
                                     related_name="invoices")
     channel = models.CharField(max_length=5, choices=Channel.choices)
     status = models.CharField(max_length=15, choices=Status.choices, default=Status.DRAFT, db_index=True)
+    currency = models.CharField(max_length=3, default="MYR")
     total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
     refunded = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
     created_by = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")

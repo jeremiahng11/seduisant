@@ -10,12 +10,39 @@ from django.utils import timezone
 from bookings.models import Appointment, AppointmentItem, TreatmentConfirmation
 from catalog.models import Service
 from core import audit, conf, pins
+from core import currency
 from core.errors import BusinessError
 from core.models import Closure, OperatingHours, Role, User
 from core.notify import notify
 from people.models import PackageBalance, SessionLedger, Shift, StaffProfile
 
 S = Appointment.Status
+
+
+# ---------------------------------------------------------------------
+# Staff notifications: the beautician doing the treatment, plus the outlet's manager and front desk
+# ---------------------------------------------------------------------
+def _summary(appt):
+    names = ", ".join(i.service.name for i in appt.items.select_related("service"))
+    return f"{appt.client.user.name} · {names} · {timezone.localtime(appt.start):%a %d %b, %H:%M} · {appt.outlet.name}"
+
+
+def notify_staff(appt, kind, title, exclude=None, extra_users=()):
+    targets = {}
+    doer = appt.doer
+    if doer:
+        targets[doer.user_id] = doer.user
+    for u in extra_users:
+        targets[u.pk] = u
+    for u in User.objects.filter(outlet_id=appt.outlet_id, is_active=True,
+                                 role__in=[Role.OUTLET_MANAGER, Role.FRONT_DESK]):
+        targets[u.pk] = u
+    if exclude is not None:
+        targets.pop(exclude.pk, None)
+    body = _summary(appt)
+    for u in targets.values():
+        notify(u, kind, title, body, appointment=appt.pk, date=timezone.localtime(appt.start).date().isoformat())
+    return len(targets)
 
 
 def _tz():
@@ -194,7 +221,10 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
               pin_used=same_day and not by.has_cap("bookings.all"))
     if is_staff and status == S.AWAITING_PAYMENT:
         notify(client.user, "payment_request", "Please pay to confirm your booking",
-               f"{outlet.name} · {start:%a %d %b, %I:%M %p} · RM {amount}", appointment=appt.pk)
+               f"{outlet.name} · {start:%a %d %b, %I:%M %p} · {currency.fmt(amount)}", appointment=appt.pk)
+    if is_staff or status == S.CONFIRMED:   # app bookings awaiting payment are announced once paid
+        notify_staff(appt, "booking_new", "New booking" + (" · awaiting payment" if status == S.AWAITING_PAYMENT else ""),
+                     exclude=by)
     return appt
 
 
@@ -218,6 +248,10 @@ def pay_booking(appt, by, method="FPX", provider_ref=""):
     audit.log("booking.paid", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk)
     notify(appt.client.user, "booking_confirmed", "You're confirmed!",
            f"{timezone.localtime(appt.start):%a %d %b, %I:%M %p} at {appt.outlet.name}", appointment=appt.pk)
+    if appt.source == Appointment.Source.APP:
+        notify_staff(appt, "booking_new", "New booking from the app", exclude=by)
+    else:
+        notify_staff(appt, "booking_paid", "Booking paid · confirmed", exclude=by)
     return appt
 
 
@@ -262,6 +296,8 @@ def cancel_booking(appt, by, reason, pin=None):
               before={"status": before}, after={"reason": reason, "authorisation": how}, pin_used=how == "pin")
     if by.role != Role.CLIENT:
         notify(appt.client.user, "booking_cancelled", "Your booking was cancelled", reason, appointment=appt.pk)
+    if before == S.CONFIRMED or by.role != Role.CLIENT:
+        notify_staff(appt, "booking_cancelled", "Booking cancelled", exclude=by)
     return appt
 
 
@@ -282,10 +318,17 @@ def reschedule(appt, by, new_start, pin=None, therapist=None):
     _assert_free(therapist, new_start, new_start + dur, exclude_id=appt.pk)
     before = {"start": appt.start, "therapist": appt.therapist_id}
     appt.start, appt.end, appt.therapist = new_start, new_start + dur, therapist
-    appt.save(update_fields=["start", "end", "therapist"])
+    appt.staff_reminder_sent_at = None
+    appt.save(update_fields=["start", "end", "therapist", "staff_reminder_sent_at"])
     transaction.on_commit(bump_availability)
     audit.log("booking.reschedule", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
               before=before, after={"start": new_start, "therapist": therapist.pk}, pin_used=how == "pin")
+    old = StaffProfile.objects.select_related("user").get(pk=before["therapist"])
+    notify_staff(appt, "booking_changed", "Booking moved", exclude=by,
+                 extra_users=[old.user] if old.pk != therapist.pk else [])
+    if by.role != Role.CLIENT:
+        notify(appt.client.user, "booking_changed", "Your booking was moved",
+               f"{timezone.localtime(new_start):%a %d %b, %I:%M %p} at {appt.outlet.name}", appointment=appt.pk)
     return appt
 
 
@@ -468,11 +511,45 @@ def send_payment_reminders():
     n = 0
     for a in qs:
         notify(a.client.user, "payment_reminder", "Payment reminder",
-               f"Pay RM {a.amount_due} to keep your {timezone.localtime(a.start):%a %d %b %I:%M %p} booking at {a.outlet.name}",
+               f"Pay {currency.fmt(a.amount_due)} to keep your {timezone.localtime(a.start):%a %d %b %I:%M %p} booking at {a.outlet.name}",
                appointment=a.pk)
         Appointment.objects.filter(pk=a.pk).update(reminder_sent_at=timezone.now())
         n += 1
     return n
+
+
+def remind_staff_upcoming():
+    """Remind the beautician shortly before each confirmed appointment (default 60 min)."""
+    now = timezone.now()
+    soon = now + timedelta(minutes=int(conf.get("STAFF_REMINDER_MINUTES")))
+    n = 0
+    qs = Appointment.objects.filter(status__in=[S.CONFIRMED, S.CHECKED_IN], start__gt=now, start__lte=soon,
+                                    staff_reminder_sent_at__isnull=True).select_related(
+        "client__user", "outlet", "therapist__user", "performer__user")
+    for a in qs:
+        if not Appointment.objects.filter(pk=a.pk, staff_reminder_sent_at__isnull=True).update(staff_reminder_sent_at=now):
+            continue  # another run already claimed it
+        mins = max(1, int((a.start - now).total_seconds() // 60))
+        notify(a.doer.user, "booking_upcoming", f"Next appointment in {mins} min", _summary(a),
+               appointment=a.pk, date=timezone.localtime(a.start).date().isoformat())
+        n += 1
+    return n
+
+
+def staff_daily_digest():
+    """08:00 summary of the day for every beautician with bookings."""
+    from collections import defaultdict
+    today = timezone.localdate()
+    per = defaultdict(list)
+    for a in Appointment.objects.filter(start__date=today, status__in=[S.CONFIRMED, S.AWAITING_PAYMENT]).select_related(
+            "client__user", "therapist__user", "performer__user", "outlet").order_by("start"):
+        per[a.doer.user].append(a)
+    for user, appts in per.items():
+        first = appts[0]
+        notify(user, "booking_digest", f"Today: {len(appts)} appointment{'s' if len(appts) > 1 else ''}",
+               f"First at {timezone.localtime(first.start):%H:%M} · {first.client.user.name} · {first.outlet.name}",
+               date=today.isoformat())
+    return len(per)
 
 
 def release_unpaid():

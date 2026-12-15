@@ -1,18 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api, list, rm } from "../api";
+import { api, rm } from "../api";
 import { useAuth } from "../auth";
-import { Kpi, Page, Status } from "../components/ui";
-import { fmtTime } from "../api";
+import { Kpi, Page } from "../components/ui";
+import { ComingUp } from "./Extra";
 
 export default function Dashboard() {
   const { me, can } = useAuth();
   const { data: d } = useQuery({ queryKey: ["dash"], queryFn: () => api("/dashboard"), refetchInterval: 30000 });
-  const today = new Date().toISOString().slice(0, 10);
-  const { data: appts = [] } = useQuery({
-    queryKey: ["appts-today"], enabled: can("bookings.all", "bookings.outlet"),
-    queryFn: () => list(`/appointments?start__date=${today}&limit=12`),
-  });
   const max = Math.max(1, ...(d?.sales_by_outlet_month || []).map((r: any) => Number(r.net)));
   return (
     <Page title={`Good ${new Date().getHours() < 12 ? "morning" : "afternoon"}, ${me?.name.split(" ")[0]}`}
@@ -38,18 +33,7 @@ export default function Dashboard() {
             {!d?.sales_by_outlet_month?.length && <div className="empty">No sales yet this month</div>}
           </div>
         </div>
-        <div className="card flush">
-          <div className="card-head"><h3>Today's appointments</h3><Link to="/appointments" className="small b">Calendar →</Link></div>
-          <table className="t">
-            <tbody>
-              {appts.map((a: any) => (
-                <tr key={a.id}><td className="b">{fmtTime(a.start)}</td><td>{a.client_name}</td><td className="small">{a.items.map((i: any) => i.service_name).join(", ")}</td>
-                  <td className="small">{a.performer_name || a.therapist_name}</td><td><Status s={a.status} /></td></tr>
-              ))}
-              {!appts.length && <tr><td className="empty">No appointments today</td></tr>}
-            </tbody>
-          </table>
-        </div>
+        {can("bookings.all", "bookings.outlet") ? <ComingUp title="Coming up · next 24 hours" /> : <div />}
       </div>
       {d?.pending_pin_requests > 0 && (
         <div className="note warn" style={{ marginTop: 16 }}>

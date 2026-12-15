@@ -37,6 +37,7 @@ class Appointment(models.Model):
     same_day = models.BooleanField(default=False)
     amount_due = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"))
     payment_due_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    staff_reminder_sent_at = models.DateTimeField(null=True, blank=True)
     reminder_sent_at = models.DateTimeField(null=True, blank=True)
     paid_at = models.DateTimeField(null=True, blank=True)
     checked_in_at = models.DateTimeField(null=True, blank=True)

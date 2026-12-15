@@ -1,12 +1,12 @@
-import { createContext, ReactNode, useContext, useRef, useState } from "react";
-import { NavLink, Outlet } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { createContext, ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BadgeCheck, Bell, Briefcase, CalendarDays, CalendarRange, ChartColumn, Clock, Fingerprint, History, KeyRound,
-  LayoutDashboard, LogOut, Percent, Plane, Receipt, ReceiptText, ShieldCheck, Sparkles, Store, Tag, UserCog, Users,
-  UsersRound, Wallet,
+  ArrowLeftRight, CalendarClock, LayoutDashboard, LogOut, Percent, Plane, Receipt, ReceiptText, Settings2, ShieldCheck,
+  Sparkles, Store, Tag, UserCog, Users, UsersRound, Wallet,
 } from "lucide-react";
-import { api, list } from "../api";
+import { api, fmtDateTime, list } from "../api";
 import { ROLE_LABEL, useAuth } from "../auth";
 import { Avatar, ErrorText, Field, Modal, PinInput } from "./ui";
 
@@ -20,11 +20,12 @@ function useNav(): { label: string; items: Item[] }[] {
     ["/appointments", CalendarDays, "Appointments", ["bookings.all", "bookings.outlet"], dash?.awaiting_payment],
     ["/reviews", BadgeCheck, "Treatment Reviews", ["confirmations.review"], dash?.flagged_treatments],
     ["/pos", Receipt, "Sales & Refunds", ["sales.pos", "reports.group"]],
+    ["/transactions", ArrowLeftRight, "Transactions", ["sales.pos", "bookings.all", "bookings.outlet", "reports.group"]],
     ["/clients", UsersRound, "Clients", ["bookings.all", "bookings.outlet", "reports.group"]],
     ["/pricing", Tag, "Services & Pricing", ["catalog.manage", "pricing.approve"]],
     ["/roster", CalendarRange, "Duty Roster", ["staff.manage", "staff.outlet"]],
     ["/attendance", Fingerprint, "Attendance", ["attendance.all", "attendance.outlet"]],
-    ["/approvals", Plane, "Leave & Extra Hours", ["hr.approve_all", "hr.approve_outlet"]],
+    ["/approvals", Plane, "Staff Leave & Hours", ["hr.approve_all", "hr.approve_outlet"]],
     ["/hr", Briefcase, "HR Settings", ["hr.manage"]],
     ["/commission", Percent, "Commission Rules", ["commission.rules"]],
     ["/payroll", Wallet, "Payroll & Salary", ["payroll.view"]],
@@ -33,6 +34,7 @@ function useNav(): { label: string; items: Item[] }[] {
     ["/users", UserCog, "Users & Roles", ["users.manage"]],
     ["/reports", ChartColumn, "Reports", ["reports.group", "reports.outlet"]],
     ["/audit", History, "Audit Trail", ["audit.all", "audit.outlet"]],
+    ["/settings", Settings2, "Settings", ["settings.manage"]],
   ];
   const mine: Item[] = [
     ["/me/day", Sparkles, "My Day", null],
@@ -108,28 +110,69 @@ function PinProvider({ children }: { children: ReactNode }) {
   );
 }
 
+const BOOKING_KINDS = ["booking_new", "booking_paid", "booking_changed", "booking_cancelled", "booking_upcoming", "booking_digest", "standin"];
+
+/** Bell + live pop-ups. Polls every 20 s; anything that arrived since the last check pops up bottom-right. */
 function Notifications() {
   const [open, setOpen] = useState(false);
-  const { data = [] } = useQuery({ queryKey: ["notes"], queryFn: () => list("/notifications?limit=20"), refetchInterval: 30000 });
+  const [toasts, setToasts] = useState<any[]>([]);
+  const seen = useRef<number | null>(null);
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const { can } = useAuth();
+  const { data = [] } = useQuery({ queryKey: ["notes"], queryFn: () => list("/notifications?limit=30"), refetchInterval: 20000, refetchIntervalInBackground: true });
   const unread = data.filter((n: any) => !n.read_at).length;
+  useEffect(() => {
+    if (!data.length) return;
+    const top = Math.max(...data.map((n: any) => n.id));
+    if (seen.current === null) { seen.current = top; return; }   // first load: no pop-ups for old items
+    const fresh = data.filter((n: any) => n.id > (seen.current as number) && !n.read_at);
+    seen.current = top;
+    if (!fresh.length) return;
+    setToasts((t) => [...fresh.slice(0, 3), ...t].slice(0, 4));
+    if (fresh.some((n: any) => BOOKING_KINDS.includes(n.kind))) {
+      qc.invalidateQueries({ queryKey: ["upcoming"] }); qc.invalidateQueries({ queryKey: ["appts-today"] }); qc.invalidateQueries({ queryKey: ["dash"] });
+    }
+    fresh.slice(0, 3).forEach((n: any) => setTimeout(() => setToasts((t) => t.filter((x) => x.id !== n.id)), 9000));
+  }, [data]);
+  const go = (n: any) => {
+    setOpen(false); setToasts((t) => t.filter((x) => x.id !== n.id));
+    api(`/notifications/${n.id}/read`, { body: {} }).catch(() => {});
+    const d = n.data || {};
+    if (d.appointment) nav(can("bookings.all", "bookings.outlet") ? `/appointments?date=${d.date || ""}&open=${d.appointment}` : "/me/day");
+    else if (n.kind === "booking_digest") nav("/me/day");
+    else if (n.kind === "leave") nav("/approvals");
+    else if (n.kind === "price_approval") nav("/pricing");
+    else if (n.kind === "treatment_flag") nav("/reviews");
+    else if (n.kind === "extra_hours") nav("/me/extra-hours");
+  };
   return (
     <>
-      <button className="btn sm" onClick={() => { setOpen(true); api("/notifications/read_all", { body: {} }); }} aria-label="Notifications">
+      <button className="btn sm" onClick={() => { setOpen(true); api("/notifications/read_all", { body: {} }).then(() => qc.invalidateQueries({ queryKey: ["notes"] })); }} aria-label="Notifications">
         <Bell size={16} />{unread > 0 && <span className="badge s-red">{unread}</span>}
       </button>
       {open && (
         <Modal title="Notifications" onClose={() => setOpen(false)}>
-          <div className="col" style={{ maxHeight: 420, overflowY: "auto" }}>
+          <div className="col" style={{ maxHeight: 460, overflowY: "auto", gap: 2 }}>
             {data.length === 0 && <div className="empty">Nothing yet</div>}
             {data.map((n: any) => (
-              <div key={n.id} className="card" style={{ padding: 12 }}>
-                <div className="b">{n.title}</div>
-                <div className="small muted">{n.body}</div>
+              <div key={n.id} className={`note-item ${n.read_at ? "" : "unread"}`} onClick={() => go(n)}>
+                {!n.read_at ? <span className="dot" /> : <span style={{ width: 8 }} />}
+                <div className="grow"><div className="b">{n.title}</div><div className="small muted">{n.body}</div>
+                  <div className="small muted" style={{ marginTop: 2 }}>{fmtDateTime(n.created_at)}</div></div>
               </div>
             ))}
           </div>
         </Modal>
       )}
+      <div className="toasts">
+        {toasts.map((n) => (
+          <div key={n.id} className="toast" onClick={() => go(n)}>
+            <div className="ic">{BOOKING_KINDS.includes(n.kind) ? <CalendarClock size={16} /> : <Bell size={16} />}</div>
+            <div className="grow"><div className="t1">{n.title}</div><div className="t2">{n.body}</div></div>
+          </div>
+        ))}
+      </div>
     </>
   );
 }

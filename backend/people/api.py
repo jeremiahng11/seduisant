@@ -5,7 +5,7 @@ from rest_framework.response import Response
 
 from core import audit
 from core.errors import BusinessError
-from core.models import Role
+from core.models import Outlet, Role
 from core.permissions import HasCap, IsClient, IsInternal
 from people.models import Assignment, Client, CommissionGroup, PackageBalance, Shift, StaffProfile
 
@@ -149,6 +149,30 @@ class ShiftViewSet(viewsets.ModelViewSet):
         before = ShiftSerializer(ser.instance).data
         s = ser.save()
         audit.log("roster.change", outlet=s.outlet_id, entity="Shift", entity_id=s.pk, before=before, after=ser.data)
+
+    @action(detail=False, methods=["post"], url_path="copy-week")
+    def copy_week(self, request):
+        """Copy one week's roster (Mon–Sun) to another week for an outlet. Leave and existing shifts are kept."""
+        from datetime import date as _d, timedelta as _td
+        outlet = Outlet.objects.get(pk=request.data["outlet"])
+        self._check(outlet)
+        src, dst = _d.fromisoformat(request.data["from"]), _d.fromisoformat(request.data["to"])
+        made = 0
+        for sh in Shift.objects.filter(outlet=outlet, date__gte=src, date__lt=src + _td(days=7)).exclude(kind=Shift.Kind.LEAVE):
+            day = dst + (sh.date - src)
+            if Shift.objects.filter(staff=sh.staff, date=day).exists():
+                continue
+            Shift.objects.create(staff=sh.staff, outlet=outlet, date=day, kind=sh.kind, start=sh.start, end=sh.end,
+                                 published=True)
+            made += 1
+        audit.log("roster.copy_week", outlet=outlet, entity="Shift", after={"from": src, "to": dst, "created": made})
+        return Response({"created": made})
+
+    def perform_destroy(self, instance):
+        self._check(instance.outlet)
+        audit.log("roster.delete", outlet=instance.outlet_id, entity="Shift", entity_id=instance.pk,
+                  before=ShiftSerializer(instance).data)
+        instance.delete()
 
     def _check(self, outlet):
         u = self.request.user

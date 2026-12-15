@@ -117,3 +117,18 @@ table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabula
 @media (max-width: 860px) { .login .art { display: none; } }
 .bar { height: 26px; background: #f4efeb; border-radius: 8px; overflow: hidden; }
 .bar > div { height: 100%; border-radius: 8px; background: var(--bronze); }
+
+/* live notification toasts */
+.toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 10px; z-index: 60; width: 340px; }
+.toast { background: #2B3238; color: #fff; border-radius: 14px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0,0,0,.18); display: flex; gap: 10px; align-items: flex-start; cursor: pointer; animation: toastIn .25s ease-out; }
+.toast .t1 { font-weight: 700; font-size: 13px; }
+.toast .t2 { font-size: 12px; color: #C9D0D4; margin-top: 2px; line-height: 1.4; }
+.toast .ic { width: 30px; height: 30px; border-radius: 50%; background: #46505A; display: flex; align-items: center; justify-content: center; flex: none; color: #E9C99F; }
+@keyframes toastIn { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+.note-item { display: flex; gap: 10px; padding: 10px 12px; border-radius: 12px; cursor: pointer; }
+.note-item:hover { background: #f7f3f0; }
+.note-item.unread { background: #FBF6F3; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #C2514A; margin-top: 6px; flex: none; }
+.up-row { display: flex; gap: 12px; align-items: center; padding: 10px 16px; border-top: 1px solid var(--line); }
+.up-time { width: 54px; font-weight: 700; }
+.up-in { font-size: 11px; color: var(--muted); }
