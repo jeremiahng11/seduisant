@@ -183,6 +183,7 @@ class ImportJob(models.Model):
 
     created_by = models.ForeignKey("core.User", on_delete=models.PROTECT, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
+    started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     dry_run = models.BooleanField(default=True)
     status = models.CharField(max_length=8, choices=Status.choices, default=Status.QUEUED)

@@ -284,7 +284,7 @@ export function DataImport() {
       let job: any = await api("/imports", { form });
       // the work runs on the background worker; check every 2 seconds until it's finished
       for (let i = 0; i < 450 && (job.status === "QUEUED" || job.status === "RUNNING"); i++) {
-        setStage(job.status === "QUEUED" ? "Waiting for the worker…" : dry ? "Checking…" : "Importing…");
+        setStage(job.status === "QUEUED" ? "Starting…" : dry ? "Checking…" : "Importing…");
         await new Promise((r) => setTimeout(r, 2000));
         job = await api(`/imports/${job.id}`);
       }
