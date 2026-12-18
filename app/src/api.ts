@@ -58,7 +58,14 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     location.href = "/login";
   }
   const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
+  let data: any = null;
+  try { data = text ? JSON.parse(text) : null; }
+  catch {
+    // A web page came back instead of data: wrong server address, or the server is mid-deploy / out of date.
+    throw new ApiError(res.status, { code: "not_api", detail: res.status === 404
+      ? "The server doesn't have this feature yet. It may still be updating; wait a few minutes and try again. If it keeps happening, the backend needs redeploying on Render."
+      : `The server replied with a web page instead of data (status ${res.status}). Check that it has finished deploying, then try again.` });
+  }
   if (!res.ok) throw new ApiError(res.status, data);
   return data as T;
 }
