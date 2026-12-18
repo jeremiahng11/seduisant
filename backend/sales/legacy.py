@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from core import audit
@@ -183,9 +183,14 @@ def run_many(files, by, dry_run=True):
         with transaction.atomic():
             for _, name, kind, raw in jobs:
                 try:
-                    rep = run(kind, raw, by, dry_run=False, filename=name, _audit=not dry_run)
+                    with transaction.atomic():
+                        rep = run(kind, raw, by, dry_run=False, filename=name, _audit=not dry_run)
                 except ValueError as e:
                     raise ValueError(f"{name}: {e}")
+                except DatabaseError as e:
+                    reason = (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
+                    raise ValueError(f"{name} ({LABEL[kind]}): the database refused a value: {reason}. "
+                                     "Nothing was saved. Please send this message to Rudra Tech.")
                 rep["filename"], rep["label"] = name, LABEL[kind]
                 reports.append(rep)
             if dry_run:
