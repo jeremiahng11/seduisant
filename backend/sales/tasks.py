@@ -1,6 +1,7 @@
 import base64
 import logging
 import threading
+import time
 from datetime import timedelta
 
 from celery import shared_task
@@ -10,6 +11,19 @@ from django.utils import timezone
 log = logging.getLogger(__name__)
 FALLBACK_AFTER = timedelta(seconds=20)     # if no worker has started a job by then, the API runs it itself
 STUCK_AFTER = timedelta(minutes=45)
+SILENT_AFTER = 300        # seconds without a progress beat: the runner has probably died (restart / out of memory)
+MAX_ATTEMPTS = 2
+LOCK_KEY = 7101           # pg advisory lock namespace: held by whoever is running a job
+
+
+def _lock(job_id, take=True):
+    """Session-level advisory lock held while a job runs. Postgres releases it if the process dies,
+    so 'lock is free but the job says RUNNING' means the runner is gone."""
+    with connection.cursor() as cur:
+        if take:
+            cur.execute("select pg_try_advisory_lock(%s, %s)", [LOCK_KEY, job_id])
+            return cur.fetchone()[0]
+        cur.execute("select pg_advisory_unlock(%s, %s)", [LOCK_KEY, job_id])
 
 
 def _claim(job_id):
@@ -23,9 +37,24 @@ def process(job_id):
     from sales import legacy
     from sales.models import ImportJob
     job = ImportJob.objects.get(pk=job_id)
+    if not _lock(job_id):
+        return                      # someone else is already running it
+    try:
+        _process(job, legacy, ImportJob)
+    finally:
+        try:
+            _lock(job_id, take=False)
+        except Exception:
+            pass
+
+
+def _process(job, legacy, ImportJob):
+    job_id = job.pk
+    set_progress(job_id, "Starting")
     try:
         files = [(f["name"], base64.b64decode(f["data"])) for f in job.files] + \
-                [(name, _fetcher(pk)) for pk, name in job.uploads.order_by("pk").values_list("pk", "name")]
+                [(name, _fetcher(pk), kind) for pk, name, kind in
+                 job.uploads.order_by("pk").values_list("pk", "name", "kind")]
         reports = legacy.run_many(files, job.created_by, dry_run=job.dry_run,
                                   progress=lambda text: set_progress(job_id, text))
         job.status, job.result = ImportJob.Status.DONE, {"dry_run": job.dry_run, "reports": reports}
@@ -43,19 +72,29 @@ def process(job_id):
 
 
 def set_progress(job_id, text):
+    """text=None just says 'still alive' and keeps the last message."""
     from django.core.cache import cache
+    key = f"import-job:{job_id}:progress"
     try:
-        cache.set(f"import-job:{job_id}:progress", text, 3600)
+        if text is None:
+            text = (cache.get(key) or {}).get("text", "")
+        cache.set(key, {"text": text, "at": time.time()}, 3600)
     except Exception:
         pass
 
 
-def get_progress(job_id):
+def _progress(job_id):
     from django.core.cache import cache
     try:
-        return cache.get(f"import-job:{job_id}:progress") or ""
+        v = cache.get(f"import-job:{job_id}:progress")
     except Exception:
-        return ""
+        return None
+    return v if isinstance(v, dict) else None
+
+
+def get_progress(job_id):
+    v = _progress(job_id)
+    return v["text"] if v else ""
 
 
 def _fetcher(pk):
@@ -77,8 +116,28 @@ def _run_in_thread(job_id):
 
 
 def start_here(job_id):
+    """Run the job in this (API) process, in the background. The API servers have far more memory than the worker."""
     if _claim(job_id):
-        threading.Thread(target=_run_in_thread, args=(job_id,), daemon=True).start()
+        from django.conf import settings
+        if getattr(settings, "IMPORT_INLINE", False):       # tests
+            process(job_id)
+        else:
+            threading.Thread(target=_run_in_thread, args=(job_id,), daemon=True).start()
+
+
+def _runner_died(job, now):
+    """No sign of life for a while, and nobody holds the job's lock."""
+    p = _progress(job.pk)
+    last = p["at"] if p else job.started_at.timestamp()
+    if time.time() - last < SILENT_AFTER and (p or now - job.started_at < timedelta(seconds=SILENT_AFTER)):
+        return False
+    try:
+        if not _lock(job.pk):
+            return False            # still running somewhere
+        _lock(job.pk, take=False)
+    except Exception:
+        return False
+    return True
 
 
 def nudge(job):
@@ -88,6 +147,20 @@ def nudge(job):
     if job.status == ImportJob.Status.QUEUED and now - job.created_at > FALLBACK_AFTER:
         log.warning("import job %s not picked up by a worker; running it in the API process", job.pk)
         start_here(job.pk)
+    elif job.status == ImportJob.Status.RUNNING and job.started_at and _runner_died(job, now):
+        if job.attempts + 1 < MAX_ATTEMPTS and job.uploads.exists():
+            log.warning("import job %s: its runner stopped; starting it again here", job.pk)
+            if ImportJob.objects.filter(pk=job.pk, status=ImportJob.Status.RUNNING).update(
+                    status=ImportJob.Status.QUEUED, attempts=job.attempts + 1):
+                set_progress(job.pk, "The server restarted; starting again")
+                start_here(job.pk)
+            return
+        job.uploads.all().delete()
+        ImportJob.objects.filter(pk=job.pk, status=ImportJob.Status.RUNNING).update(
+            status=ImportJob.Status.FAILED, files=[], finished_at=now,
+            error="The import stopped twice before finishing (the server ran out of memory or restarted), so "
+                  "nothing was saved. Try importing in two rounds: the client and balance reports first, then the "
+                  "history reports. If it happens again, please tell Rudra Tech.")
     elif job.status == ImportJob.Status.RUNNING and job.started_at and now - job.started_at > STUCK_AFTER:
         job.uploads.all().delete()
         ImportJob.objects.filter(pk=job.pk, status=ImportJob.Status.RUNNING).update(

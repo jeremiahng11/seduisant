@@ -255,7 +255,6 @@ def data_import(request):
     """Upload one or more files (field 'file', repeatable). Preview by default; dry_run=0 imports them all
     together, in the right order, all-or-nothing. Work happens on the background worker; poll the job."""
     from sales.models import ImportFile, ImportJob
-    from sales.tasks import run_import_job
     files = request.FILES.getlist("file")
     if not files:
         raise BusinessError("no_file", "Choose the files to upload.")
@@ -263,16 +262,28 @@ def data_import(request):
         raise BusinessError("too_big", f"Upload at most {MAX_FILES} files and {MAX_MB} MB at a time. "
                                        "You can import in several rounds: customers first, then the rest.")
     dry = str(request.data.get("dry_run", "1")).lower() not in ("0", "false", "no")
+    from sales import legacy
+    seen, kinds = {}, []
+    for f in files:                     # recognise each report now, so a wrong file is reported straight away
+        raw = f.read()
+        kind = legacy.detect(f.name, raw)
+        if kind is None:
+            raise BusinessError("unknown_file", f"{f.name}: this isn't one of the old system's reports (or the staff "
+                                                "template). Export it again from the old system and upload it as is.")
+        if kind in seen:
+            raise BusinessError("duplicate_file", f"{seen[kind]} and {f.name} are the same kind of report "
+                                                  f"({legacy.LABEL.get(kind, kind)}). Choose one of them.")
+        seen[kind] = f.name
+        kinds.append(kind)
+        f.seek(0)
     job = ImportJob.objects.create(created_by=request.user, dry_run=dry, filenames=[f.name for f in files])
-    for f in files:
-        ImportFile.objects.create(job=job, name=f.name[:255], size=f.size, data=f.read())
+    for f, kind in zip(files, kinds):
+        ImportFile.objects.create(job=job, name=f.name[:255], size=f.size, kind=kind, data=f.read())
 
     def enqueue():
-        try:
-            run_import_job.delay(job.pk)
-        except Exception:      # queue (Redis) unreachable: run it here in the background instead
-            from sales.tasks import start_here
-            start_here(job.pk)
+        # Imports run in the API process (2 GB) rather than on the small worker; see tasks.start_here.
+        from sales.tasks import start_here
+        start_here(job.pk)
     transaction.on_commit(enqueue)
     job.refresh_from_db()
     return Response(_job_json(job), status=202)
