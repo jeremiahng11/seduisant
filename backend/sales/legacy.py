@@ -219,8 +219,9 @@ def run(kind, raw, by, dry_run=True, filename="", _audit=True):
             if dry_run:
                 raise Rollback()
             if _audit:
-                audit.log(f"import.{kind}", actor=by, entity="Import", entity_id=filename[:60],
-                          after={k: report[k] for k in ("created", "updated", "skipped")} | {"summary": report["summary"]})
+                audit.log(f"import.{kind}", actor=by, entity="Import", entity_id=kind,
+                          after={"file": filename} | {k: report[k] for k in ("created", "updated", "skipped")}
+                          | {"summary": report["summary"]})
     except Rollback:
         pass
     if dry_run and report.get("passwords"):
