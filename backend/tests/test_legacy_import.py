@@ -172,3 +172,44 @@ def test_service_menu_import(db, owner):
     foc.save()
     r = legacy.run("services", SERVICES, owner, dry_run=False)
     assert r["updated"] == 4 and Service.objects.get(sku="ZFC-034-F").is_active  # switch kept on re-import
+
+
+SVC_OWED = "\n".join([
+    "\ufeffService Value Owed to Customer", "Report from beginning", "",
+    "Total Services Owed Qty,Total Services Owed,Total Customer Owing,Total Expired Owing,Average Owing",
+    '9,"1,300.00",500.00,0.00,1', "",
+    "Trans #,SO Date,SO Time,Outlet,Service,Promo,Owed Services Qty,Owing Value,Customer Owing,Expired Owing,Status",
+    "ZZA001 ANG SU YEE (SZZ002) · Contact #1: +60125250002 · Contact #2: - · Country: MALAYSIA,,,,,,,,,,",
+    'SO/1/9,19/08/2026,15:24:51,(ZZ) SEDUISANT TEST SDN BHD,(ZFC-034) - ZZ MESO,PROMO *10,8,"1,200.00",0.00,-,Active',
+    "Total,,,,,,8,\"1,200.00\",0.00,0.00,",
+    "(ZRU032) THOY SOK YEE (ZRUS1) · Contact #1: +60125250077 · Contact #2: - · Country: MALAYSIA,,,,,,,,,,",
+    "SO/1/10,23/05/2026,20:20:57,(ZZ) SEDUISANT TEST SDN BHD,(ZFC-034) - ZZ MESO,-,0,32.00,500.00,-,Active",
+    "SO/1/10,23/05/2026,20:20:57,(ZZ) SEDUISANT TEST SDN BHD,(ZNEW-1) - ZZ NOT ON MENU,-,1,68.00,0.00,-,Active",
+    "Total,,,,,,1,100.00,500.00,0.00,",
+    'Grand Total,,,,,,9,"1,300.00",500.00,0.00,',
+]).encode()
+
+
+def test_treatment_sessions_owed(imported, owner, api, frontdesk):
+    from people.models import Client, PackageBalance
+    legacy.run("services", SERVICES, owner, dry_run=False)
+    assert legacy.detect("x.csv", SVC_OWED) == "services_owed"
+    r = legacy.run("services_owed", SVC_OWED, owner, dry_run=False)
+    assert r["created"] == 3 and r["summary"]["matches_report_grand_total"] is True
+    ang = PackageBalance.objects.get(client__code="ZZA001")
+    assert ang.sessions_left == 8 and ang.value == 1200 and ang.note == "PROMO *10"
+    assert ang.service.outlets.filter(code="ZZ").exists()        # can be redeemed where it was bought
+    thoy = Client.objects.get(code="ZRU032")                       # "(ZRU032)" code in brackets understood
+    locked = PackageBalance.objects.get(client=thoy, service__sku="ZFC-034")
+    assert locked.sessions_left == 0 and locked.client_owing == 500
+    assert PackageBalance.objects.filter(service__sku="ZNEW-1").exists()
+    # re-import replaces, not duplicates
+    legacy.run("services_owed", SVC_OWED, owner, dry_run=False)
+    assert PackageBalance.objects.filter(source="migration", client__code__in=["ZZA001", "ZRU032"]).count() == 3
+    # releasing the locked package once paid: management only, audited
+    locked = PackageBalance.objects.get(client=thoy, service__sku="ZFC-034")
+    url = f"/api/clients/{thoy.id}/packages/{locked.id}/adjust"
+    assert api(frontdesk).post(url, {"sessions": 10, "reason": "paid"}, format="json").status_code == 403
+    assert api(owner).post(url, {"sessions": 10}, format="json").status_code == 400
+    res = api(owner).post(url, {"sessions": 10, "reason": "Client paid the balance"}, format="json")
+    assert res.status_code == 200 and res.data["sessions_left"] == 10 and res.data["sessions_total"] == 10

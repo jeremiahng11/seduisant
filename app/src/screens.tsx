@@ -285,7 +285,7 @@ export function ConfirmTreatment() {
           <div key={k} className="card" style={{ background: "var(--blush)", border: "none" }}>
             <b>{i.treatment}</b>
             {i.from_package ? <><div className="small" style={{ marginTop: 4 }}>1 session deducted from your package</div>
-              <div className="prog" style={{ marginTop: 8 }}><div style={{ width: `${(i.sessions_left / i.sessions_total) * 100}%` }} /></div>
+              <div className="prog" style={{ marginTop: 8 }}><div style={{ width: `${i.sessions_total ? (i.sessions_left / i.sessions_total) * 100 : 0}%` }} /></div>
               <div className="small b" style={{ marginTop: 6 }}>{i.sessions_left} of {i.sessions_total} sessions left</div></> : <div className="small muted">Paid treatment</div>}
           </div>
         ))}
@@ -312,7 +312,7 @@ export function Packages() {
       {(prof?.packages || []).map((p: any) => (
         <div key={p.id} className="card col" style={{ gap: 8 }}>
           <div className="row"><b className="grow">{p.service_name}</b><b style={{ fontSize: 20 }}>{p.sessions_left}</b><span className="small muted">of {p.sessions_total}</span></div>
-          <div className="prog"><div style={{ width: `${(p.sessions_left / p.sessions_total) * 100}%` }} /></div>
+          <div className="prog"><div style={{ width: `${p.sessions_total ? (p.sessions_left / p.sessions_total) * 100 : 0}%` }} /></div>
           <div className="row"><span className="small muted grow">{p.expires ? `Expires ${p.expires}` : "No expiry"}</span>{p.sessions_left > 0 && <Link className="pill on" style={{ textDecoration: "none" }} to={`/book?service=${p.service}`}>Book session</Link>}</div>
         </div>
       ))}
