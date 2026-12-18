@@ -1,3 +1,4 @@
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
@@ -21,12 +22,27 @@ class PricedSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Normal price must be between the minimum and maximum price")
         return data
 
+    @staticmethod
+    def _snapshot(obj):
+        snap = {f: str(getattr(obj, f)) for f in PRICE_FIELDS}
+        snap["is_active"] = obj.is_active
+        snap["outlets"] = sorted(obj.outlets.values_list("code", flat=True))
+        return snap
+
+    def create(self, data):
+        obj = super().create(data)
+        audit.log("catalog.create", entity=obj.__class__.__name__, entity_id=obj.pk,
+                  after={"sku": obj.sku, "name": obj.name} | self._snapshot(obj))
+        bump("catalog")
+        return obj
+
     def update(self, obj, data):
-        before = {f: str(getattr(obj, f)) for f in PRICE_FIELDS}
+        before = self._snapshot(obj)
         obj = super().update(obj, data)
-        after = {f: str(getattr(obj, f)) for f in PRICE_FIELDS}
+        after = self._snapshot(obj)
         if before != after:
-            audit.log("catalog.price_change", entity=obj.__class__.__name__, entity_id=obj.pk, before=before, after=after)
+            action = "catalog.price_change" if any(before[f] != after[f] for f in PRICE_FIELDS) else "catalog.change"
+            audit.log(action, entity=obj.__class__.__name__, entity_id=obj.pk, before=before, after=after)
         bump("catalog")
         return obj
 
@@ -99,6 +115,9 @@ class CatalogViewSet(PublicCacheMixin, viewsets.ModelViewSet):
         outlet = self.request.query_params.get("outlet")
         if outlet:
             qs = qs.filter(outlets=outlet)
+        q = self.request.query_params.get("q")
+        if q and hasattr(self.queryset.model, "sku"):
+            qs = qs.filter(Q(name__icontains=q) | Q(sku__icontains=q))
         return qs
 
 
