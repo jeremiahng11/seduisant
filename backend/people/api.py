@@ -64,18 +64,32 @@ class ClientSerializer(serializers.ModelSerializer):
     phone = serializers.SerializerMethodField()
     consultant_name = serializers.CharField(source="consultant.user.name", default=None, read_only=True)
     relationship = serializers.SerializerMethodField()
+    has_app_login = serializers.SerializerMethodField()
+    products_owed = serializers.SerializerMethodField()
 
     class Meta:
         model = Client
-        fields = ["id", "code", "name", "phone", "tier", "home_outlet", "consultant", "consultant_name",
-                  "wallet_balance", "points", "skin_notes", "marketing_consent", "relationship"]
-        read_only_fields = ["wallet_balance", "points"]
+        fields = ["id", "code", "name", "phone", "has_app_login", "tier", "home_outlet", "consultant", "consultant_name",
+                  "wallet_balance", "points", "skin_notes", "marketing_consent", "relationship", "membership_no",
+                  "date_of_birth", "source", "first_visit", "legacy_consultant", "outstanding", "products_owed"]
+        read_only_fields = ["wallet_balance", "points", "outstanding", "legacy_consultant", "membership_no"]
 
     def get_phone(self, c):
         u = self.context["request"].user
-        if u.has_cap("bookings.outlet") or u.has_cap("bookings.all") or u.role == Role.CLIENT:
-            return c.user.phone
-        return c.user.phone[:4] + "•••" + c.user.phone[-4:]
+        p = c.contact_phone if c.user.phone.startswith("~") else c.user.phone
+        if not p or u.has_cap("bookings.outlet") or u.has_cap("bookings.all") or u.role == Role.CLIENT:
+            return p
+        return p[:4] + "•••" + p[-4:]
+
+    def get_has_app_login(self, c):
+        return not c.user.phone.startswith("~")
+
+    def get_products_owed(self, c):
+        if self.context.get("view") and getattr(self.context["view"], "action", "") == "list":
+            return sum(o.quantity for o in c.products_owed.all() if o.status == "ACTIVE")
+        from sales.api import OwedSerializer
+        return OwedSerializer(c.products_owed.filter(status="ACTIVE").select_related("product", "outlet")
+                              .order_by("sold_at"), many=True).data
 
     def get_relationship(self, c):
         sp = getattr(self.context["request"].user, "staff_profile", None)
@@ -91,7 +105,7 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
 
     def get_queryset(self):
         u = self.request.user
-        qs = Client.objects.select_related("user", "consultant__user")
+        qs = Client.objects.select_related("user", "consultant__user").prefetch_related("products_owed")
         if u.has_cap("bookings.all") or u.has_cap("reports.group"):
             pass
         elif u.has_cap("bookings.outlet"):
@@ -107,7 +121,12 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
             qs = qs.filter(Q(appointments__performer=sp) | Q(appointments__therapist=sp)).exclude(consultant=sp).distinct()
         q = self.request.query_params.get("q")
         if q:
-            qs = qs.filter(Q(user__name__icontains=q) | Q(user__phone__icontains=q) | Q(code__iexact=q))
+            qs = qs.filter(Q(user__name__icontains=q) | Q(user__phone__icontains=q) | Q(contact_phone__icontains=q)
+                           | Q(code__iexact=q) | Q(membership_no__iexact=q))
+        if self.request.query_params.get("has") == "owed":
+            qs = qs.filter(products_owed__status="ACTIVE").distinct()
+        elif self.request.query_params.get("has") == "outstanding":
+            qs = qs.filter(outstanding__gt=0)
         return qs.order_by("user__name")
 
     def partial_update(self, request, *args, **kwargs):
@@ -238,5 +257,9 @@ def my_profile(request):
     """Client's own wallet, points and package balances."""
     c = request.user.client
     pkgs = c.packages.select_related("service").order_by("expires")
+    owed = c.products_owed.filter(status="ACTIVE").select_related("product", "outlet").order_by("sold_at")
     return Response({"code": c.code, "tier": c.tier, "wallet_balance": str(c.wallet_balance), "points": c.points,
-                     "packages": PackageBalanceSerializer(pkgs, many=True).data})
+                     "outstanding": str(c.outstanding),
+                     "packages": PackageBalanceSerializer(pkgs, many=True).data,
+                     "products_owed": [{"id": o.id, "product": o.product.name, "quantity": o.quantity,
+                                        "outlet": o.outlet.name, "since": o.sold_at} for o in owed]})

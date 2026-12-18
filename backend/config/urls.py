@@ -32,6 +32,7 @@ r.register("assignments", people.AssignmentViewSet, basename="assignment")
 r.register("commission-groups", people.CommissionGroupViewSet, basename="commissiongroup")
 r.register("appointments", bookings.AppointmentViewSet, basename="appointment")
 r.register("invoices", sales.InvoiceViewSet, basename="invoice")
+r.register("products-owed", sales.ProductOwedViewSet, basename="productowed")
 r.register("price-overrides", sales.PriceOverrideViewSet, basename="priceoverride")
 r.register("attendance", wf.AttendanceViewSet, basename="attendance")
 r.register("attendance-corrections", wf.CorrectionViewSet, basename="correction")
@@ -68,6 +69,8 @@ api = [
     path("attendance/kiosk", wf.kiosk),
     path("attendance/clock", wf.clock),
     path("commission/calculator", comp.calculator),
+    path("imports", sales.data_import),
+    path("imports/staff-template", sales.staff_template),
     path("", include(r.urls)),
 ]
 

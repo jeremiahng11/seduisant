@@ -8,7 +8,7 @@ import { AuthProvider, useAuth } from "./auth";
 import Layout from "./components/Layout";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
-import { Settings, Transactions } from "./pages/Extra";
+import { DataImport, Settings, Transactions } from "./pages/Extra";
 import Appointments from "./pages/Appointments";
 import { Audit, Outlets, Pins, Reports, Reviews, Users } from "./pages/Ops";
 import { Clients, Pos, Pricing } from "./pages/Sales";
@@ -64,6 +64,7 @@ loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).re
               <Route path="reports" element={<Need caps={["reports.group", "reports.outlet"]}><Reports /></Need>} />
               <Route path="audit" element={<Need caps={["audit.all", "audit.outlet"]}><Audit /></Need>} />
               <Route path="transactions" element={<Need caps={["sales.pos", "bookings.all", "bookings.outlet", "reports.group"]}><Transactions /></Need>} />
+              <Route path="import" element={<Need caps={["settings.manage"]}><DataImport /></Need>} />
               <Route path="settings" element={<Need caps={["settings.manage"]}><Settings /></Need>} />
               <Route path="me/day" element={<MyDay />} />
               <Route path="me/clock" element={<Clock />} />

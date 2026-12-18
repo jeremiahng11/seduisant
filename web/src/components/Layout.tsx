@@ -3,7 +3,7 @@ import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BadgeCheck, Bell, Briefcase, CalendarDays, CalendarRange, ChartColumn, Clock, Fingerprint, History, KeyRound,
-  ArrowLeftRight, CalendarClock, LayoutDashboard, LogOut, Percent, Plane, Receipt, ReceiptText, Settings2, ShieldCheck,
+  ArrowLeftRight, CalendarClock, LayoutDashboard, LogOut, Percent, Upload, Plane, Receipt, ReceiptText, Settings2, ShieldCheck,
   Sparkles, Store, Tag, UserCog, Users, UsersRound, Wallet,
 } from "lucide-react";
 import { api, fmtDateTime, list } from "../api";
@@ -34,6 +34,7 @@ function useNav(): { label: string; items: Item[] }[] {
     ["/users", UserCog, "Users & Roles", ["users.manage"]],
     ["/reports", ChartColumn, "Reports", ["reports.group", "reports.outlet"]],
     ["/audit", History, "Audit Trail", ["audit.all", "audit.outlet"]],
+    ["/import", Upload, "Import Data", ["settings.manage"]],
     ["/settings", Settings2, "Settings", ["settings.manage"]],
   ];
   const mine: Item[] = [

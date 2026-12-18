@@ -16,3 +16,4 @@ django-storages[s3]==1.14.6
 boto3==1.44.23
 orjson==3.13.0
 pyotp==2.9.0
+openpyxl==3.1.5

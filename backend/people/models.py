@@ -83,6 +83,22 @@ class Client(models.Model):
     skin_notes = models.TextField(blank=True)
     marketing_consent = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
+    # Profile details (also filled when migrating from the previous system)
+    membership_no = models.CharField(max_length=30, blank=True, db_index=True)
+    salutation = models.CharField(max_length=10, blank=True)
+    date_of_birth = models.DateField(null=True, blank=True)
+    nationality = models.CharField(max_length=4, blank=True)
+    source = models.CharField(max_length=30, blank=True, help_text="How she found us: Facebook, referral, walk-in...")
+    first_visit = models.DateField(null=True, blank=True)
+    contact_phone = models.CharField(max_length=20, blank=True,
+                                     help_text="Real number when it is shared with another client (no app login)")
+    # Carried over from the previous system
+    legacy_consultant = models.CharField(max_length=80, blank=True, help_text="Consultant name in the old system")
+    legacy_created_at = models.DateTimeField(null=True, blank=True)
+    legacy_total_sales = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
+    legacy_total_paid = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
+    outstanding = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"),
+                                      help_text="Amount the client still owes (from the previous system)")
 
     def __str__(self):
         return f"{self.user.name} ({self.code})"

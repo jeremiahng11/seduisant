@@ -1,0 +1,143 @@
+"""Importing the old system's Customer Creation and Product Owed reports, and the staff Excel template.
+
+The files below are made-up but follow the exact shape of the old system's CSV exports.
+"""
+import io
+from decimal import Decimal
+
+import pytest
+from openpyxl import load_workbook
+
+from sales import legacy
+
+HEAD = ("Date Created,Time Created,Outlet,Salutation,Customer,Membership #,Membership Type,External Code,Created By,"
+        "Consultant,Contact #1,Contact #2,Identification #,Passport #,Email,First Visit,Address,Country,State,City,"
+        "Postcode,Source,Occupation,Marital Status,Date of Birth,Age,Race,Nationality,Religion,Customer Notes,Smoker,"
+        "Drug Allergies,Current Illness / Medical Condition,Last Appointment Date,Last Appointment Time,"
+        "Last Appointment Location,Next Appointment Date,Next Appointment Time,Next Appointment Location,Total Sales,"
+        "Period Sales,Total Payment,Period Payment,Owing")
+
+
+def cust_row(date, code_name, member, consultant, phone, sales, paid, owing):
+    return (f'{date},05:02 PM,(ZZ) SEDUISANT TEST SDN BHD,MS,{code_name},{member},NO MEMBERSHIP,-,{consultant},'
+            f'{consultant},{phone},-,900101015555,-,-,{date},-,MALAYSIA,-,-,-,FACEBOOK,-,SINGLE,19/10/1985,'
+            f'41 Years,CHINESE,MY,BUDDHIST,-,No,-,-,-,-,-,-,-,-,{sales},{sales},{paid},{paid},"{owing} (8.47%)"')
+
+
+CUSTOMERS = "\n".join([
+    "\ufeffCustomer Creation", "Report from beginning", "", "Total Customers", "3", "", HEAD,
+    cust_row("17/12/2026", "ZZS017 SING AI YEN", "SZZ001", "TEST CONSULTANT ZZ", "+60125250001", "156.00", "156.00", "0.00"),
+    cust_row("01/01/2026", "ZZA001 ANG SU YEE", "SZZ002", "TEST CONSULTANT ZZ", "+60125250002", "1000.00", "900.00", "100.00"),
+    cust_row("02/01/2026", "ZZB002 BEE LIM", "SZZ003", "-", "+60125250002", "50.00", "50.00", "0.00"),
+    'Total,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,"1,206.00",,"1,106.00",,100.00',
+]).encode()
+
+OWED = "\n".join([
+    "\ufeffProduct Owed to Customer", "Report from beginning", "",
+    "Total Products Owed Qty,Total Products Owed,Total Customer Owing,Total Expired Owing,Average Owing",
+    "3.00,454.00,10.00,0.00,1", "",
+    "Trans #,SO Date,SO Time,Outlet,Product,Owed Products Qty,Owing Value,Customer Owing,Expired Owing,Status",
+    "ZZA001 ANG SU YEE (SZZ002) · Contact #1: +60125250002 · Contact #2: - · Identification #: 1 · Country: MALAYSIA,,,,,,,,,",
+    "SO/1/1,09/12/2026,19:43:47,(ZZ) SEDUISANT TEST SDN BHD,(ZT-001) - ZZ TEST SERUM 30ML,2,300.00,10.00,-,Active",
+    "Total,,,,,2.00,300.00,10.00,0.00,",
+    "ZZN009 NEW PERSON (SZZ009) · Contact #1: +60125250009 · Contact #2: - · Country: MALAYSIA,,,,,,,,,",
+    "SO/1/2,24/04/2026,16:35:40,(ZZ) SEDUISANT TEST SDN BHD,(ZT-002) - ZZ MASK,1,154.00,0.00,-,Active",
+    "Total,,,,,1.00,154.00,0.00,0.00,",
+    "Grand Total,,,,,3.00,454.00,10.00,0.00,",
+]).encode()
+
+
+@pytest.fixture
+def imported(db, owner):
+    a = legacy.run("customers", CUSTOMERS, owner, dry_run=False, filename="c.csv")
+    b = legacy.run("products_owed", OWED, owner, dry_run=False, filename="o.csv")
+    return a, b
+
+
+def test_detects_file_types():
+    assert legacy.detect("x.csv", CUSTOMERS) == "customers"
+    assert legacy.detect("x.csv", OWED) == "products_owed"
+    assert legacy.detect("Staff.xlsx", b"") == "staff"
+    assert legacy.detect("x.csv", b"hello") is None
+
+
+def test_dry_run_keeps_nothing(db, owner):
+    from people.models import Client
+    r = legacy.run("customers", CUSTOMERS, owner, dry_run=True)
+    assert r["created"] == 3 and r["dry_run"]
+    assert not Client.objects.filter(code__startswith="ZZ").exists()
+
+
+def test_customers_and_owed_products(imported):
+    from people.models import Client
+    from sales.models import ProductOwed
+    a, b = imported
+    assert a["created"] == 3 and a["summary"]["shared_phone_numbers"] == 1
+    ang = Client.objects.get(code="ZZA001")
+    assert ang.user.name == "Ang Su Yee" and ang.outstanding == Decimal("100.00")
+    assert ang.legacy_consultant == "TEST CONSULTANT ZZ" and ang.membership_no == "SZZ002"
+    # older client keeps the shared login; the newer one keeps the number as contact only
+    bee = Client.objects.get(code="ZZB002")
+    assert ang.user.phone == "+60125250002" and bee.user.phone.startswith("~") and bee.contact_phone == "+60125250002"
+    # IC, race and religion are never stored
+    assert "900101015555" not in str(Client.objects.filter(code="ZZA001").values().first())
+    assert b["summary"]["matches_report_grand_total"] is True and b["created"] == 2
+    owed = ProductOwed.objects.get(client=ang)
+    assert owed.quantity == 2 and owed.product.sku == "ZT-001" and owed.outlet.code == "ZZ"
+    assert Client.objects.filter(code="ZZN009").exists()  # only in the owed report, created from it
+
+
+def test_reimport_is_idempotent(imported, owner):
+    from sales.models import ProductOwed
+    a = legacy.run("customers", CUSTOMERS, owner, dry_run=False)
+    b = legacy.run("products_owed", OWED, owner, dry_run=False)
+    assert a["created"] == 0 and a["updated"] == 3 and b["created"] == 2
+    assert ProductOwed.objects.filter(client__code__startswith="ZZ").count() == 2
+
+
+def test_collect_owed_product(imported, api, owner):
+    from sales.models import ProductOwed
+    o = ProductOwed.objects.get(client__code="ZZA001")
+    c = api(owner)
+    assert c.post(f"/api/products-owed/{o.id}/collect", {"quantity": 3}, format="json").status_code == 400
+    r = c.post(f"/api/products-owed/{o.id}/collect", {"quantity": 1}, format="json")
+    assert r.status_code == 200 and r.data["quantity"] == 1 and r.data["collected"] == 1
+    r = c.post(f"/api/products-owed/{o.id}/collect", {"quantity": 1}, format="json")
+    assert r.data["status"] == "COLLECTED"
+    detail = c.get(f"/api/clients/{o.client_id}").data
+    assert detail["products_owed"] == [] and detail["outstanding"] == "100.00"
+    # re-importing after collections have started is refused, so nothing is handed over twice
+    with pytest.raises(ValueError):
+        legacy.run("products_owed", OWED, owner, dry_run=True)
+
+
+def test_import_endpoint_is_hq_only(db, api, owner, frontdesk):
+    f = io.BytesIO(CUSTOMERS)
+    f.name = "customers.csv"
+    assert api(frontdesk).post("/api/imports", {"file": f}, format="multipart").status_code == 403
+    f.seek(0)
+    r = api(owner).post("/api/imports", {"file": f}, format="multipart")
+    assert r.status_code == 200 and r.data["kind"] == "customers" and r.data["dry_run"] is True
+
+
+def test_staff_template_round_trip(imported, api, owner, hq):
+    from people.models import Client, StaffProfile
+    resp = api(owner).get("/api/imports/staff-template")
+    wb = load_workbook(io.BytesIO(resp.content))
+    ws = wb["Staff"]
+    assert ws["I3"].value == "TEST CONSULTANT ZZ"
+    ws["A3"], ws["B3"], ws["C3"], ws["E3"], ws["F3"], ws["H3"], ws["O3"], ws["Q3"] = (
+        "ZZ-01", "Test Consultant", "016-555 0101", "Beautician / Staff", "ZZ", "Yes", 2500, 16)
+    ws["A4"], ws["B4"], ws["C4"], ws["E4"] = "ZZ-02", "No Role", "016-555 0102", "Wizard"
+    buf = io.BytesIO()
+    wb.save(buf)
+    raw = buf.getvalue()
+    # HQ can import staff but never salaries
+    r = legacy.run("staff", raw, hq, dry_run=True)
+    assert r["created"] == 1 and r["skipped"] == 1 and r["passwords"] == []
+    assert any("Owner" in n for n in r["notes"])
+    r = legacy.run("staff", raw, owner, dry_run=False)
+    sp = StaffProfile.objects.get(user__staff_code="ZZ-01")
+    assert sp.salary.basic_salary == 2500 and r["passwords"][0]["phone"] == "+60165550101"
+    assert Client.objects.filter(code="ZZA001", consultant=sp).exists()
+    assert r["summary"]["clients_linked_to_consultant"] == 2
