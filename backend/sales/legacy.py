@@ -54,6 +54,8 @@ def detect(filename, raw):
         return "products_owed"
     if first.startswith("service listing"):
         return "services"
+    if first.startswith("service value owed"):
+        return "services_owed"
     return None
 
 
@@ -89,12 +91,48 @@ def _phone(v):
 
 def _split_customer(s):
     """'BKS017 SING AI YEN' / 'JAYE TAN BMJ013' -> ('BKS017', 'Sing Ai Yen')"""
-    parts = _blank(s).split()
+    parts = [p.strip("()") for p in _blank(s).split()]
     for i, t in enumerate(parts):
         if CODE_RE.match(t):
             name = " ".join(parts[:i] + parts[i + 1:])
             return t, name.title()
     return "", " ".join(parts).title()
+
+
+def _is_client_header(r):
+    first = r[0].strip()
+    return "· Contact #1:" in first or (len(r) > 1 and not any(_blank(x) for x in r[1:]) and not first.startswith("SO/"))
+
+
+def _client_from_header(first, report):
+    """'BKA003 ANG SU YEE (SBK260151) · Contact #1: +60... · ...' -> Client (created if not in the customer list)."""
+    from people.models import Client
+    head_part = first.split("·")[0].strip()
+    membership = ""
+    m = re.search(r"\(([^)]+)\)\s*$", head_part)
+    if m:
+        membership, head_part = m.group(1), head_part[:m.start()].strip()
+    code, name = _split_customer(head_part)
+    phone = _phone(first.split("Contact #1:")[1].split("·")[0]) if "Contact #1:" in first else ""
+    client = (Client.objects.filter(code=code).first() if code else None) or \
+             (Client.objects.filter(membership_no=membership).first() if membership else None)
+    if client is None:
+        login = phone if phone and not User.objects.filter(phone=phone).exists() else f"~{code or membership}"
+        u = User.objects.create_user(login, name=name or "Client", role=Role.CLIENT)
+        client = Client.objects.create(user=u, code=code or membership[:20], membership_no=membership,
+                                       contact_phone=phone if login != phone else "")
+        report["notes"].append(f"{code or membership} {name} wasn't in the customer list, so a client record "
+                               "was created for them.")
+    return client
+
+
+def _when(d, t):
+    d = _date(d)
+    try:
+        t = datetime.strptime(_blank(t), "%H:%M:%S").time()
+    except ValueError:
+        t = datetime.min.time()
+    return timezone.make_aware(datetime.combine(d, t)) if d else None
 
 
 def _outlet(label, report):
@@ -124,13 +162,14 @@ def _report(kind):
 
 def run(kind, raw, by, dry_run=True, filename=""):
     """Import one file. Returns a report; with dry_run nothing is kept."""
-    fn = {"customers": import_customers, "products_owed": import_products_owed, "services": import_services}.get(kind)
+    fn = {"customers": import_customers, "products_owed": import_products_owed, "services": import_services,
+          "services_owed": import_services_owed}.get(kind)
     if kind == "staff":
         from core.staff_template import import_staff
         fn = import_staff
     if fn is None:
         raise ValueError("Unrecognised file. Upload the Customer Creation report, the Product Owed to Customer "
-                         "report, the Service Listing report (all as CSV), or the staff Excel template.")
+                         "report, the Service Listing report, the Service Value Owed report (all as CSV), or the staff Excel template.")
     report = _report(kind)
     try:
         with transaction.atomic():
@@ -252,23 +291,8 @@ def import_products_owed(raw, by, report):
             continue
         if first == "Total":
             continue
-        if "· Contact #1:" in first or (len(r) > 1 and not any(_blank(x) for x in r[1:]) and not first.startswith("SO/")):
-            head_part = first.split("·")[0].strip()
-            membership = ""
-            m = re.search(r"\(([^)]+)\)\s*$", head_part)
-            if m:
-                membership, head_part = m.group(1), head_part[:m.start()].strip()
-            code, name = _split_customer(head_part)
-            phone = _phone(first.split("Contact #1:")[1].split("·")[0]) if "Contact #1:" in first else ""
-            client = (Client.objects.filter(code=code).first() if code else None) or \
-                     (Client.objects.filter(membership_no=membership).first() if membership else None)
-            if client is None:
-                login = phone if phone and not User.objects.filter(phone=phone).exists() else f"~{code or membership}"
-                u = User.objects.create_user(login, name=name or "Client", role=Role.CLIENT)
-                client = Client.objects.create(user=u, code=code or membership[:20], membership_no=membership,
-                                               contact_phone=phone if login != phone else "")
-                report["notes"].append(f"{code or membership} {name} wasn't in the customer list, so a client record "
-                                       "was created for them.")
+        if _is_client_header(r):
+            client = _client_from_header(first, report)
             continue
         if client is None:
             report["skipped"] += 1
@@ -432,3 +456,86 @@ def import_services(raw, by, report):
     report["summary"] = {"services": report["created"] + report["updated"], "free_of_charge_copies": foc,
                          "trials": trials, "percent_incentives_to_review": len(pct),
                          "outlets": ", ".join(sorted(outlets_used)) or "none"}
+
+
+# ---------------------------------------------------------------- treatment sessions owed (package balances)
+def import_services_owed(raw, by, report):
+    """Service Value Owed to Customer -> PackageBalance per sale line (source=migration).
+    Re-importing replaces earlier migrated balances, unless sessions have already been used from them."""
+    from catalog.models import Category, Service
+    from people.models import PackageBalance, SessionLedger
+    head, rows = _rows_after_header(raw, "Trans #")
+    ix = {k.strip(): i for i, k in enumerate(head)}
+
+    def col(r, name):
+        i = ix.get(name)
+        return r[i] if i is not None and i < len(r) else ""
+
+    from bookings.models import AppointmentItem
+    used = SessionLedger.objects.filter(balance__source="migration").exclude(kind__in=["PURCHASE", "ADJUST"]).exists() \
+        or AppointmentItem.objects.filter(package_balance__source="migration").exists()
+    if used:
+        raise ValueError("Sessions from the migrated packages have already been booked or used in the new system, so this "
+                         "report can't be imported again over them. Contact Rudra Tech.")
+    PackageBalance.objects.filter(source="migration").delete()
+
+    client, grand, qty_sum, val_sum, owing_sum = None, None, 0, Decimal("0"), Decimal("0")
+    clients, locked, new_services, cancelled = set(), [], [], 0
+    for n, r in enumerate(rows, start=1):
+        if not r or not _blank(r[0]):
+            continue
+        first = r[0].strip()
+        if first == "Grand Total":
+            grand = r
+            continue
+        if first == "Total":
+            continue
+        if _is_client_header(r):
+            client = _client_from_header(first, report)
+            continue
+        if client is None:
+            report["skipped"] += 1
+            report["problems"].append(f"Row {n} ({first}) has no client above it")
+            continue
+        m = PRODUCT_RE.match(_blank(col(r, "Service")))
+        sku, sname = (m.group(1).strip().upper(), m.group(2).strip()) if m else ("", _blank(col(r, "Service")))
+        qty = int(_money(col(r, "Owed Services Qty")))
+        value, owing = _money(col(r, "Owing Value")), _money(col(r, "Customer Owing"))
+        qty_sum += qty
+        val_sum += value
+        owing_sum += owing
+        if (_blank(col(r, "Status")) or "Active").lower() != "active":
+            cancelled += 1
+            continue
+        svc = Service.objects.filter(sku=sku).first() if sku else None
+        if svc is None:
+            unit = (value / qty).quantize(Decimal("0.01")) if qty else Decimal("0")
+            svc = Service.objects.create(sku=(sku or f"MIG-{n}")[:30], name=sname[:120], normal_price=unit,
+                                         min_price=unit, max_price=unit,
+                                         category=Category.objects.get_or_create(name="OTHER")[0])
+            new_services.append(f"{svc.sku} {svc.name}")
+        outlet = _outlet(col(r, "Outlet"), report)
+        svc.outlets.add(outlet)      # clients must be able to redeem where they bought
+        bal = PackageBalance.objects.create(
+            client=client, service=svc, sessions_total=qty, sessions_left=qty, source="migration",
+            value=value, client_owing=owing, reference=_blank(col(r, "Trans #"))[:40],
+            note=_blank(col(r, "Promo"))[:120], sold_at=_when(col(r, "SO Date"), col(r, "SO Time")))
+        if qty:
+            SessionLedger.objects.create(balance=bal, delta=qty, kind=SessionLedger.Kind.PURCHASE, by=by)
+        else:
+            locked.append(f"{client.code} {sname} (owes RM {owing})")
+        clients.add(client.pk)
+        report["created"] += 1
+    report["summary"] = {"packages": report["created"], "clients": len(clients), "sessions": qty_sum,
+                         "value": str(val_sum), "client_owing": str(owing_sum)}
+    if grand:
+        exp = (int(_money(grand[6])), _money(grand[7]), _money(grand[8]))
+        report["summary"]["matches_report_grand_total"] = exp == (qty_sum, val_sum, owing_sum)
+    if locked:
+        report["notes"].append(f"{len(locked)} packages have 0 sessions available because the client hasn't paid "
+                               "enough yet. They're kept so you can see them; add sessions once she pays: "
+                               + "; ".join(locked))
+    if new_services:
+        report["notes"].append("These treatments weren't in the service menu and were added: " + "; ".join(new_services))
+    if cancelled:
+        report["notes"].append(f"{cancelled} lines weren't Active and were skipped.")

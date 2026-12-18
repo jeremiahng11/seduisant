@@ -266,7 +266,7 @@ export function AuditTools({ filters }: { filters: Record<string, any> }) {
 
 
 /* ---------------- Data import (Owner / HQ) ---------------- */
-const KIND_LABEL: Record<string, string> = { customers: "Customer list", products_owed: "Products owed to clients", services: "Service menu", staff: "Staff template" };
+const KIND_LABEL: Record<string, string> = { customers: "Customer list", products_owed: "Products owed to clients", services: "Service menu", services_owed: "Treatment sessions owed", staff: "Staff template" };
 export function DataImport() {
   const [file, setFile] = useState<File | null>(null);
   const [report, setReport] = useState<any>(null);
@@ -287,6 +287,7 @@ export function DataImport() {
           <li>Upload the <b>Customer Creation</b> report (CSV) first.</li>
           <li>Then the <b>Product Owed to Customer</b> report (CSV).</li>
           <li>The <b>Service Listing by Outlet</b> report (CSV) for each outlet, any time.</li>
+          <li>The <b>Service Value Owed to Customer</b> report (CSV): clients' remaining treatment sessions. Upload after the service menu.</li>
           <li>Then the staff template. <a href="#" onClick={(e) => { e.preventDefault(); download("/imports/staff-template", "Seduisant_Staff_Template.xlsx").catch(setErr); }}>Download the staff template</a>; it lists the consultant names from your client list.</li>
         </ol>
         <div className="row" style={{ gap: 8 }}>

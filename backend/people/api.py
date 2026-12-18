@@ -101,7 +101,7 @@ class ClientSerializer(serializers.ModelSerializer):
 class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
     serializer_class = ClientSerializer
     permission_classes = [IsInternal]
-    http_method_names = ["get", "patch"]
+    http_method_names = ["get", "patch", "post"]
 
     def get_queryset(self):
         u = self.request.user
@@ -138,13 +138,40 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
     def packages(self, request, pk=None):
         return Response(PackageBalanceSerializer(self.get_object().packages.select_related("service"), many=True).data)
 
+    @action(detail=True, methods=["post"], url_path=r"packages/(?P<bal_id>\d+)/adjust",
+            permission_classes=[HasCap.of("pricing.approve")])
+    def adjust_package(self, request, pk=None, bal_id=None):
+        """Management adds or removes sessions, e.g. releasing a migrated package once the client has paid."""
+        from people.models import SessionLedger
+        try:
+            delta = int(request.data.get("sessions"))
+        except (TypeError, ValueError):
+            raise BusinessError("bad_sessions", "Enter how many sessions to add (or a negative number to remove).")
+        reason = (request.data.get("reason") or "").strip()
+        if not delta or not reason:
+            raise BusinessError("bad_sessions", "Enter the number of sessions and a reason.")
+        with transaction.atomic():
+            bal = PackageBalance.objects.select_for_update().get(pk=bal_id, client=self.get_object())
+            if bal.sessions_left + delta < 0:
+                raise BusinessError("bad_sessions", f"Only {bal.sessions_left} sessions left to remove.")
+            before = {"sessions_left": bal.sessions_left, "sessions_total": bal.sessions_total}
+            bal.sessions_left += delta
+            bal.sessions_total = max(bal.sessions_total + max(delta, 0), bal.sessions_left)
+            bal.save(update_fields=["sessions_left", "sessions_total"])
+            SessionLedger.objects.create(balance=bal, delta=delta, kind=SessionLedger.Kind.ADJUST, by=request.user)
+            audit.log("package.adjust", actor=request.user, entity="PackageBalance", entity_id=bal.pk, before=before,
+                      after={"sessions_left": bal.sessions_left, "sessions_total": bal.sessions_total,
+                             "reason": reason[:200], "client": bal.client.code, "service": bal.service.sku})
+        return Response(PackageBalanceSerializer(bal).data)
+
 
 class PackageBalanceSerializer(serializers.ModelSerializer):
     service_name = serializers.CharField(source="service.name", read_only=True)
 
     class Meta:
         model = PackageBalance
-        fields = ["id", "service", "service_name", "package", "sessions_total", "sessions_left", "expires", "source"]
+        fields = ["id", "service", "service_name", "package", "sessions_total", "sessions_left", "expires", "source",
+                  "value", "client_owing", "reference", "note", "sold_at"]
 
 
 class ShiftSerializer(serializers.ModelSerializer):

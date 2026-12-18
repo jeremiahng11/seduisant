@@ -114,6 +114,13 @@ class PackageBalance(models.Model):
     sessions_left = models.PositiveSmallIntegerField()
     expires = models.DateField(null=True, blank=True)
     source = models.CharField(max_length=30, default="purchase", help_text="purchase / migration / gift")
+    value = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
+                                help_text="Value of the sessions still owed (from the previous system)")
+    client_owing = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
+                                       help_text="Part of this package the client hasn't paid yet")
+    reference = models.CharField(max_length=40, blank=True, help_text="Sales order number")
+    note = models.CharField(max_length=120, blank=True, help_text="e.g. promotion it was sold under")
+    sold_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

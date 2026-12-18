@@ -248,6 +248,15 @@ export function Clients() {
     try { await api(`/products-owed/${o.id}/collect`, { body: { quantity: n } }); qc.invalidateQueries({ queryKey: ["client", selId] }); qc.invalidateQueries({ queryKey: ["clients"] }); }
     catch (e) { setErr(e); }
   };
+  const adjust = async (p: any) => {
+    const n = Number(prompt(`Sessions to add to ${p.service_name} (use a negative number to remove):`, "1"));
+    if (!n) return;
+    const reason = prompt("Reason (kept in the audit trail):", Number(p.client_owing) > 0 ? "Client paid the balance" : "");
+    if (!reason) return;
+    setErr(null);
+    try { await api(`/clients/${selId}/packages/${p.id}/adjust`, { body: { sessions: n, reason } }); qc.invalidateQueries({ queryKey: ["pkgs", selId] }); }
+    catch (e) { setErr(e); }
+  };
   const tabs: [string, string][] = [["", "All clients"], ["owed", "Products waiting"], ["outstanding", "Owes money"]];
   return (
     <Page title="Clients" actions={<input className="input" style={{ width: 260 }} placeholder="Search name, phone, code, membership" value={q} onChange={(e) => setQ(e.target.value)} />}>
@@ -281,9 +290,11 @@ export function Clients() {
           <h3 className="b" style={{ fontFamily: "Inter" }}>Packages</h3>
           {pkgs.length === 0 && <div className="small muted">No packages.</div>}
           {pkgs.map((p: any) => (
-            <div key={p.id} className="card"><div className="row"><b className="grow">{p.service_name}</b><span><b>{p.sessions_left}</b> of {p.sessions_total} left</span></div>
-              <div className="bar" style={{ height: 8, marginTop: 8 }}><div style={{ width: `${(p.sessions_left / p.sessions_total) * 100}%` }} /></div>
-              <div className="small muted" style={{ marginTop: 6 }}>{p.expires ? `Expires ${p.expires}` : "No expiry"}</div></div>
+            <div key={p.id} className="card"><div className="row"><b className="grow">{p.service_name}</b><span><b>{p.sessions_left}</b> of {p.sessions_total} left</span>
+              {can("pricing.approve") && <button className="btn ghost" onClick={() => adjust(p)}>Adjust</button>}</div>
+              <div className="bar" style={{ height: 8, marginTop: 8 }}><div style={{ width: `${p.sessions_total ? (p.sessions_left / p.sessions_total) * 100 : 0}%` }} /></div>
+              <div className="small muted" style={{ marginTop: 6 }}>{p.expires ? `Expires ${p.expires}` : "No expiry"}{p.reference && ` · ${p.reference}`}{p.note && ` · ${p.note}`}{Number(p.value) > 0 && ` · worth ${rm(p.value)}`}</div>
+              {Number(p.client_owing) > 0 && <div className="small" style={{ color: "#A4452C" }}>Client still owes {rm(p.client_owing)} on this package{p.sessions_left === 0 && ". Add sessions once she pays."}</div>}</div>
           ))}
           {sel.skin_notes && <div className="note small">{sel.skin_notes}</div>}
         </Drawer>
