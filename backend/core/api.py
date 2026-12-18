@@ -81,6 +81,9 @@ def otp_verify(request):
             raise BusinessError("password_wrong", "Wrong password", 401)
     otp.used = True
     otp.save(update_fields=["used"])
+    if user is None and request.data.get("console"):
+        # The staff console never creates accounts: staff are added by HQ (or the Owner via deploy settings).
+        raise BusinessError("no_staff_account", "No staff account uses this number. Ask HQ to add you in Users & roles.", 403)
     if user is None:
         from people.models import Client
         user = User.objects.create_user(phone, name=request.data.get("name") or "New client", role=Role.CLIENT)

@@ -17,12 +17,34 @@ from core.models import Outlet, User
 class Command(BaseCommand):
     help = "Create the Owner from environment variables and optionally load demo data (idempotent)."
 
+    @staticmethod
+    def _unused_client(u):
+        """A client account with no bookings, invoices or packages (e.g. made by an early sign-in)."""
+        if u.role != "CLIENT" or not hasattr(u, "client"):
+            return False
+        c = u.client
+        return not (c.appointments.exists() or c.invoices.exists() or c.packages.exists())
+
     def handle(self, *args, **opts):
         phone = re.sub(r"[\s-]", "", os.environ.get("OWNER_PHONE", ""))
         password = os.environ.get("OWNER_PASSWORD", "")
         if phone:
-            if User.objects.filter(phone=phone).exists():
-                self.stdout.write(f"Owner {phone} already exists, left unchanged.")
+            existing = User.objects.filter(phone=phone).first()
+            if existing and self._unused_client(existing) and len(password) >= 10:
+                # Someone signed in with this number before the Owner existed, which made an empty
+                # client account. Turn that account into the Owner.
+                existing.client.delete()
+                existing.role, existing.is_staff, existing.is_superuser = "OWNER", True, True
+                existing.name = os.environ.get("OWNER_NAME") or existing.name
+                existing.set_password(password)
+                existing.save()
+                from people.models import StaffProfile
+                from workforce.services import ensure_entitlements
+                sp, _ = StaffProfile.objects.get_or_create(user=existing, defaults={"is_beautician": False})
+                ensure_entitlements(sp)
+                self.stdout.write(self.style.SUCCESS(f"Owner {phone} created from an unused client sign-up."))
+            elif existing:
+                self.stdout.write(f"Owner {phone} already exists ({existing.role}), left unchanged.")
             elif len(password) < 10:
                 self.stdout.write(self.style.ERROR("OWNER_PASSWORD must be at least 10 characters; Owner not created."))
             elif not re.fullmatch(r"\+\d{9,15}", phone):

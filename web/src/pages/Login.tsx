@@ -28,7 +28,7 @@ export default function Login() {
     e.preventDefault();
     setErr(null); setBusy(true);
     try {
-      const r = await api("/auth/otp/verify", { body: { phone, code, password } });
+      const r = await api("/auth/otp/verify", { body: { phone, code, password, console: true } });
       if (r.user.role === "CLIENT") throw new Error("This is the staff console. Clients please use the Séduisant app.");
       localStorage.setItem("access", r.access);
       localStorage.setItem("refresh", r.refresh);
