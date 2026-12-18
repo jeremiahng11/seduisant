@@ -21,7 +21,7 @@ class Command(BaseCommand):
 
     def handle(self, files, commit=False, **_):
         by = User.objects.filter(role=Role.OWNER).first()
-        order = {"staff": 0, "customers": 1, "products_owed": 2}
+        order = {"staff": 0, "customers": 1, "products_owed": 2, "services": 3}
         jobs = []
         for f in files:
             raw = open(f, "rb").read()
