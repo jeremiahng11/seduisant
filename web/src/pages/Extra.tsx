@@ -296,6 +296,8 @@ export function DataImport() {
       else setErr(new Error("This is taking unusually long. Check that seduisant-worker is running on Render, then refresh this page."));
     } catch (e) { setErr(e); setResult(null); } finally { setBusy(false); setStage(""); }
   };
+  // Pending Redemption + Service Owed are read together as one step, so count files, not steps
+  const nFiles = (result?.reports || []).reduce((n: number, r: any) => n + String(r.filename || "").split(" + ").length, 0);
   const problems = (result?.reports || []).reduce((n: number, r: any) => n + (r.problems?.length || 0), 0);
   return (
     <Page title="Import data" sub="Bring clients, treatments, packages and staff over from the previous system">
@@ -321,10 +323,10 @@ export function DataImport() {
       {result && (
         <div className="card" style={{ maxWidth: 760 }}>
           <div className="row"><b className="grow">{result.dry_run ? "Preview, nothing saved yet" : "Imported"}</b>
-            <Badge tone={result.dry_run ? "bronze" : "green"}>{result.reports.length} file{result.reports.length > 1 ? "s" : ""}</Badge></div>
+            <Badge tone={result.dry_run ? "bronze" : "green"}>{nFiles} file{nFiles > 1 ? "s" : ""}{nFiles !== result.reports.length && ` in ${result.reports.length} steps`}</Badge></div>
           {result.reports.map((r: any, i: number) => (
             <div key={i} style={{ borderTop: "1px solid #eee", marginTop: 12, paddingTop: 12 }}>
-              <div className="row"><b className="grow">{i + 1}. {r.label}</b><span className="small muted">{r.filename}</span></div>
+              <div className="row"><b className="grow">{i + 1}. {r.label}</b><span className="small muted">{String(r.filename || "").split(" + ").join(" and ")}{String(r.filename || "").includes(" + ") && " (read together)"}</span></div>
               <div className="row" style={{ gap: 24, margin: "8px 0", flexWrap: "wrap" }}>
                 <div><div className="small muted">New</div><b>{r.created}</b></div>
                 <div><div className="small muted">Updated</div><b>{r.updated}</b></div>
