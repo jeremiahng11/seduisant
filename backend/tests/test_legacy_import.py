@@ -300,3 +300,12 @@ def test_queued_job_runs_without_a_worker(db, api, owner, django_capture_on_comm
     # a late worker doesn't run it a second time
     tasks.run_import_job(jid)
     assert ImportJob.objects.get(pk=jid).status == "DONE"
+
+
+def test_real_import_with_long_mac_filename(db, owner):
+    """Mac exports put the time in the name with a look-alike colon; the audit entry must not overflow."""
+    name = "18-12-2026 14\ua78949 customer_creation_report.csv"
+    reps = legacy.run_many([(name, CUSTOMERS)], owner, dry_run=False)
+    assert reps[0]["created"] == 3
+    from core.models import AuditLog
+    assert AuditLog.objects.filter(action="import.customers", after__file=name).exists()
