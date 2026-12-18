@@ -215,6 +215,10 @@ SEDUISANT = {
     "PIN_LOCK_MINUTES": 15,
     "KIOSK_QR_WINDOW_SECONDS": 30,
     "OTP_DEV_ECHO": env_bool("OTP_DEV_ECHO", DEBUG),
+    # Staff console second factor: "required" (authenticator app for every staff login), "optional" or "off".
+    "STAFF_MFA": env("STAFF_MFA", "required"),
+    # Set once an SMS gateway is connected in core.tasks.send_sms ("" = none yet).
+    "SMS_PROVIDER": env("SMS_PROVIDER", ""),
     "PAYMENT_PROVIDER": env("PAYMENT_PROVIDER", "mock"),
     "FACE_MATCH_PROVIDER": env("FACE_MATCH_PROVIDER", "review"),
 }

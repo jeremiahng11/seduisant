@@ -43,6 +43,10 @@ class User(AbstractBaseUser, PermissionsMixin):
     """Single identity for internal users and clients. Login is by mobile number (+ OTP)."""
 
     phone = models.CharField(max_length=20, unique=True)
+    # Authenticator-app MFA (TOTP) for staff. Secret is encrypted; last_step blocks code replay.
+    mfa_secret = models.TextField(blank=True, default="")
+    mfa_enabled = models.BooleanField(default=False)
+    mfa_last_step = models.BigIntegerField(default=0)
     staff_code = models.CharField(max_length=20, unique=True, null=True, blank=True)
     name = models.CharField(max_length=120)
     email = models.EmailField(blank=True)

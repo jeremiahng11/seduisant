@@ -33,6 +33,15 @@ Everything is described in `render.yaml` (a Render Blueprint). Region: **Singapo
    (Upload the CSVs to the shell, or run the command from your own machine with `DATABASE_URL` set to the database's *external* URL. External access is blocked by `ipAllowList: []`, so add your IP temporarily if needed.)
 6. Custom domains (optional): add `admin.seduisant.com`, `app.seduisant.com` and `api.seduisant.com` in each service's **Settings → Custom Domains**. Then add the API domain to `ALLOWED_HOSTS` and update `CORS_ALLOWED_ORIGINS` and `VITE_API_URL`.
 
+## Staff sign-in: authenticator app (MFA)
+
+Staff sign in on the console with **mobile number + password + a 6-digit code from an authenticator app** (Google Authenticator, Microsoft Authenticator, 1Password, Authy).
+
+- **First sign-in:** after the password (plus an SMS code if an SMS gateway is connected), the console shows a QR code. Scanning it and typing the code turns MFA on and signs the person in.
+- **Lost or new phone:** HQ opens **Users & roles → Edit → Reset (lost phone)**, and the person scans a new QR code at their next sign-in. Only the Owner can reset the Owner.
+- **`STAFF_MFA`** (on seduisant-api): `required` (the default), `optional` or `off`.
+- With MFA, staff no longer need SMS codes, so keep `OTP_DEV_ECHO` at `0`. Clients still sign in to the app with an SMS code, which needs an SMS provider.
+
 ## Before go-live
 
 - [ ] Turn on database backups and point-in-time recovery in the Postgres settings.

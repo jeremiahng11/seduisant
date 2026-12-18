@@ -1,8 +1,11 @@
 import { useState } from "react";
+import QRCode from "qrcode";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { ErrorText, Field } from "../components/ui";
+
+type Method = "sms" | "totp" | "password";
 
 export default function Login() {
   const { setMe } = useAuth();
@@ -10,17 +13,27 @@ export default function Login() {
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
-  const [step, setStep] = useState<"phone" | "code">("phone");
+  const [step, setStep] = useState<"phone" | "code" | "setup">("phone");
+  const [method, setMethod] = useState<Method>("sms");
   const [devCode, setDevCode] = useState<string | null>(null);
+  const [setup, setSetup] = useState<any>(null);
+  const [qr, setQr] = useState("");
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
 
+  const finish = (r: any) => {
+    if (r.user.role === "CLIENT") throw new Error("This is the staff console. Clients please use the Séduisant app.");
+    localStorage.setItem("access", r.access);
+    localStorage.setItem("refresh", r.refresh);
+    setMe(r.user);
+    nav(r.user.role === "STAFF" ? "/me/day" : "/");
+  };
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr(null); setBusy(true);
     try {
-      const r = await api("/auth/otp/request", { body: { phone } });
-      setDevCode(r.dev_code || null);
+      const r = await api("/auth/otp/request", { body: { phone, console: true } });
+      setMethod(r.method || "sms"); setDevCode(r.dev_code || null); setCode("");
       setStep("code");
     } catch (e) { setErr(e); } finally { setBusy(false); }
   };
@@ -29,13 +42,21 @@ export default function Login() {
     setErr(null); setBusy(true);
     try {
       const r = await api("/auth/otp/verify", { body: { phone, code, password, console: true } });
-      if (r.user.role === "CLIENT") throw new Error("This is the staff console. Clients please use the Séduisant app.");
-      localStorage.setItem("access", r.access);
-      localStorage.setItem("refresh", r.refresh);
-      setMe(r.user);
-      nav(r.user.role === "STAFF" ? "/me/day" : "/");
+      if (r.mfa_setup_required) {
+        setSetup(r); setCode(""); setStep("setup");
+        setQr(await QRCode.toDataURL(r.otpauth, { margin: 1, width: 220 }));
+        return;
+      }
+      finish(r);
     } catch (e) { setErr(e); } finally { setBusy(false); }
   };
+  const confirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(null); setBusy(true);
+    try { finish(await api("/auth/mfa/confirm", { body: { setup_token: setup.setup_token, code } })); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const submit = step === "phone" ? send : step === "code" ? verify : confirm;
 
   return (
     <div className="login">
@@ -49,30 +70,53 @@ export default function Login() {
         </div>
       </div>
       <div className="form">
-        <form className="card" style={{ width: 420, padding: 32, display: "flex", flexDirection: "column", gap: 16 }} onSubmit={step === "phone" ? send : verify}>
-          <div>
-            <h2 style={{ fontSize: 24 }}>Welcome back</h2>
-            <p className="muted" style={{ marginTop: 4 }}>Sign in with your mobile number. All sign-ins are recorded.</p>
-          </div>
-          <Field label="Mobile number">
-            <input className="input" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="012-345 6789" autoFocus required disabled={step === "code"} />
-          </Field>
-          {step === "code" && (
+        <form className="card" style={{ width: 420, padding: 32, display: "flex", flexDirection: "column", gap: 16 }} onSubmit={submit}>
+          {step === "setup" ? (
             <>
-              <Field label="Password">
-                <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+              <div>
+                <h2 style={{ fontSize: 24 }}>Set up your authenticator</h2>
+                <p className="muted" style={{ marginTop: 4 }}>One-time step. From now on you'll sign in with your password and a code from this app.</p>
+              </div>
+              <ol className="small" style={{ paddingLeft: 18, lineHeight: 1.7, margin: 0 }}>
+                <li>Open Google Authenticator, Microsoft Authenticator, 1Password or Authy on your phone.</li>
+                <li>Add an account and scan this code.</li>
+                <li>Type the 6-digit code it shows.</li>
+              </ol>
+              {qr && <img src={qr} alt="QR code for your authenticator app" style={{ width: 200, height: 200, alignSelf: "center", border: "1px solid var(--line)", borderRadius: 12 }} />}
+              <div className="small muted" style={{ textAlign: "center" }}>Can't scan? Enter this key: <b style={{ fontFamily: "monospace", letterSpacing: 1 }}>{setup?.secret?.match(/.{1,4}/g)?.join(" ")}</b></div>
+              <Field label="6-digit code from the app">
+                <input className="input" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={6} required autoFocus />
               </Field>
-              <Field label="One-time code sent to your phone">
-                <input className="input" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" maxLength={6} required />
+            </>
+          ) : (
+            <>
+              <div>
+                <h2 style={{ fontSize: 24 }}>Welcome back</h2>
+                <p className="muted" style={{ marginTop: 4 }}>Sign in with your mobile number. All sign-ins are recorded.</p>
+              </div>
+              <Field label="Mobile number">
+                <input className="input" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="012-345 6789" autoFocus required disabled={step === "code"} />
               </Field>
-              {devCode && <div className="note warn small">Development mode code: <b>{devCode}</b></div>}
+              {step === "code" && (
+                <>
+                  <Field label="Password">
+                    <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required autoFocus />
+                  </Field>
+                  {method !== "password" && (
+                    <Field label={method === "totp" ? "6-digit code from your authenticator app" : "One-time code sent to your phone"}>
+                      <input className="input" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={6} required />
+                    </Field>
+                  )}
+                  {devCode && <div className="note warn small">Development mode code: <b>{devCode}</b></div>}
+                </>
+              )}
             </>
           )}
           <ErrorText error={err} />
           <button className="btn p" style={{ justifyContent: "center", padding: 12 }} disabled={busy}>
-            {step === "phone" ? "Send code" : "Sign in securely"}
+            {step === "phone" ? "Continue" : step === "setup" ? "Turn on & sign in" : "Sign in securely"}
           </button>
-          {step === "code" && <button type="button" className="btn" style={{ justifyContent: "center" }} onClick={() => setStep("phone")}>Use a different number</button>}
+          {step !== "phone" && <button type="button" className="btn" style={{ justifyContent: "center" }} onClick={() => { setStep("phone"); setErr(null); }}>Use a different number</button>}
         </form>
       </div>
     </div>
