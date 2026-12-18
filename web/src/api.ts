@@ -1,4 +1,6 @@
-const BASE = (import.meta.env.VITE_API_URL || "") + "/api";
+/** API address from VITE_API_URL; tolerates a trailing slash, "/api" or a missing https://. */
+const RAW = String(import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "").replace(/\/api$/, "");
+const BASE = (RAW && !/^https?:\/\//.test(RAW) ? "https://" + RAW : RAW) + "/api";
 
 export class ApiError extends Error {
   code: string;
@@ -39,11 +41,16 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   const token = localStorage.getItem("access");
   if (token) headers.Authorization = `Bearer ${token}`;
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await fetch(`${BASE}${path}`, {
-    method: opts.method || (opts.body !== undefined || opts.form ? "POST" : "GET"),
-    headers,
-    body: opts.form || (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      method: opts.method || (opts.body !== undefined || opts.form ? "POST" : "GET"),
+      headers,
+      body: opts.form || (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
+    });
+  } catch {
+    throw new ApiError(0, { code: "offline", detail: "Can't reach the Séduisant server. Check your connection and try again in a minute." });
+  }
   if (res.status === 401 && retry && token) {
     refreshing = refreshing || refresh().finally(() => (refreshing = null));
     if (await refreshing) return api(path, opts, false);
