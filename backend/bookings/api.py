@@ -110,6 +110,15 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
     def pay(self, request, pk=None):
         from sales.payments import provider
         appt = self.get_object()
+        if request.user.is_internal:
+            # Payment taken at the outlet (card terminal, cash, DuitNow QR): record it, no online checkout.
+            if not (request.user.has_cap("bookings.all") or request.user.has_cap("bookings.outlet")
+                    or request.user.has_cap("sales.pos")):
+                raise BusinessError("forbidden", "Only the outlet desk can record payments", 403)
+            method = request.data.get("method", "CARD")
+            if method not in ("CARD", "CASH", "DUITNOW", "EWALLET", "WALLET"):
+                raise BusinessError("bad_method", "Payment method must be card, cash, DuitNow, e-wallet or wallet")
+            return self._act(services.pay_booking, request.user, method, request.data.get("ref", "") or "desk")
         checkout = provider().checkout(appt, request.data.get("method", "FPX"))
         if checkout.get("completed"):
             return self._act(services.pay_booking, request.user, request.data.get("method", "FPX"), checkout["ref"])

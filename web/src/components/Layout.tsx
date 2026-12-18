@@ -16,7 +16,7 @@ function useNav(): { label: string; items: Item[] }[] {
   const { can, me } = useAuth();
   const { data: dash } = useQuery({ queryKey: ["dash"], queryFn: () => api("/dashboard"), refetchInterval: 30000, enabled: !!me && me.role !== "STAFF" });
   const mgmt: Item[] = [
-    ["/", LayoutDashboard, me?.role === "OUTLET_MANAGER" ? "Outlet Dashboard" : "Dashboard", ["reports.group", "reports.outlet", "bookings.all", "bookings.outlet"]],
+    ["/", LayoutDashboard, me?.outlet ? "Outlet Dashboard" : "Dashboard", ["reports.group", "reports.outlet", "bookings.all", "bookings.outlet"]],
     ["/appointments", CalendarDays, "Appointments", ["bookings.all", "bookings.outlet"], dash?.awaiting_payment],
     ["/reviews", BadgeCheck, "Treatment Reviews", ["confirmations.review"], dash?.flagged_treatments],
     ["/pos", Receipt, "Sales & Refunds", ["sales.pos", "reports.group"]],
@@ -46,7 +46,7 @@ function useNav(): { label: string; items: Item[] }[] {
     ["/me/payslips", ReceiptText, "My Payslips", null],
   ];
   const visible = (items: Item[]) => items.filter(([, , , caps]) => !caps || can(...caps));
-  const groups = [{ label: me?.role === "OUTLET_MANAGER" ? "OUTLET CONSOLE" : "HQ CONSOLE", items: visible(mgmt) }];
+  const groups = [{ label: me?.outlet ? "OUTLET CONSOLE" : "HQ CONSOLE", items: visible(mgmt) }];
   if (me?.staff_id) groups.push({ label: "MY WORK", items: me.is_beautician ? mine : mine.filter(([to]) => !["/me/day", "/me/clients", "/me/commission"].includes(to)) });
   return groups.filter((g) => g.items.length);
 }
@@ -110,7 +110,7 @@ function PinProvider({ children }: { children: ReactNode }) {
   );
 }
 
-const BOOKING_KINDS = ["booking_new", "booking_paid", "booking_changed", "booking_cancelled", "booking_upcoming", "booking_digest", "standin"];
+const BOOKING_KINDS = ["booking_new", "booking_by_staff", "standin_needed", "booking_paid", "booking_changed", "booking_cancelled", "booking_upcoming", "booking_digest", "standin"];
 
 /** Bell + live pop-ups. Polls every 20 s; anything that arrived since the last check pops up bottom-right. */
 function Notifications() {

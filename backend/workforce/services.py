@@ -13,7 +13,7 @@ from django.utils import timezone
 from core import audit, conf
 from core.errors import BusinessError
 from core.notify import notify
-from workforce.models import (ClockEvent, Device, ExtraHoursClaim, ExtraHoursPermission, LeaveEntitlement, LeaveRequest,
+from workforce.models import (ClockEvent, Device, ExtraHoursClaim, ExtraHoursPermission, LeaveEntitlement, LeaveRequest, LeaveType,
                               TimeCreditEntry, TimeOffUse)
 
 
@@ -152,7 +152,8 @@ def decide_time_off(use, by, approve):
     use.save()
     if approve:
         TimeCreditEntry.objects.create(staff=use.staff, kind=TimeCreditEntry.Kind.USED, hours=-use.hours, use=use, by=by)
-    audit.log("time_off." + ("approve" if approve else "reject"), actor=by, entity="TimeOffUse", entity_id=use.pk)
+    audit.log("time_off." + ("approve" if approve else "reject"), actor=by, outlet=use.staff.user.outlet_id,
+              entity="TimeOffUse", entity_id=use.pk)
     return use
 
 
@@ -172,7 +173,8 @@ def convert_to_pay(staff, hours, by, year, month):
     TimeCreditEntry.objects.create(staff=staff, kind=TimeCreditEntry.Kind.CONVERTED_PAY, hours=-hours, by=by)
     item = PayItem.objects.create(staff=staff, year=year, month=month, label=f"Extra hours paid ({hours} h)",
                                   amount=(hours * perm.hourly_rate).quantize(Decimal("0.01")), created_by=by)
-    audit.log("extra_hours.convert_pay", actor=by, entity="StaffProfile", entity_id=staff.pk, after={"hours": hours})
+    audit.log("extra_hours.convert_pay", actor=by, outlet=staff.user.outlet_id, entity="StaffProfile",
+              entity_id=staff.pk, after={"hours": hours})
     return item
 
 
@@ -264,8 +266,10 @@ def apply_leave(staff, leave_type, starts, ends, half_day=False, reason="", docu
                                           starts__lte=ends, ends__gte=starts).exists()
     if overlap:
         raise BusinessError("overlap", "There is already leave on these dates")
+    days = leave_days(starts, ends, half_day)
+    check_balance(staff, leave_type, days, starts)
     req = LeaveRequest.objects.create(staff=staff, leave_type=leave_type, starts=starts, ends=ends, half_day=half_day,
-                                      days=leave_days(starts, ends, half_day), reason=reason[:200], document=document)
+                                      days=days, reason=reason[:200], document=document)
     audit.log("leave.record" if on_behalf else "leave.apply", actor=by, outlet=staff.user.outlet_id,
               entity="LeaveRequest", entity_id=req.pk,
               after={"staff": staff.pk, "type": leave_type.code, "starts": starts, "ends": ends, "days": req.days})
@@ -291,6 +295,8 @@ def cancel_leave(req, by, reason=""):
     req.save(update_fields=["status", "decided_by", "decided_at"])
     if was == LeaveRequest.Status.APPROVED:   # free the roster days again so the manager can re-assign them
         Shift.objects.filter(staff=req.staff, date__gte=req.starts, date__lte=req.ends, kind=Shift.Kind.LEAVE).delete()
+        from bookings.services import bump_availability
+        transaction.on_commit(bump_availability)
     if not own:
         notify(req.staff.user, "leave", f"{req.leave_type.name} cancelled", reason or f"{req.starts:%d %b} – {req.ends:%d %b}")
     audit.log("leave.cancel", actor=by, outlet=req.staff.user.outlet_id, entity="LeaveRequest", entity_id=req.pk,
@@ -298,21 +304,111 @@ def cancel_leave(req, by, reason=""):
     return req
 
 
-def leave_balances(staff, year=None):
+def ensure_entitlements(staff, year=None):
+    """Give a staff member this year's entitlement for every paid leave type, at the default, if not set yet."""
     year = year or timezone.localdate().year
-    taken = {}
-    for r in LeaveRequest.objects.filter(staff=staff, status=LeaveRequest.Status.APPROVED, starts__year=year):
-        taken[r.leave_type_id] = taken.get(r.leave_type_id, 0) + r.days
-    pending = {}
-    for r in LeaveRequest.objects.filter(staff=staff, status=LeaveRequest.Status.PENDING, starts__year=year):
-        pending[r.leave_type_id] = pending.get(r.leave_type_id, 0) + r.days
+    have = set(LeaveEntitlement.objects.filter(staff=staff, year=year).values_list("leave_type_id", flat=True))
+    for lt in LeaveType.objects.filter(paid=True).exclude(pk__in=have):
+        LeaveEntitlement.objects.create(staff=staff, leave_type=lt, year=year, days=lt.default_days)
+
+
+def leave_balances(staff, year=None):
+    """Every leave type for one staff member. Unpaid leave has no limit: entitled/balance are None."""
+    year = year or timezone.localdate().year
+    taken, pending = {}, {}
+    for r in LeaveRequest.objects.filter(staff=staff, starts__year=year,
+                                         status__in=[LeaveRequest.Status.APPROVED, LeaveRequest.Status.PENDING]):
+        bucket = taken if r.status == LeaveRequest.Status.APPROVED else pending
+        bucket[r.leave_type_id] = bucket.get(r.leave_type_id, 0) + r.days
+    ents = {e.leave_type_id: e for e in LeaveEntitlement.objects.filter(staff=staff, year=year)}
     out = []
-    for e in LeaveEntitlement.objects.filter(staff=staff, year=year).select_related("leave_type"):
-        t = taken.get(e.leave_type_id, 0)
-        out.append({"leave_type": e.leave_type_id, "type": e.leave_type.name, "code": e.leave_type.code,
-                    "entitled": e.days + e.carried, "taken": t, "pending": pending.get(e.leave_type_id, 0),
-                    "balance": e.days + e.carried - t})
+    from workforce.models import leave_type_order
+    for lt in LeaveType.objects.order_by(leave_type_order(), "pk"):
+        e = ents.get(lt.pk)
+        t = taken.get(lt.pk, 0)
+        entitled = (e.days + e.carried) if e else (None if not lt.paid else Decimal("0"))
+        out.append({"leave_type": lt.pk, "type": lt.name, "code": lt.code, "paid": lt.paid,
+                    "entitled": entitled, "days": e.days if e else (None if not lt.paid else Decimal("0")),
+                    "carried": e.carried if e else 0, "taken": t, "pending": pending.get(lt.pk, 0),
+                    "balance": None if entitled is None else entitled - t})
     return out
+
+
+def set_entitlements(staff, year, items, by=None):
+    """HQ / HR set how many days of each leave type a staff member gets this year (can differ per person)."""
+    changes = {}
+    for it in items:
+        lt = LeaveType.objects.get(pk=it["leave_type"])
+        if not lt.paid:
+            continue   # unpaid leave has no entitlement
+        days = Decimal(str(it["days"]))
+        if days < 0 or days > 366:
+            raise BusinessError("bad_days", f"{lt.name}: days must be between 0 and 366")
+        e = LeaveEntitlement.objects.filter(staff=staff, leave_type=lt, year=year).first()
+        old = e.days if e else None
+        if old == days:
+            continue
+        LeaveEntitlement.objects.update_or_create(staff=staff, leave_type=lt, year=year, defaults={"days": days})
+        changes[lt.code] = {"from": old, "to": days}
+    if changes:
+        audit.log("leave.entitlement", actor=by, outlet=staff.user.outlet_id, entity="LeaveEntitlement",
+                  entity_id=staff.pk, after={"staff": staff.user.name, "year": year, "changes": changes})
+    return changes
+
+
+def check_balance(staff, leave_type, days, starts):
+    if not leave_type.paid:
+        return
+    b = next(x for x in leave_balances(staff, starts.year) if x["leave_type"] == leave_type.pk)
+    available = b["entitled"] - b["taken"] - b["pending"]
+    if days > available:
+        raise BusinessError("not_enough_leave",
+                            f"Only {available:g} day{'s' if available != 1 else ''} of {leave_type.name} left "
+                            f"(entitled {b['entitled']:g}, taken {b['taken']:g}, pending {b['pending']:g}). "
+                            "Use Unpaid leave for the rest.", extra={"available": str(available)})
+
+
+def roll_over_entitlements(year=None):
+    """1 January: copy each staff member's entitlement to the new year, plus carry-forward of unused days."""
+    year = year or timezone.localdate().year
+    from people.models import StaffProfile
+    n = 0
+    for sp in StaffProfile.objects.filter(user__is_active=True):
+        last = {e.leave_type_id: e for e in LeaveEntitlement.objects.filter(staff=sp, year=year - 1).select_related("leave_type")}
+        bal = {b["leave_type"]: b for b in leave_balances(sp, year - 1)}
+        for lt_id, e in last.items():
+            left = bal[lt_id]["balance"] or Decimal("0")
+            carry = min(max(left, Decimal("0")), e.leave_type.carry_forward_days)
+            _, made = LeaveEntitlement.objects.get_or_create(staff=sp, leave_type_id=lt_id, year=year,
+                                                             defaults={"days": e.days, "carried": carry})
+            n += made
+        ensure_entitlements(sp, year)
+    return n
+
+
+def leave_clashes(staff, starts, ends):
+    """Active appointments the staff member is booked to perform on these dates."""
+    from django.db.models import Q
+    from bookings.models import Appointment
+    return list(Appointment.objects.filter(
+        Q(performer=staff) | Q(performer__isnull=True, therapist=staff), status__in=Appointment.ACTIVE,
+        start__date__gte=starts, start__date__lte=ends).select_related("client__user", "outlet").order_by("start"))
+
+
+def flag_leave_clashes(req, by):
+    """Approved leave over booked appointments: mark them as needing a stand-in and tell the outlet and HQ."""
+    from bookings.models import Appointment
+    from bookings.services import bump_availability, notify_staff
+    from core.models import Role, User
+    clashes = leave_clashes(req.staff, req.starts, req.ends)
+    if req.half_day:
+        return [a.pk for a in clashes]   # half day: we can't tell which half; just report them
+    for a in clashes:
+        Appointment.objects.filter(pk=a.pk).update(standin_requested=True)
+        notify_staff(a, "standin_needed", f"Stand-in needed: {req.staff.user.name} is on leave", exclude=by,
+                     extra_users=User.objects.filter(role=Role.HQ_ADMIN, is_active=True))
+    transaction.on_commit(bump_availability)
+    return [a.pk for a in clashes]
 
 
 @transaction.atomic
@@ -325,12 +421,19 @@ def decide_leave(req, by, approve):
     req.status = LeaveRequest.Status.APPROVED if approve else LeaveRequest.Status.REJECTED
     req.decided_by, req.decided_at = by, timezone.now()
     req.save()
+    affected = []
     if approve and not req.half_day:
         d = req.starts
         while d <= req.ends:
             Shift.objects.update_or_create(staff=req.staff, date=d, defaults={
                 "outlet_id": req.staff.user.outlet_id, "kind": Shift.Kind.LEAVE, "start": None, "end": None})
             d += timedelta(days=1)
+    if approve:
+        affected = flag_leave_clashes(req, by)
     notify(req.staff.user, "leave", f"Leave {'approved' if approve else 'rejected'}", req.leave_type.name)
-    audit.log("leave." + ("approve" if approve else "reject"), actor=by, entity="LeaveRequest", entity_id=req.pk)
+    req.affected_appointments = affected
+    audit.log("leave." + ("approve" if approve else "reject"), actor=by, outlet=req.staff.user.outlet_id,
+              entity="LeaveRequest", entity_id=req.pk,
+              after={"staff": req.staff.user.name, "type": req.leave_type.code, "starts": req.starts, "ends": req.ends,
+                     "appointments_affected": affected})
     return req

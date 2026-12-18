@@ -22,10 +22,9 @@ Everything is described in `render.yaml` (a Render Blueprint). Region: **Singapo
    - `VITE_API_URL` (both static sites): the API URL, e.g. `https://seduisant-api.onrender.com`.
    - `AWS_*`: an S3 or Cloudflare R2 bucket for selfies, MC slips and product photos. Leave blank to start. Files then go to the instance disk, which is wiped on every deploy, so set a bucket up before go-live.
 3. Click **Apply**. The first build takes about 5 minutes. Migrations run automatically before each API deploy (`preDeployCommand`).
-4. Create the Owner account, which is the only account that can see salaries. Open the **seduisant-api → Shell** tab:
-   ```bash
-   python manage.py createsuperuser        # phone +60…, name, password → created as role OWNER
-   ```
+4. Create the Owner account. You don't need a shell or SSH key: fill **OWNER_PHONE** (e.g. `+60123456789`), **OWNER_NAME** and **OWNER_PASSWORD** (at least 10 characters) on seduisant-api when Render asks. The `bootstrap` command runs on every deploy and creates the Owner if that phone number doesn't exist yet; it never changes an existing account. Delete `OWNER_PASSWORD` from the environment afterwards.
+   For a demo, also set **SEED_DEMO=1** to load the demo outlets, staff and clients into the empty database (demo staff password `Seduisant#2026`). Never on the real go-live.
+   (Alternative: `python manage.py createsuperuser` in the API service's Shell tab.)
 5. Load the client's data, dry run first:
    ```bash
    python manage.py import_data /path/to/data --dry-run

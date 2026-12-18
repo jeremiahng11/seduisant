@@ -32,7 +32,10 @@ def _scope(qs, user, all_cap, outlet_cap, staff_field="staff"):
 @permission_classes([HasCap.of("bookings.outlet", "bookings.all")])
 def kiosk(request):
     """Front-desk tablet: the live, rotating clock-in QR for this outlet."""
-    outlet_id = int(request.query_params.get("outlet") or request.user.outlet_id)
+    outlet_id = request.query_params.get("outlet") or request.user.outlet_id
+    if not outlet_id:
+        raise BusinessError("outlet_required", "Choose an outlet for the kiosk")
+    outlet_id = int(outlet_id)
     from core import conf
     win = int(conf.get("KIOSK_QR_WINDOW_SECONDS"))
     now = timezone.now().timestamp()
@@ -148,7 +151,10 @@ class LeaveTypeSerializer(serializers.ModelSerializer):
 
 class LeaveTypeViewSet(viewsets.ModelViewSet):
     serializer_class = LeaveTypeSerializer
-    queryset = LeaveType.objects.all()
+
+    def get_queryset(self):
+        from workforce.models import leave_type_order
+        return LeaveType.objects.order_by(leave_type_order(), "pk")
 
     def get_permissions(self):
         return [IsInternal()] if self.action in ("list", "retrieve") else [HasCap.of("hr.manage")()]
@@ -157,6 +163,15 @@ class LeaveTypeViewSet(viewsets.ModelViewSet):
 class LeaveSerializer(serializers.ModelSerializer):
     staff_name = serializers.CharField(source="staff.user.name", read_only=True)
     decided_by_name = serializers.CharField(source="decided_by.name", read_only=True, default=None)
+    clashes = serializers.SerializerMethodField()
+
+    def get_clashes(self, r):
+        """Appointments this leave would leave without a beautician (shown before approving)."""
+        if r.status not in (LeaveRequest.Status.PENDING, LeaveRequest.Status.APPROVED):
+            return []
+        return [{"id": a.pk, "start": a.start, "client": a.client.user.name, "outlet": a.outlet.name,
+                 "standin_requested": a.standin_requested}
+                for a in services.leave_clashes(r.staff, r.starts, r.ends)]
     type_name = serializers.CharField(source="leave_type.name", read_only=True)
 
     class Meta:
@@ -228,21 +243,21 @@ class LeaveViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, viewsets.Gene
         return Response([{"staff": sp.pk, "name": sp.user.name, "outlet": sp.user.outlet.name if sp.user.outlet else "",
                           "balances": services.leave_balances(sp)} for sp in qs.order_by("user__name")])
 
-    @action(detail=False, methods=["put"])
+    @action(detail=False, methods=["get", "put"])
     def entitlement(self, request):
-        """HQ / HR set a staff member's yearly entitlement for one leave type."""
+        """GET ?staff=: a staff member's entitlement for every leave type this year.
+        PUT (HQ / HR): {staff, year?, items: [{leave_type, days}]} or a single {staff, leave_type, days}."""
         u = request.user
-        if not (u.has_cap("hr.manage") or u.has_cap("hr.approve_all")):
+        if request.method == "GET":
+            sp = self._staff(request.query_params.get("staff"))
+            return Response(services.leave_balances(sp, int(request.query_params.get("year") or timezone.localdate().year)))
+        if not (u.has_cap("hr.manage") or u.has_cap("hr.approve_all") or u.has_cap("users.manage")):
             raise BusinessError("forbidden", "Only HQ or HR can change leave entitlements", 403)
         d = request.data
-        sp = StaffProfile.objects.get(pk=d["staff"])
+        sp = StaffProfile.objects.select_related("user").get(pk=d["staff"])
         year = int(d.get("year") or timezone.localdate().year)
-        ent = LeaveEntitlement.objects.filter(staff=sp, leave_type_id=d["leave_type"], year=year).first()
-        before = str(ent.days) if ent else None
-        LeaveEntitlement.objects.update_or_create(staff=sp, leave_type_id=d["leave_type"], year=year,
-                                                  defaults={"days": Decimal(str(d["days"]))})
-        audit.log("leave.entitlement", outlet=sp.user.outlet_id, entity="LeaveEntitlement", entity_id=sp.pk,
-                  before={"days": before}, after={"type": d["leave_type"], "year": year, "days": d["days"]})
+        items = d.get("items") or [{"leave_type": d["leave_type"], "days": d["days"]}]
+        services.set_entitlements(sp, year, items, by=u)
         return Response(services.leave_balances(sp, year))
 
 

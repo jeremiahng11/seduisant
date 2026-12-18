@@ -203,11 +203,13 @@ class UserSerializer(serializers.ModelSerializer):
     caps = serializers.SerializerMethodField()
     is_beautician = serializers.BooleanField(source="staff_profile.is_beautician", required=False)
     password = serializers.CharField(write_only=True, required=False, min_length=8)
+    staff_id = serializers.IntegerField(source="staff_profile.id", read_only=True, default=None)
+    leave_entitlements = serializers.ListField(child=serializers.DictField(), write_only=True, required=False)
 
     class Meta:
         model = User
         fields = ["id", "name", "phone", "email", "staff_code", "role", "outlet", "is_active", "extra_caps",
-                  "revoked_caps", "caps", "is_beautician", "password"]
+                  "revoked_caps", "caps", "is_beautician", "password", "staff_id", "leave_entitlements"]
 
     def get_caps(self, u):
         return sorted(caps_for(u))
@@ -233,14 +235,23 @@ class UserSerializer(serializers.ModelSerializer):
         beautician = data.pop("staff_profile", {}).get("is_beautician", data.get("role") == Role.STAFF)
         data["phone"] = normalise_phone(data["phone"])
         password = data.pop("password", None)
+        ents = data.pop("leave_entitlements", None)
         user = User.objects.create_user(data.pop("phone"), password, **data)
         if user.role != Role.CLIENT:
-            StaffProfile.objects.create(user=user, is_beautician=beautician)
+            from workforce import services as wf
+            sp = StaffProfile.objects.create(user=user, is_beautician=beautician)
+            wf.ensure_entitlements(sp)
+            if ents:
+                wf.set_entitlements(sp, timezone.localdate().year, ents, by=self.context["request"].user)
         audit.log("user.create", entity="User", entity_id=user.pk, after={"role": user.role, "outlet": user.outlet_id})
         return user
 
     def update(self, user, data):
         sp = data.pop("staff_profile", None)
+        ents = data.pop("leave_entitlements", None)
+        if ents and hasattr(user, "staff_profile"):
+            from workforce import services as wf
+            wf.set_entitlements(user.staff_profile, timezone.localdate().year, ents, by=self.context["request"].user)
         if data.get("password"):
             user.set_password(data.pop("password"))
         before = {"role": user.role, "outlet": user.outlet_id, "extra": user.extra_caps, "active": user.is_active}
@@ -456,7 +467,8 @@ def dashboard(request):
         if scope:
             by_outlet = by_outlet.filter(outlet_id=scope)
         data = {
-            "sales_today": inv.aggregate(s=Sum("total"))["s"] or 0,
+            # net of refunds, matching "Sales by outlet" and the Transactions page
+            "sales_today": (lambda t: (t["s"] or 0) - (t["r"] or 0))(inv.aggregate(s=Sum("total"), r=Sum("refunded"))),
             "appointments_today": ap.exclude(status__in=[Appointment.Status.CANCELLED, Appointment.Status.RELEASED]).count(),
             "awaiting_payment": unpaid.count(),
             "awaiting_payment_amount": unpaid.aggregate(s=Sum("amount_due"))["s"] or 0,
@@ -487,8 +499,9 @@ def sales_report(request):
 
     from sales.models import Invoice, InvoiceLine
     u = request.user
-    d_from = date.fromisoformat(request.query_params.get("from"))
-    d_to = date.fromisoformat(request.query_params.get("to"))
+    today = timezone.localdate()
+    d_from = date.fromisoformat(request.query_params.get("from") or today.replace(day=1).isoformat())
+    d_to = date.fromisoformat(request.query_params.get("to") or today.isoformat())
     inv = Invoice.objects.filter(status=Invoice.Status.PAID, paid_at__date__gte=d_from, paid_at__date__lte=d_to)
     if not u.has_cap("reports.group"):
         inv = inv.filter(outlet_id=u.outlet_id)

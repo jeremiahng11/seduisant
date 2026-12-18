@@ -174,7 +174,10 @@ export function TeamLeave() {
   const qc = useQueryClient();
   const [outlet, setOutlet] = useState("");
   const { data = [] } = useQuery({ queryKey: ["leave-team", outlet], queryFn: () => api(`/leave/team${outlet ? `?outlet=${outlet}` : ""}`) });
-  const codes = useMemo(() => Array.from(new Set(data.flatMap((s: any) => s.balances.map((b: any) => b.code)))) as string[], [data]);
+  // Only show leave types somebody is entitled to or has used (Unpaid leave is always shown)
+  const codes = useMemo(() => Array.from(new Set(data.flatMap((s: any) => s.balances
+    .filter((b: any) => b.code === "UL" || Number(b.entitled) > 0 || Number(b.taken) > 0 || Number(b.pending) > 0)
+    .map((b: any) => b.code)))) as string[], [data]);
   const editable = can("hr.manage", "hr.approve_all");
   const setDays = async (staff: number, leave_type: number, days: string) => {
     if (days === "") return;
@@ -185,12 +188,14 @@ export function TeamLeave() {
     <div className="col">
       {can("hr.approve_all") && <div className="row"><SelectOutletAll value={outlet} onChange={setOutlet} /></div>}
       <div className="card flush"><table className="t">
-        <thead><tr><th>Staff</th>{codes.map((c) => <th key={c} style={{ textAlign: "center" }}>{c}<div className="small muted">left / entitled</div></th>)}</tr></thead>
+        <thead><tr><th>Staff</th>{codes.map((c) => <th key={c} style={{ textAlign: "center" }}>{c}<div className="small muted">{c === "UL" ? "unpaid" : "left / entitled"}</div></th>)}</tr></thead>
         <tbody>{data.map((s: any) => (
           <tr key={s.staff}><td><b>{s.name}</b><div className="small muted">{s.outlet}</div></td>
             {codes.map((c) => {
               const b = s.balances.find((x: any) => x.code === c);
               if (!b) return <td key={c} style={{ textAlign: "center" }} className="muted">—</td>;
+              if (b.entitled === null) return <td key={c} style={{ textAlign: "center" }}><b>{Number(b.taken)}</b> taken
+                {Number(b.pending) > 0 && <div className="small" style={{ color: "#C8861C" }}>{Number(b.pending)} pending</div>}</td>;
               return <td key={c} style={{ textAlign: "center" }}>
                 <b style={{ color: Number(b.balance) <= 0 ? "#C2514A" : undefined }}>{Number(b.balance)}</b> /{" "}
                 {editable ? <input className="input" style={{ width: 56, padding: "4px 6px", display: "inline-block" }} defaultValue={Number(b.entitled)} onBlur={(e) => e.target.value !== String(Number(b.entitled)) && setDays(s.staff, b.leave_type, e.target.value)} /> : Number(b.entitled)}
@@ -199,7 +204,7 @@ export function TeamLeave() {
             })}</tr>
         ))}{!data.length && <tr><td className="empty">No staff</td></tr>}</tbody>
       </table></div>
-      <p className="small muted">{editable ? "Change an entitlement by editing the number. " : "Entitlements are set by HQ or HR. "}Balances count approved leave this year.</p>
+      <p className="small muted">{editable ? "Change an entitlement by editing the number, or on the staff profile in Users & Roles. " : "Entitlements are set by HQ on each staff profile. "}Balances count approved leave this year. Unpaid leave has no limit.</p>
     </div>
   );
 }

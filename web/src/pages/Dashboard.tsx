@@ -14,7 +14,7 @@ export default function Dashboard() {
       sub={me?.role === "OUTLET_MANAGER" ? `Outlet Manager · ${me.outlet_name} — salaries, commission amounts, prices and the daily PIN stay with HQ` : new Date().toDateString()}
       actions={can("bookings.all", "bookings.outlet") && <Link className="btn p" to="/appointments?new=1">New booking</Link>}>
       <div className="grid g4">
-        <Kpi label="Sales today" value={rm(d?.sales_today)} />
+        <Kpi label="Sales today (net of refunds)" value={rm(d?.sales_today)} />
         <Kpi label="Appointments today" value={d?.appointments_today ?? "–"} />
         <Kpi label="Awaiting payment" value={d?.awaiting_payment ?? "–"} hint={rm(d?.awaiting_payment_amount)} tone="#C8861C" />
         <Kpi label="Treatments flagged" value={d?.flagged_treatments ?? "–"} hint="Disputed or not confirmed" tone="#C2514A" />

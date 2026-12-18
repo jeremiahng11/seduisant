@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models import Q
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
@@ -5,6 +6,7 @@ from rest_framework.response import Response
 
 from core import audit
 from core.errors import BusinessError
+from bookings.services import bump_availability
 from core.models import Outlet, Role
 from core.permissions import HasCap, IsClient, IsInternal
 from people.models import Assignment, Client, CommissionGroup, PackageBalance, Shift, StaffProfile
@@ -24,6 +26,15 @@ class StaffSerializer(serializers.ModelSerializer):
         fields = ["id", "name", "role", "outlet", "outlet_name", "position", "is_beautician", "commission_group",
                   "group_name", "team_leader", "is_team_leader", "tl_override_enabled", "tl_override_rate",
                   "qualified_services", "joined", "rating"]
+
+    def to_representation(self, sp):
+        data = super().to_representation(sp)
+        req = self.context.get("request")
+        # Commission set-up (groups, team-leader override) is for HQ only, not for colleagues.
+        if req is not None and not req.user.has_cap("commission.rules"):
+            for k in ("commission_group", "group_name", "tl_override_enabled", "tl_override_rate"):
+                data.pop(k, None)
+        return data
 
 
 class StaffViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
@@ -142,12 +153,14 @@ class ShiftViewSet(viewsets.ModelViewSet):
     def perform_create(self, ser):
         self._check(ser.validated_data.get("outlet"))
         s = ser.save()
+        transaction.on_commit(bump_availability)
         audit.log("roster.set", outlet=s.outlet_id, entity="Shift", entity_id=s.pk, after=ser.data)
 
     def perform_update(self, ser):
         self._check(ser.validated_data.get("outlet", ser.instance.outlet))
         before = ShiftSerializer(ser.instance).data
         s = ser.save()
+        transaction.on_commit(bump_availability)
         audit.log("roster.change", outlet=s.outlet_id, entity="Shift", entity_id=s.pk, before=before, after=ser.data)
 
     @action(detail=False, methods=["post"], url_path="copy-week")
@@ -165,6 +178,7 @@ class ShiftViewSet(viewsets.ModelViewSet):
             Shift.objects.create(staff=sh.staff, outlet=outlet, date=day, kind=sh.kind, start=sh.start, end=sh.end,
                                  published=True)
             made += 1
+        transaction.on_commit(bump_availability)
         audit.log("roster.copy_week", outlet=outlet, entity="Shift", after={"from": src, "to": dst, "created": made})
         return Response({"created": made})
 
@@ -173,6 +187,7 @@ class ShiftViewSet(viewsets.ModelViewSet):
         audit.log("roster.delete", outlet=instance.outlet_id, entity="Shift", entity_id=instance.pk,
                   before=ShiftSerializer(instance).data)
         instance.delete()
+        transaction.on_commit(bump_availability)
 
     def _check(self, outlet):
         u = self.request.user

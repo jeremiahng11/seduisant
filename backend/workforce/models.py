@@ -62,6 +62,15 @@ class AttendanceCorrection(models.Model):
 
 
 # ---------------- Leave ----------------
+LEAVE_ORDER = ["AL", "MC", "HL", "EL", "ML", "PL", "OIL", "UL"]
+
+
+def leave_type_order():
+    from django.db.models import Case, IntegerField, Value, When
+    return Case(*[When(code=c, then=Value(i)) for i, c in enumerate(LEAVE_ORDER)], default=Value(50),
+                output_field=IntegerField())
+
+
 class LeaveType(models.Model):
     code = models.CharField(max_length=10, unique=True, help_text="AL, MC, UL, HL, OIL, EL, ML …")
     name = models.CharField(max_length=60)

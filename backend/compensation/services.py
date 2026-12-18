@@ -14,6 +14,7 @@ Example: target 20,000; sales 18,000; rate 5% -> 2.5%; MC 2 of 30 days
 import calendar
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from django.utils import timezone
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db.models import Q, Sum
@@ -135,7 +136,7 @@ def compute_statement(staff, year, month, save=True):
     normal = Decimal("0")
     lines = []
     for line, amount in staff_sales_lines(staff, year, month):
-        rate = resolve_rate(staff, line, line.invoice.paid_at.date())
+        rate = resolve_rate(staff, line, timezone.localtime(line.invoice.paid_at).date())
         sales += amount
         normal += amount * rate / Decimal("100")
         lines.append({"line": line.pk, "amount": str(money(amount)), "rate": str(rate)})

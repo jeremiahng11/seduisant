@@ -23,7 +23,7 @@ def log(action, *, actor=None, outlet=None, entity="", entity_id="", before=None
         entry = AuditLog(
             actor=actor if actor and actor.pk else None,
             actor_role=getattr(actor, "role", "") or "",
-            outlet_id=getattr(outlet, "pk", outlet),
+            outlet_id=getattr(outlet, "pk", outlet) if outlet is not None else getattr(actor, "outlet_id", None),
             action=action, entity=entity, entity_id=str(entity_id or ""),
             before=_jsonable(before), after=_jsonable(after),
             ip=client_ip(req), device=(req.META.get("HTTP_X_DEVICE_ID", "")[:120] if req else ""),

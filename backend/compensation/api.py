@@ -1,4 +1,5 @@
 from decimal import Decimal
+from django.utils import timezone
 
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
@@ -7,6 +8,7 @@ from rest_framework.response import Response
 from compensation import services
 from compensation.models import (CommissionRule, CommissionStatement, MonthlyTarget, PayItem, Payslip, SalaryProfile)
 from core import audit
+from core.errors import BusinessError
 from core.permissions import HasCap, IsInternal
 from people.models import StaffProfile
 
@@ -79,8 +81,11 @@ class StatementViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewset
     @action(detail=False, methods=["get"], permission_classes=[IsInternal])
     def mine(self, request):
         """A staff member's own commission & service points — live preview for the month."""
-        sp = request.user.staff_profile
-        y, m = int(request.query_params["year"]), int(request.query_params["month"])
+        sp = getattr(request.user, "staff_profile", None)
+        if sp is None:
+            raise BusinessError("not_staff", "Only staff have a commission statement", 403)
+        today = timezone.localdate()
+        y, m = int(request.query_params.get("year") or today.year), int(request.query_params.get("month") or today.month)
         data = services.compute_statement(sp, y, m, save=False)
         return Response({k: (str(v) if isinstance(v, Decimal) else v) for k, v in data.items()})
 
@@ -126,8 +131,11 @@ class SalaryViewSet(viewsets.ModelViewSet):
         audit.log("salary.set", entity="SalaryProfile", entity_id=s.pk)
 
     def perform_update(self, ser):
+        fields = ("basic_salary", "fixed_allowance", "effective_from")
+        before = {f: getattr(ser.instance, f, None) for f in fields}
         s = ser.save()
-        audit.log("salary.change", entity="SalaryProfile", entity_id=s.pk)
+        audit.log("salary.change", entity="SalaryProfile", entity_id=s.pk, outlet=s.staff.user.outlet_id,
+                  before={"staff": s.staff.user.name, **before}, after={f: getattr(s, f, None) for f in fields})
 
 
 class PayslipSerializer(serializers.ModelSerializer):

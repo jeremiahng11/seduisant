@@ -85,7 +85,8 @@ table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabula
 .tabs button { padding: 6px 13px; border-radius: 8px; font-weight: 600; font-size: 12px; color: var(--muted); border: none; background: none; cursor: pointer; }
 .tabs button.on { background: #fff; color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
 .empty { padding: 30px; text-align: center; color: var(--muted); }
-.note { background: var(--blush); border-radius: 12px; padding: 12px 14px; display: flex; gap: 10px; align-items: flex-start; font-size: 13px; line-height: 1.5; }
+.note { background: var(--blush); border-radius: 12px; padding: 12px 14px; display: block; font-size: 13px; line-height: 1.5; }
+.note.row { display: flex; gap: 10px; align-items: flex-start; }
 .note.info { background: var(--blueL); }
 .note.warn { background: var(--amberL); }
 .error { color: var(--red); font-size: 13px; }

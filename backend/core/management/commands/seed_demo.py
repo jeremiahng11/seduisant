@@ -118,7 +118,7 @@ class Command(BaseCommand):
         priya.qualified_services.set([hair, eye])
 
         today = timezone.localdate()
-        for sp in StaffProfile.objects.filter(is_beautician=True):
+        for sp in StaffProfile.objects.filter(is_beautician=True, user__outlet__isnull=False):
             Device.objects.create(user=sp.user, device_hash=device_hash(f"demo-{sp.user.phone}"), label="Demo phone",
                                   approved=True)
             MonthlyTarget.objects.create(staff=sp, year=today.year, month=today.month, amount=D("20000"))
@@ -134,18 +134,19 @@ class Command(BaseCommand):
         lt = {}
         for code, name, paid, doc, days, prorate in [
             ("AL", "Annual leave", True, False, 14, False), ("MC", "Medical leave (MC)", True, True, 14, True),
-            ("UL", "Unpaid leave", False, False, 0, True), ("HL", "Hospitalisation", True, True, 60, False),
+            ("UL", "Unpaid leave", False, False, 0, True), ("HL", "Hospitalisation leave", True, True, 60, False),
             ("OIL", "Off in-lieu", True, False, 0, False), ("EL", "Emergency leave", True, False, 3, False),
             ("ML", "Maternity leave", True, True, 98, False)]:
-            lt[code] = LeaveType.objects.create(code=code, name=name, paid=paid, needs_document=doc,
-                                                default_days=D(days), prorates_commission=prorate)
+            lt[code] = LeaveType.objects.update_or_create(code=code, defaults=dict(
+                name=name, paid=paid, needs_document=doc, default_days=D(days), prorates_commission=prorate))[0]
         for sp in StaffProfile.objects.all():
-            for code in ("AL", "MC", "EL"):
-                LeaveEntitlement.objects.create(staff=sp, leave_type=lt[code], year=today.year, days=lt[code].default_days)
+            for code in ("AL", "MC", "EL", "HL"):
+                LeaveEntitlement.objects.update_or_create(staff=sp, leave_type=lt[code], year=today.year,
+                                                          defaults={"days": lt[code].default_days})
 
         promo = PromoCampaign.objects.create(name="Year-end DH Mask promo", starts=today - timedelta(days=1),
                                              ends=today + timedelta(days=30),
-                                             authorised_by=User.objects.get(role=Role.OWNER), authorised_at=timezone.now())
+                                             authorised_by=User.objects.get(phone="+60120000001"), authorised_at=timezone.now())
         PromoItem.objects.create(campaign=promo, product=mask, promo_price=D("68"))
 
         for i, (name, phone) in enumerate([("Tess Ong", "+60123381029"), ("Angie Ng", "+60123385530"),

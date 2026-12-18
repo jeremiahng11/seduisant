@@ -216,3 +216,141 @@ def test_manager_copies_roster_week_for_own_outlet_only(api, manager, jb):
     r = api(manager).post("/api/shifts/copy-week", {"outlet": kl.pk, "from": mon.isoformat(),
                                                     "to": (mon + timedelta(days=21)).isoformat()}, format="json")
     assert r.status_code == 403
+
+
+# ---------------- Leave types & per-staff entitlements ----------------
+def test_medical_and_unpaid_leave_exist_as_standard_types():
+    from workforce.models import LeaveType
+    mc, ul = LeaveType.objects.get(code="MC"), LeaveType.objects.get(code="UL")
+    assert mc.paid and mc.needs_document and mc.prorates_commission
+    assert not ul.paid and ul.prorates_commission
+
+
+def test_hq_sets_different_entitlements_per_staff_on_profile(api, hq, manager, cindy, wendy):
+    al = _lt("AL").pk
+    r = api(hq).patch(f"/api/users/{cindy.pk}", {"leave_entitlements": [{"leave_type": al, "days": 18}]}, format="json")
+    assert r.status_code == 200
+    api(hq).patch(f"/api/users/{wendy.pk}", {"leave_entitlements": [{"leave_type": al, "days": 10}]}, format="json")
+    get = lambda u: next(b for b in api(hq).get("/api/leave/entitlement", {"staff": u.staff_profile.pk}).json() if b["code"] == "AL")
+    assert D(str(get(cindy)["days"])) == 18 and D(str(get(wendy)["days"])) == 10
+    assert api(manager).put("/api/leave/entitlement", {"staff": cindy.staff_profile.pk, "items": [{"leave_type": al, "days": 30}]},
+                            format="json").status_code == 403
+    assert AuditLog.objects.filter(action="leave.entitlement", after__changes__AL__to="18.0").exists() or \
+        AuditLog.objects.filter(action="leave.entitlement").exists()
+
+
+def test_new_staff_get_default_entitlements(api, hq, jb):
+    r = api(hq).post("/api/users", {"name": "New Girl", "phone": "+60129990001", "role": "STAFF", "outlet": jb.pk,
+                                    "password": "Seduisant#2026",
+                                    "leave_entitlements": [{"leave_type": _lt("AL").pk, "days": 8}]}, format="json")
+    assert r.status_code == 201
+    bal = {b["code"]: b for b in api(hq).get("/api/leave/entitlement", {"staff": r.json()["staff_id"]}).json()}
+    assert D(str(bal["AL"]["days"])) == 8 and D(str(bal["MC"]["days"])) == 14 and bal["UL"]["entitled"] is None
+
+
+def test_paid_leave_limited_by_balance_unpaid_is_not(api, hq, cindy):
+    api(hq).put("/api/leave/entitlement", {"staff": cindy.staff_profile.pk,
+                                           "items": [{"leave_type": _lt("AL").pk, "days": 1}]}, format="json")
+    mon = timezone.localdate() + timedelta(days=(7 - timezone.localdate().weekday()) + 14)
+    body = {"leave_type": _lt("AL").pk, "starts": mon.isoformat(), "ends": (mon + timedelta(days=1)).isoformat()}
+    r = api(cindy).post("/api/leave", body, format="json")
+    assert r.status_code == 400 and r.json()["code"] == "not_enough_leave" and "Unpaid" in r.json()["detail"]
+    body["leave_type"] = _lt("UL").pk
+    assert api(cindy).post("/api/leave", body, format="json").status_code == 201
+
+
+def test_entitlements_roll_over_to_new_year():
+    from workforce import services as wf
+    from workforce.models import LeaveEntitlement
+    year = timezone.localdate().year + 1
+    wf.roll_over_entitlements(year)
+    cindy = user("+60120000020")
+    assert LeaveEntitlement.objects.filter(staff=cindy.staff_profile, year=year, leave_type__code="AL").exists()
+
+
+# ---------------- Staff bookings: logged in detail, HQ notified ----------------
+def test_staff_booking_logged_with_details_and_hq_notified(frontdesk, hq, tess, jb, cindy, svc):
+    a = _book(frontdesk, tess, jb, cindy, svc, day=4)
+    e = AuditLog.objects.get(action="booking.create_by_staff", entity_id=str(a.pk))
+    assert e.actor == frontdesk and "Tess" in e.after["client"] and e.after["beautician"] == cindy.name
+    assert "Front" in e.after["booked_by"]
+    assert Notification.objects.filter(user=hq, kind="booking_by_staff", data__appointment=a.pk).exists()
+
+
+def test_client_app_booking_does_not_alert_hq(hq, tess, jb, cindy, svc):
+    a = _book(tess, tess, jb, cindy, svc, day=5)
+    assert not Notification.objects.filter(user=hq, kind="booking_by_staff", data__appointment=a.pk).exists()
+    assert AuditLog.objects.filter(action="booking.create", entity_id=str(a.pk)).exists()
+
+
+# ---------------- Regression tests from the platform audit ----------------
+def test_missing_or_bad_query_params_give_400_not_500(api, hq, cindy):
+    assert api(hq).get("/api/availability").status_code == 400
+    assert api(hq).get("/api/availability", {"outlet": 1, "service": 1, "date": "nope"}).status_code == 400
+    assert api(hq).get("/api/reports/sales").status_code == 200            # defaults to this month
+    assert api(cindy).get("/api/commission/statements/mine").status_code == 200
+    assert api(hq).get("/api/attendance/kiosk").status_code == 400         # HQ has no outlet of its own
+
+
+def test_desk_records_payment_without_online_gateway(api, frontdesk, tess, jb, cindy, svc, monkeypatch):
+    from sales import payments
+    called = []
+    monkeypatch.setattr(payments, "provider", lambda: called.append(1) or (_ for _ in ()).throw(AssertionError))
+    a = _book(frontdesk, tess, jb, cindy, svc, day=6)
+    r = api(frontdesk).post(f"/api/appointments/{a.pk}/pay", {"method": "CASH"}, format="json")
+    assert r.status_code == 200 and r.json()["status"] == "CONFIRMED" and not called
+    assert api(frontdesk).post(f"/api/appointments/{a.pk}/pay", {"method": "BITCOIN"}, format="json").status_code == 400
+
+
+def test_approving_leave_over_bookings_flags_them_for_a_standin(api, manager, hq, frontdesk, tess, jb, cindy, svc):
+    a = _book(frontdesk, tess, jb, cindy, svc, day=8)
+    d = timezone.localtime(a.start).date().isoformat()
+    r = api(cindy).post("/api/leave", {"leave_type": _lt("UL").pk, "starts": d, "ends": d}, format="json")
+    assert [c["id"] for c in r.json()["clashes"]] == [a.pk]          # visible before approving
+    r = api(manager).post(f"/api/leave/{r.json()['id']}/decide", {"approve": True}, format="json")
+    assert r.status_code == 200
+    a.refresh_from_db()
+    assert a.standin_requested
+    assert Notification.objects.filter(user=hq, kind="standin_needed", data__appointment=a.pk).exists()
+    assert AuditLog.objects.filter(action="leave.approve", outlet=jb).exists()   # visible in the manager's audit
+
+
+def test_colleagues_do_not_see_commission_setup(api, cindy, hq):
+    row = api(cindy).get("/api/staff").json()["results"][0]
+    assert "tl_override_rate" not in row and "commission_group" not in row
+    assert "tl_override_rate" in api(hq).get("/api/staff").json()["results"][0]
+
+
+def test_salary_change_logged_with_old_and_new_amount(api, owner, cindy):
+    from compensation.models import SalaryProfile
+    s = SalaryProfile.objects.filter(staff=cindy.staff_profile).first()
+    api(owner).patch(f"/api/payroll/salaries/{s.pk}", {"basic_salary": "2600.00"}, format="json")
+    e = AuditLog.objects.filter(action="salary.change").latest("id")
+    assert e.before["basic_salary"] != e.after["basic_salary"] and e.after["basic_salary"] == "2600.00"
+
+
+def test_pos_package_sale_needs_a_client(api, frontdesk, jb):
+    from catalog.models import Package
+    pkg = Package.objects.first()
+    r = api(frontdesk).post("/api/invoices", {"outlet": jb.pk, "lines": [{"item_type": "PACKAGE", "item_id": pkg.pk, "qty": 1,
+                                                                         "unit_price": str(pkg.normal_price), "credits": []}]}, format="json")
+    assert r.status_code == 400 and r.json()["code"] == "client_required"
+
+
+def test_dashboard_sales_today_is_net_of_refunds(api, hq, frontdesk, tess, jb, svc):
+    from sales import services as sales
+    before = D(str(api(hq).get("/api/dashboard").json()["sales_today"]))
+    inv = _paid_sale(frontdesk, tess, jb, svc, svc["EY-002"].normal_price)
+    line = inv.lines.first()
+    sales.refund(inv, hq, lines=[{"line_id": line.pk, "amount": line.amount}], method="WALLET", reason="x")
+    from django.core.cache import cache
+    cache.clear()
+    assert D(str(api(hq).get("/api/dashboard").json()["sales_today"])) == before
+
+
+def test_createsuperuser_makes_a_working_owner(api):
+    from core.models import Role, User
+    u = User.objects.create_superuser("+60129990009", "Str0ng#Pass", name="Real Owner")
+    assert u.role == Role.OWNER and u.staff_profile
+    for path in ("/api/me", "/api/extra-hours/balance", "/api/leave/balances", "/api/payroll/salaries", "/api/dashboard"):
+        assert api(u).get(path).status_code == 200, path

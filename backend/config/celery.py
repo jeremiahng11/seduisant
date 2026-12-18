@@ -15,6 +15,7 @@ app.conf.beat_schedule = {
     "payment-reminders": {"task": "bookings.tasks.payment_reminders", "schedule": crontab(minute="*/15")},
     "staff-upcoming": {"task": "bookings.tasks.remind_staff_upcoming", "schedule": crontab(minute="*/5")},
     "staff-digest": {"task": "bookings.tasks.staff_daily_digest", "schedule": crontab(hour=8, minute=0)},
+    "leave-rollover": {"task": "workforce.tasks.roll_over_leave_entitlements", "schedule": crontab(month_of_year=1, day_of_month=1, hour=0, minute=10)},
     "flag-unconfirmed": {"task": "bookings.tasks.flag_unconfirmed", "schedule": crontab(minute="*/10")},
     "monthly-commission": {"task": "compensation.tasks.compute_last_month", "schedule": crontab(hour=2, minute=0, day_of_month=1)},
 }
