@@ -354,3 +354,22 @@ def test_createsuperuser_makes_a_working_owner(api):
     assert u.role == Role.OWNER and u.staff_profile
     for path in ("/api/me", "/api/extra-hours/balance", "/api/leave/balances", "/api/payroll/salaries", "/api/dashboard"):
         assert api(u).get(path).status_code == 200, path
+
+
+def test_cross_site_preflight_allows_device_header(client, settings):
+    """The admin site and client app live on other domains (Render): browsers preflight every API call."""
+    r = client.options("/api/auth/otp/request", HTTP_ORIGIN="https://seduisant-admin.onrender.com",
+                       HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+                       HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type,x-device-id,authorization")
+    assert r.status_code == 200
+    assert r["access-control-allow-origin"] == "https://seduisant-admin.onrender.com"
+    assert "x-device-id" in r["access-control-allow-headers"].lower()
+    r = client.options("/api/auth/otp/request", HTTP_ORIGIN="https://evil.example.com",
+                       HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST")
+    assert "access-control-allow-origin" not in r
+
+
+def test_cors_origin_typos_are_tolerated():
+    from config.settings import _origin
+    assert _origin(" https://seduisant-admin.onrender.com/ ") == "https://seduisant-admin.onrender.com"
+    assert _origin("seduisant-app.onrender.com") == "https://seduisant-app.onrender.com"

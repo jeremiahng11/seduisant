@@ -84,6 +84,7 @@ if env_bool("DB_POOL", True):
         "min_size": int(env("DB_POOL_MIN", 1)),
         "max_size": int(env("DB_POOL_MAX", 8)),
         "timeout": 10,
+        "max_idle": 300,   # Django already health-checks each pooled connection before use
     }
 DATABASES["default"]["OPTIONS"]["options"] = "-c statement_timeout=15000"
 
@@ -151,7 +152,26 @@ SIMPLE_JWT = {
     "UPDATE_LAST_LOGIN": False,
 }
 
-CORS_ALLOWED_ORIGINS = [o for o in env("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:5174").split(",") if o]
+def _origin(o):
+    """Tolerate the usual typos: spaces, a trailing slash or path, a missing https://."""
+    o = o.strip()
+    if not o:
+        return ""
+    if "://" not in o:
+        o = "https://" + o
+    scheme, rest = o.split("://", 1)
+    return f"{scheme}://{rest.split('/')[0]}"
+
+
+CORS_ALLOWED_ORIGINS = [x for x in (_origin(o) for o in env(
+    "CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:5174").split(",")) if x]
+# The Blueprint's own admin and client sites on Render are always allowed, even with a random suffix.
+CORS_ALLOWED_ORIGIN_REGEXES = [r"^https://seduisant-(admin|app)(-[a-z0-9]+)*\.onrender\.com$"]
+from corsheaders.defaults import default_headers  # noqa: E402
+
+# The apps identify the device on every request (clock-in device check, audit trail).
+CORS_ALLOW_HEADERS = (*default_headers, "x-device-id")
+CORS_PREFLIGHT_MAX_AGE = 86400
 
 # --- Celery (background worker + scheduler) ---
 CELERY_BROKER_URL = env("REDIS_URL", "redis://localhost:6379/0")
