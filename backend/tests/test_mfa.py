@@ -73,9 +73,9 @@ def test_hq_resets_staff_authenticator_but_not_the_owners(api, hq, owner, cindy)
     assert api(owner).post(f"/api/users/{owner.pk}/reset-mfa").status_code == 200
 
 
-def test_client_app_still_uses_sms_only(api, settings):
-    settings.SEDUISANT = {**settings.SEDUISANT, "OTP_DEV_ECHO": True, "STAFF_MFA": "required"}
+def test_client_sms_codes_are_off(api, settings):
+    settings.SEDUISANT = {**settings.SEDUISANT, "OTP_DEV_ECHO": True}
     c = api()
     r = c.post("/api/auth/otp/request", {"phone": "+60123381029"}, format="json").json()
     v = c.post("/api/auth/otp/verify", {"phone": "+60123381029", "code": r["dev_code"]}, format="json")
-    assert v.status_code == 200 and v.json()["user"]["role"] == "CLIENT"
+    assert v.status_code == 400 and v.json()["code"] == "use_password"

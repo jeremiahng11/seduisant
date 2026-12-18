@@ -119,7 +119,9 @@ def otp_verify(request):
             return Response(mfa.start_setup(user))
         return _tokens(user)
 
-    # ---- client app: SMS code; new numbers become client accounts ----
+    # ---- client app: members sign in with mobile + password (auth/member/login), not SMS codes ----
+    if not settings.SEDUISANT.get("CLIENT_OTP"):
+        raise BusinessError("use_password", "Sign in with your mobile number and password.", 400)
     _check_sms_code(phone, code)
     if user and user.is_internal and user.has_usable_password() \
             and not user.check_password(request.data.get("password", "")):
@@ -131,6 +133,92 @@ def otp_verify(request):
     if not user.is_active:
         raise BusinessError("inactive", "This account is disabled", 403)
     return _tokens(user)
+
+
+MIN_PASSWORD = 8
+LOCK_AFTER, LOCK_FOR = 5, timedelta(minutes=15)
+
+
+def check_new_password(pw, user=None):
+    pw = pw or ""
+    if len(pw) < MIN_PASSWORD:
+        raise BusinessError("weak_password", f"Use at least {MIN_PASSWORD} characters.")
+    if (pw.isdigit() and len(set(pw)) < 3) or (user and pw.replace(" ", "") in user.phone):
+        raise BusinessError("weak_password", "That password is too easy to guess. Mix letters and numbers.")
+    return pw
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([OtpThrottle])
+def member_login(request):
+    """Client app: mobile number + password."""
+    phone = normalise_phone(request.data.get("phone", ""))
+    password = request.data.get("password", "")
+    user = User.objects.filter(phone=phone).first()
+    wrong = BusinessError("login_wrong", "That mobile number and password don't match.", 401)
+    if user is None or user.role != Role.CLIENT:
+        if user is not None and user.is_internal:
+            raise BusinessError("staff_account", "This is a staff number. Please sign in on the staff console.", 403)
+        raise wrong
+    now = timezone.now()
+    if user.locked_until and user.locked_until > now:
+        mins = max(1, int((user.locked_until - now).total_seconds() // 60) + 1)
+        raise BusinessError("locked", f"Too many wrong passwords. Try again in {mins} minutes, or ask the front desk to reset it.", 429)
+    if not user.has_usable_password():
+        raise BusinessError("no_password", "You don't have a password yet. Ask the front desk at your next visit and "
+                                           "they'll set one up for you.", 401)
+    if not user.is_active:
+        raise BusinessError("inactive", "This account is disabled", 403)
+    if not user.check_password(password):
+        user.failed_logins += 1
+        if user.failed_logins >= LOCK_AFTER:
+            user.failed_logins, user.locked_until = 0, now + LOCK_FOR
+            audit.log("auth.locked", actor=user, entity="User", entity_id=user.pk)
+        user.save(update_fields=["failed_logins", "locked_until"])
+        raise wrong
+    if user.failed_logins or user.locked_until:
+        user.failed_logins, user.locked_until = 0, None
+        user.save(update_fields=["failed_logins", "locked_until"])
+    return _tokens(user)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([OtpThrottle])
+def member_register(request):
+    """Client app: new members sign up with mobile, name and password. Existing numbers can't be claimed here."""
+    from people.models import Client
+    phone = normalise_phone(request.data.get("phone", ""))
+    name = (request.data.get("name") or "").strip()
+    if not 10 <= len(phone) <= 16:
+        raise BusinessError("bad_phone", "Enter a valid mobile number")
+    if len(name) < 2:
+        raise BusinessError("bad_name", "Enter your name")
+    if User.objects.filter(phone=phone).exists() or Client.objects.filter(contact_phone=phone).exists():
+        raise BusinessError("already_member", "This number is already registered. Sign in, or ask the front desk to set "
+                                              "your password if you haven't got one.", 409)
+    pw = check_new_password(request.data.get("password"))
+    user = User.objects.create_user(phone, pw, name=name[:120], role=Role.CLIENT)
+    Client.objects.create(user=user, code=f"C{secrets.token_hex(3).upper()}", source="App")
+    audit.log("member.register", actor=user, entity="User", entity_id=user.pk)
+    return _tokens(user)
+
+
+@api_view(["POST"])
+def change_password(request):
+    """Any signed-in user. Members with a temporary password are sent here first."""
+    u = request.user
+    if u.has_usable_password() and not u.must_change_password and not u.check_password(request.data.get("old_password", "")):
+        raise BusinessError("password_wrong", "Your current password is wrong.", 400)
+    pw = check_new_password(request.data.get("new_password"), u)
+    if u.has_usable_password() and u.check_password(pw):
+        raise BusinessError("same_password", "Choose a password different from the current one.")
+    u.set_password(pw)
+    u.must_change_password = False
+    u.save(update_fields=["password", "must_change_password"])
+    audit.log("auth.password_change", actor=u, entity="User", entity_id=u.pk)
+    return Response(MeSerializer(u).data)
 
 
 @api_view(["POST"])
@@ -159,7 +247,7 @@ class MeSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["id", "name", "phone", "role", "outlet", "outlet_name", "caps", "staff_id", "client_id", "is_beautician",
-                  "mfa_enabled"]
+                  "mfa_enabled", "must_change_password"]
 
     def get_caps(self, u):
         return sorted(caps_for(u))

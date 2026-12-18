@@ -364,6 +364,13 @@ export function Clients() {
     try { await api(`/clients/${selId}/packages/${p.id}/adjust`, { body: { sessions: n, reason } }); qc.invalidateQueries({ queryKey: ["pkgs", selId] }); }
     catch (e) { setErr(e); }
   };
+  const [tempPw, setTempPw] = useState<any>(null);
+  const setPw = async (c: any) => {
+    if (!confirm(`${c.has_password ? "Reset" : "Set"} the app password for ${c.name}? You'll see a temporary password to give her.`)) return;
+    setErr(null);
+    try { setTempPw(await api(`/clients/${c.id}/set-password`, { body: {} })); qc.invalidateQueries({ queryKey: ["client", c.id] }); }
+    catch (e) { setErr(e); }
+  };
   const tabs: [string, string][] = [["", "All clients"], ["owed", "Products waiting"], ["outstanding", "Owes money"]];
   return (
     <Page title="Clients" actions={<input className="input" style={{ width: 260 }} placeholder="Search name, phone, code, membership" value={q} onChange={(e) => setQ(e.target.value)} />}>
@@ -372,14 +379,19 @@ export function Clients() {
       <div className="card flush"><table className="t">
         <thead><tr><th>Client</th><th>Tier</th><th>Consultant</th><th className="num">Products waiting</th><th className="num">Owes</th><th className="num">Wallet</th></tr></thead>
         <tbody>{data.map((c: any) => (
-          <tr key={c.id} onClick={() => { setErr(null); setSelId(c.id); }} style={{ cursor: "pointer" }}><td><div className="row"><Avatar name={c.name} /><div><b>{c.name}</b><div className="small muted">{c.code} · {c.phone || "no number"}{!c.has_app_login && " · no app login"}</div></div></div></td>
+          <tr key={c.id} onClick={() => { setErr(null); setTempPw(null); setSelId(c.id); }} style={{ cursor: "pointer" }}><td><div className="row"><Avatar name={c.name} /><div><b>{c.name}</b><div className="small muted">{c.code} · {c.phone || "no number"}{!c.has_app_login && " · no app login"}</div></div></div></td>
             <td><Badge tone="bronze">{c.tier}</Badge></td><td className="small">{c.consultant_name || (c.legacy_consultant ? <span className="muted">{c.legacy_consultant} (old system)</span> : "—")}</td>
             <td className="num">{c.products_owed || "—"}</td><td className="num">{Number(c.outstanding) > 0 ? rm(c.outstanding) : "—"}</td><td className="num">{rm(c.wallet_balance)}</td></tr>
         ))}</tbody></table></div>
       {selId && sel && (
-        <Drawer title={sel.name} onClose={() => setSelId(null)}>
+        <Drawer title={sel.name} onClose={() => { setSelId(null); setTempPw(null); }}>
           <div className="small muted">{sel.code}{sel.membership_no && ` · ${sel.membership_no}`} · {sel.phone || "no number"} · {sel.tier}</div>
           {!sel.has_app_login && <div className="note small">This client shares a phone number with another client, so she can't sign in to the app until she has her own number. Update it in Users &amp; roles.</div>}
+          {sel.has_app_login && can("bookings.outlet", "bookings.all") && <div className="card row" style={{ marginTop: 8 }}>
+            <div className="grow small"><b>App login</b> · username {sel.phone}<div className="muted">{sel.has_password ? "Has a password" : "No password yet"}</div></div>
+            <button className="btn sm" onClick={() => setPw(sel)}>{sel.has_password ? "Reset password" : "Set password"}</button></div>}
+          {tempPw && <div className="note small">Temporary password for {tempPw.phone}: <b style={{ fontSize: 16, letterSpacing: 1 }}>{tempPw.temporary_password}</b><br />
+            Give it to the client now; it isn't shown again. She'll choose her own password when she signs in.</div>}
           {Number(sel.outstanding) > 0 && <div className="note small"><b>Owes {rm(sel.outstanding)}</b> from the previous system.</div>}
           <div className="small" style={{ marginTop: 8 }}>
             {sel.consultant_name ? <>Consultant: <b>{sel.consultant_name}</b></> : sel.legacy_consultant ? <>Consultant in old system: {sel.legacy_consultant}</> : null}

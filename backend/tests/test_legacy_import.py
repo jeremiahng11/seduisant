@@ -84,7 +84,7 @@ def test_customers_and_owed_products(imported):
     assert b["summary"]["matches_report_grand_total"] is True and b["created"] == 2
     owed = ProductOwed.objects.get(client=ang)
     assert owed.quantity == 2 and owed.product.sku == "ZT-001" and owed.outlet.code == "ZZ"
-    assert Client.objects.filter(code="ZZN009").exists()  # only in the owed report, created from it
+    assert Client.objects.get(code="ZZN009").home_outlet.code == "ZZ"   # only in the owed report: created, with its outlet
 
 
 def test_reimport_is_idempotent(imported, owner):

@@ -65,11 +65,12 @@ class ClientSerializer(serializers.ModelSerializer):
     consultant_name = serializers.CharField(source="consultant.user.name", default=None, read_only=True)
     relationship = serializers.SerializerMethodField()
     has_app_login = serializers.SerializerMethodField()
+    has_password = serializers.SerializerMethodField()
     products_owed = serializers.SerializerMethodField()
 
     class Meta:
         model = Client
-        fields = ["id", "code", "name", "phone", "has_app_login", "tier", "home_outlet", "consultant", "consultant_name",
+        fields = ["id", "code", "name", "phone", "has_app_login", "has_password", "tier", "home_outlet", "consultant", "consultant_name",
                   "wallet_balance", "points", "skin_notes", "marketing_consent", "relationship", "membership_no",
                   "date_of_birth", "source", "first_visit", "legacy_consultant", "outstanding", "products_owed"]
         read_only_fields = ["wallet_balance", "points", "outstanding", "legacy_consultant", "membership_no"]
@@ -83,6 +84,9 @@ class ClientSerializer(serializers.ModelSerializer):
 
     def get_has_app_login(self, c):
         return not c.user.phone.startswith("~")
+
+    def get_has_password(self, c):
+        return c.user.has_usable_password()
 
     def get_products_owed(self, c):
         if self.context.get("view") and getattr(self.context["view"], "action", "") == "list":
@@ -137,6 +141,25 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
     @action(detail=True, methods=["get"])
     def packages(self, request, pk=None):
         return Response(PackageBalanceSerializer(self.get_object().packages.select_related("service"), many=True).data)
+
+    @action(detail=True, methods=["post"], url_path="set-password",
+            permission_classes=[HasCap.of("bookings.outlet", "bookings.all")])
+    def set_password(self, request, pk=None):
+        """Front desk gives a member a temporary password (shown once); she must change it at first sign-in."""
+        import secrets as _s
+        c = self.get_object()
+        u = c.user
+        if u.phone.startswith("~"):
+            raise BusinessError("no_login", "This client shares a phone number with another client. Give her her own "
+                                            "mobile number first (Users & roles), then set the password.")
+        alphabet = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+        temp = "".join(_s.choice(alphabet) for _ in range(8))
+        u.set_password(temp)
+        u.must_change_password = True
+        u.failed_logins, u.locked_until = 0, None
+        u.save(update_fields=["password", "must_change_password", "failed_logins", "locked_until"])
+        audit.log("member.password_reset", actor=request.user, entity="Client", entity_id=c.pk, after={"client": c.code})
+        return Response({"phone": u.phone, "temporary_password": temp})
 
     @action(detail=True, methods=["post"], url_path=r"packages/(?P<bal_id>\d+)/adjust",
             permission_classes=[HasCap.of("pricing.approve")])

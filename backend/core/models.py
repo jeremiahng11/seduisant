@@ -40,13 +40,17 @@ class UserManager(BaseUserManager):
 
 
 class User(AbstractBaseUser, PermissionsMixin):
-    """Single identity for internal users and clients. Login is by mobile number (+ OTP)."""
+    """Single identity for internal users and clients. Login is by mobile number + password (staff add MFA)."""
 
     phone = models.CharField(max_length=20, unique=True)
     # Authenticator-app MFA (TOTP) for staff. Secret is encrypted; last_step blocks code replay.
     mfa_secret = models.TextField(blank=True, default="")
     mfa_enabled = models.BooleanField(default=False)
     mfa_last_step = models.BigIntegerField(default=0)
+    # Member (client) password sign-in: temporary passwords must be changed; repeated failures lock briefly.
+    must_change_password = models.BooleanField(default=False)
+    failed_logins = models.PositiveSmallIntegerField(default=0)
+    locked_until = models.DateTimeField(null=True, blank=True)
     staff_code = models.CharField(max_length=20, unique=True, null=True, blank=True)
     name = models.CharField(max_length=120)
     email = models.EmailField(blank=True)

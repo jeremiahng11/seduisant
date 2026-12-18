@@ -373,6 +373,9 @@ def import_products_owed(raw, by, report):
         product = Product.objects.get(sku=sku)
         outlet = _outlet(r[3], report)
         product.outlets.add(outlet)
+        if client.home_outlet_id is None:
+            client.home_outlet = outlet
+            client.save(update_fields=["home_outlet"])
         d = _date(r[1])
         try:
             t = datetime.strptime(_blank(r[2]), "%H:%M:%S").time()
@@ -560,6 +563,9 @@ def import_services_owed(raw, by, report):
             new_services.append(f"{svc.sku} {svc.name}")
         outlet = _outlet(col(r, "Outlet"), report)
         svc.outlets.add(outlet)      # clients must be able to redeem where they bought
+        if client.home_outlet_id is None:
+            client.home_outlet = outlet
+            client.save(update_fields=["home_outlet"])
         bal = PackageBalance.objects.create(
             client=client, service=svc, sessions_total=qty, sessions_left=qty, source="migration",
             value=value, client_owing=owing, reference=_blank(col(r, "Trans #"))[:40],
