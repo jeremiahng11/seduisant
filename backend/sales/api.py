@@ -178,19 +178,45 @@ class ProductOwedViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
 @parser_classes([MultiPartParser])
 def data_import(request):
     """Upload one or more files (field 'file', repeatable). Preview by default; dry_run=0 imports them all
-    together, in the right order, all-or-nothing."""
-    from sales import legacy
+    together, in the right order, all-or-nothing. Work happens on the background worker; poll the job."""
+    import base64
+    from sales.models import ImportJob
+    from sales.tasks import run_import_job
     files = request.FILES.getlist("file")
     if not files:
         raise BusinessError("no_file", "Choose the files to upload.")
     if len(files) > 6 or sum(f.size for f in files) > 40 * 1024 * 1024:
         raise BusinessError("too_big", "Upload at most 6 files and 40 MB at a time.")
     dry = str(request.data.get("dry_run", "1")).lower() not in ("0", "false", "no")
-    try:
-        reports = legacy.run_many([(f.name, f.read()) for f in files], request.user, dry_run=dry)
-    except ValueError as e:
-        raise BusinessError("bad_file", str(e))
-    return Response({"dry_run": dry, "reports": reports})
+    job = ImportJob.objects.create(created_by=request.user, dry_run=dry, filenames=[f.name for f in files],
+                                   files=[{"name": f.name, "data": base64.b64encode(f.read()).decode()} for f in files])
+
+    def enqueue():
+        try:
+            run_import_job.delay(job.pk)
+        except Exception:      # broker/worker unreachable: say so instead of leaving the job waiting forever
+            ImportJob.objects.filter(pk=job.pk, status=ImportJob.Status.QUEUED).update(
+                status=ImportJob.Status.FAILED, files=[],
+                error="The background worker isn't reachable, so nothing was imported. Check that seduisant-worker "
+                      "and seduisant-redis are running on Render, then try again.")
+    transaction.on_commit(enqueue)
+    job.refresh_from_db()
+    return Response(_job_json(job), status=202)
+
+
+def _job_json(job):
+    return {"id": job.pk, "status": job.status, "dry_run": job.dry_run, "filenames": job.filenames,
+            "created_at": job.created_at, "result": job.result, "error": job.error}
+
+
+@api_view(["GET"])
+@permission_classes([HasCap.of("settings.manage")])
+def import_job(request, job_id):
+    from sales.models import ImportJob
+    job = ImportJob.objects.filter(pk=job_id).first()
+    if job is None or (job.created_by_id != request.user.pk and not request.user.has_cap("payroll.manage")):
+        raise BusinessError("not_found", "Import not found.", 404)
+    return Response(_job_json(job))
 
 
 @api_view(["GET"])

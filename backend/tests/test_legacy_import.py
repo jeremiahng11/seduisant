@@ -111,13 +111,24 @@ def test_collect_owed_product(imported, api, owner):
         legacy.run("products_owed", OWED, owner, dry_run=True)
 
 
-def test_import_endpoint_is_hq_only(db, api, owner, frontdesk):
+def _post(api_client, data, capture):
+    with capture(execute=True):
+        r = api_client.post("/api/imports", data, format="multipart")
+    if r.status_code == 202:
+        r = api_client.get(f"/api/imports/{r.data['id']}")
+        assert r.data["status"] in ("DONE", "FAILED"), r.data
+    return r
+
+
+def test_import_endpoint_is_hq_only(db, api, owner, frontdesk, django_capture_on_commit_callbacks):
     f = io.BytesIO(CUSTOMERS)
     f.name = "customers.csv"
     assert api(frontdesk).post("/api/imports", {"file": f}, format="multipart").status_code == 403
     f.seek(0)
-    r = api(owner).post("/api/imports", {"file": f}, format="multipart")
-    assert r.status_code == 200 and r.data["reports"][0]["kind"] == "customers" and r.data["dry_run"] is True
+    r = _post(api(owner), {"file": f}, django_capture_on_commit_callbacks)
+    assert r.data["status"] == "DONE" and r.data["result"]["reports"][0]["kind"] == "customers" and r.data["dry_run"] is True
+    from sales.models import ImportJob
+    assert ImportJob.objects.get(pk=r.data["id"]).files == []        # uploaded contents not kept
 
 
 def test_staff_template_round_trip(imported, api, owner, hq):
@@ -215,8 +226,9 @@ def test_treatment_sessions_owed(imported, owner, api, frontdesk):
     assert res.status_code == 200 and res.data["sessions_left"] == 10 and res.data["sessions_total"] == 10
 
 
-def test_multi_file_upload_orders_and_is_all_or_nothing(db, api, owner):
+def test_multi_file_upload_orders_and_is_all_or_nothing(db, api, owner, django_capture_on_commit_callbacks):
     from people.models import Client, PackageBalance
+    cap = django_capture_on_commit_callbacks
 
     def f(raw, name):
         b = io.BytesIO(raw)
@@ -224,19 +236,30 @@ def test_multi_file_upload_orders_and_is_all_or_nothing(db, api, owner):
         return b
     # chosen in the "wrong" order on purpose
     files = [f(SVC_OWED, "4.csv"), f(OWED, "3.csv"), f(SERVICES, "2.csv"), f(CUSTOMERS, "1.csv")]
-    r = api(owner).post("/api/imports", {"file": files}, format="multipart")
-    assert r.status_code == 200 and r.data["dry_run"] is True
-    assert [x["label"] for x in r.data["reports"]] == ["Customer Creation", "Service Listing",
-                                                        "Product Owed to Customer", "Service Value Owed to Customer"]
+    r = _post(api(owner), {"file": files}, cap)
+    assert r.data["status"] == "DONE" and r.data["dry_run"] is True
+    assert [x["label"] for x in r.data["result"]["reports"]] == ["Customer Creation", "Service Listing",
+                                                                  "Product Owed to Customer", "Service Value Owed to Customer"]
     assert not Client.objects.filter(code="ZZA001").exists()      # preview saved nothing
     for x in files:
         x.seek(0)
-    r = api(owner).post("/api/imports", {"file": files, "dry_run": "0"}, format="multipart")
-    assert r.status_code == 200 and r.data["dry_run"] is False
+    r = _post(api(owner), {"file": files, "dry_run": "0"}, cap)
+    assert r.data["status"] == "DONE" and r.data["dry_run"] is False
     assert PackageBalance.objects.filter(client__code="ZZA001", sessions_left=8).exists()
     # a bad file stops the whole batch
-    bad = [f(CUSTOMERS, "1.csv"), f(b"nonsense", "x.csv")]
-    r = api(owner).post("/api/imports", {"file": bad}, format="multipart")
-    assert r.status_code == 400 and "x.csv" in str(r.data)
-    two = [f(CUSTOMERS, "a.csv"), f(CUSTOMERS, "b.csv")]
-    assert api(owner).post("/api/imports", {"file": two}, format="multipart").status_code == 400
+    r = _post(api(owner), {"file": [f(CUSTOMERS, "1.csv"), f(b"nonsense", "x.csv")]}, cap)
+    assert r.data["status"] == "FAILED" and "x.csv" in r.data["error"]
+    r = _post(api(owner), {"file": [f(CUSTOMERS, "a.csv"), f(CUSTOMERS, "b.csv")]}, cap)
+    assert r.data["status"] == "FAILED"
+
+
+def test_import_reports_unreachable_worker(db, api, owner, django_capture_on_commit_callbacks, monkeypatch):
+    from sales import tasks
+
+    def boom(*a, **k):
+        raise ConnectionError("no broker")
+    monkeypatch.setattr(tasks.run_import_job, "delay", boom)
+    b = io.BytesIO(CUSTOMERS)
+    b.name = "c.csv"
+    r = _post(api(owner), {"file": b}, django_capture_on_commit_callbacks)
+    assert r.data["status"] == "FAILED" and "worker" in r.data["error"]

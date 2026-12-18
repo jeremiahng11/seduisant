@@ -71,6 +71,7 @@ api = [
     path("commission/calculator", comp.calculator),
     path("imports", sales.data_import),
     path("imports/staff-template", sales.staff_template),
+    path("imports/<int:job_id>", sales.import_job),
     path("", include(r.urls)),
 ]
 
