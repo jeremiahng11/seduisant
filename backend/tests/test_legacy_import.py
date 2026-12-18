@@ -253,13 +253,50 @@ def test_multi_file_upload_orders_and_is_all_or_nothing(db, api, owner, django_c
     assert r.data["status"] == "FAILED"
 
 
-def test_import_reports_unreachable_worker(db, api, owner, django_capture_on_commit_callbacks, monkeypatch):
+def test_import_runs_even_if_queue_is_down(db, api, owner, django_capture_on_commit_callbacks, monkeypatch):
     from sales import tasks
 
     def boom(*a, **k):
         raise ConnectionError("no broker")
+
+    class InlineThread:
+        def __init__(self, target, args, daemon):
+            self.args = args
+
+        def start(self):
+            tasks.process(*self.args)
     monkeypatch.setattr(tasks.run_import_job, "delay", boom)
+    monkeypatch.setattr(tasks.threading, "Thread", InlineThread)
     b = io.BytesIO(CUSTOMERS)
     b.name = "c.csv"
     r = _post(api(owner), {"file": b}, django_capture_on_commit_callbacks)
-    assert r.data["status"] == "FAILED" and "worker" in r.data["error"]
+    assert r.data["status"] == "DONE"
+
+
+def test_queued_job_runs_without_a_worker(db, api, owner, django_capture_on_commit_callbacks, monkeypatch):
+    """If no worker picks a job up (worker down or on an older version), checking on it runs it in the API."""
+    from datetime import timedelta
+    from django.utils import timezone
+    from sales import tasks
+    from sales.models import ImportJob
+    monkeypatch.setattr(tasks.run_import_job, "delay", lambda *a, **k: None)     # worker never takes it
+
+    class InlineThread:
+        def __init__(self, target, args, daemon):
+            self.target, self.args = target, args
+
+        def start(self):
+            tasks.process(*self.args)
+    monkeypatch.setattr(tasks.threading, "Thread", InlineThread)
+    b = io.BytesIO(CUSTOMERS)
+    b.name = "c.csv"
+    with django_capture_on_commit_callbacks(execute=True):
+        r = api(owner).post("/api/imports", {"file": b}, format="multipart")
+    jid = r.data["id"]
+    assert api(owner).get(f"/api/imports/{jid}").data["status"] == "QUEUED"      # still inside the grace period
+    ImportJob.objects.filter(pk=jid).update(created_at=timezone.now() - timedelta(seconds=30))
+    j = api(owner).get(f"/api/imports/{jid}").data
+    assert j["status"] == "DONE" and j["result"]["reports"][0]["created"] == 3
+    # a late worker doesn't run it a second time
+    tasks.run_import_job(jid)
+    assert ImportJob.objects.get(pk=jid).status == "DONE"

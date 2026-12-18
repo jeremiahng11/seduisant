@@ -194,11 +194,9 @@ def data_import(request):
     def enqueue():
         try:
             run_import_job.delay(job.pk)
-        except Exception:      # broker/worker unreachable: say so instead of leaving the job waiting forever
-            ImportJob.objects.filter(pk=job.pk, status=ImportJob.Status.QUEUED).update(
-                status=ImportJob.Status.FAILED, files=[],
-                error="The background worker isn't reachable, so nothing was imported. Check that seduisant-worker "
-                      "and seduisant-redis are running on Render, then try again.")
+        except Exception:      # queue (Redis) unreachable: run it here in the background instead
+            from sales.tasks import start_here
+            start_here(job.pk)
     transaction.on_commit(enqueue)
     job.refresh_from_db()
     return Response(_job_json(job), status=202)
@@ -216,6 +214,9 @@ def import_job(request, job_id):
     job = ImportJob.objects.filter(pk=job_id).first()
     if job is None or (job.created_by_id != request.user.pk and not request.user.has_cap("payroll.manage")):
         raise BusinessError("not_found", "Import not found.", 404)
+    from sales.tasks import nudge
+    nudge(job)
+    job.refresh_from_db()
     return Response(_job_json(job))
 
 
