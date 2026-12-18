@@ -266,51 +266,59 @@ export function AuditTools({ filters }: { filters: Record<string, any> }) {
 
 
 /* ---------------- Data import (Owner / HQ) ---------------- */
-const KIND_LABEL: Record<string, string> = { customers: "Customer list", products_owed: "Products owed to clients", services: "Service menu", services_owed: "Treatment sessions owed", staff: "Staff template" };
 export function DataImport() {
-  const [file, setFile] = useState<File | null>(null);
-  const [report, setReport] = useState<any>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [result, setResult] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<any>(null);
   const send = async (dry: boolean) => {
-    if (!file) return;
-    if (!dry && !confirm(`Import ${file.name} for real? ${report?.created ?? 0} new and ${report?.updated ?? 0} updated records will be saved.`)) return;
+    if (!files.length) return;
+    if (!dry && !confirm(`Import ${files.length} file${files.length > 1 ? "s" : ""} for real? Everything in the preview will be saved.`)) return;
     setBusy(true); setErr(null);
-    const form = new FormData(); form.append("file", file); form.append("dry_run", dry ? "1" : "0");
-    try { setReport(await api("/imports", { form })); } catch (e) { setErr(e); } finally { setBusy(false); }
+    const form = new FormData();
+    files.forEach((f) => form.append("file", f));
+    form.append("dry_run", dry ? "1" : "0");
+    try { setResult(await api("/imports", { form })); } catch (e) { setErr(e); setResult(null); } finally { setBusy(false); }
   };
-  const s = report?.summary || {};
+  const problems = (result?.reports || []).reduce((n: number, r: any) => n + (r.problems?.length || 0), 0);
   return (
-    <Page title="Import data" sub="Bring clients, products owed and staff over from the previous system">
+    <Page title="Import data" sub="Bring clients, treatments, packages and staff over from the previous system">
       <div className="card" style={{ maxWidth: 760 }}>
-        <ol className="small" style={{ marginTop: 0, lineHeight: 1.7 }}>
-          <li>Upload the <b>Customer Creation</b> report (CSV) first.</li>
-          <li>Then the <b>Product Owed to Customer</b> report (CSV).</li>
-          <li>The <b>Service Listing by Outlet</b> report (CSV) for each outlet, any time.</li>
-          <li>The <b>Service Value Owed to Customer</b> report (CSV): clients' remaining treatment sessions. Upload after the service menu.</li>
-          <li>Then the staff template. <a href="#" onClick={(e) => { e.preventDefault(); download("/imports/staff-template", "Seduisant_Staff_Template.xlsx").catch(setErr); }}>Download the staff template</a>; it lists the consultant names from your client list.</li>
-        </ol>
-        <div className="row" style={{ gap: 8 }}>
-          <input type="file" accept=".csv,.xlsx" onChange={(e) => { setFile(e.target.files?.[0] || null); setReport(null); }} />
-          <button className="btn" disabled={!file || busy} onClick={() => send(true)}>{busy ? "Checking…" : "Check file"}</button>
+        <div className="small" style={{ lineHeight: 1.7 }}>
+          Choose all your files at once; they're put in the right order for you and imported together:
+          <b> Customer Creation</b>, <b>Service Listing</b>, <b>Product Owed to Customer</b>, <b>Service Value Owed to Customer</b> (CSV from the old system)
+          and the <b>staff template</b>{" "}
+          (<a href="#" onClick={(e) => { e.preventDefault(); download("/imports/staff-template", "Seduisant_Staff_Template.xlsx").catch(setErr); }}>download it here</a>).
+          You can also add a file later on its own; nothing is duplicated.
+        </div>
+        <div className="row" style={{ gap: 8, marginTop: 12 }}>
+          <input type="file" multiple accept=".csv,.xlsx" onChange={(e) => { setFiles(Array.from(e.target.files || [])); setResult(null); setErr(null); }} />
+          <button className="btn" disabled={!files.length || busy} onClick={() => send(true)}>{busy ? "Checking…" : `Check ${files.length || ""} file${files.length === 1 ? "" : "s"}`}</button>
         </div>
         <ErrorText error={err} />
       </div>
-      {report && (
+      {result && (
         <div className="card" style={{ maxWidth: 760 }}>
-          <div className="row"><b className="grow">{KIND_LABEL[report.kind] || report.kind} · {report.filename}</b>
-            <Badge tone={report.dry_run ? "bronze" : "green"}>{report.dry_run ? "Preview, nothing saved yet" : "Imported"}</Badge></div>
-          <div className="row" style={{ gap: 24, margin: "12px 0" }}>
-            <div><div className="small muted">New</div><b>{report.created}</b></div>
-            <div><div className="small muted">Updated</div><b>{report.updated}</b></div>
-            <div><div className="small muted">Skipped</div><b>{report.skipped}</b></div>
-            {Object.entries(s).map(([k, v]) => <div key={k}><div className="small muted">{k.replace(/_/g, " ")}</div><b>{String(v)}</b></div>)}
-          </div>
-          {report.problems?.length > 0 && <><h3 className="b" style={{ fontFamily: "Inter" }}>Rows that need fixing</h3><ul className="small">{report.problems.map((p: string, i: number) => <li key={i}>{p}</li>)}</ul></>}
-          {report.notes?.map((n: string, i: number) => <div key={i} className="note small">{n}</div>)}
-          {report.passwords?.length > 0 && <><h3 className="b" style={{ fontFamily: "Inter" }}>Temporary passwords (shown once, give each person theirs privately)</h3>
-            <table className="t"><tbody>{report.passwords.map((p: any) => <tr key={p.phone}><td>{p.name}</td><td>{p.phone}</td><td><code>{p.temporary_password}</code></td></tr>)}</tbody></table></>}
-          {report.dry_run && <button className="btn primary" style={{ marginTop: 12 }} disabled={busy} onClick={() => send(false)}>Import now</button>}
+          <div className="row"><b className="grow">{result.dry_run ? "Preview, nothing saved yet" : "Imported"}</b>
+            <Badge tone={result.dry_run ? "bronze" : "green"}>{result.reports.length} file{result.reports.length > 1 ? "s" : ""}</Badge></div>
+          {result.reports.map((r: any, i: number) => (
+            <div key={i} style={{ borderTop: "1px solid #eee", marginTop: 12, paddingTop: 12 }}>
+              <div className="row"><b className="grow">{i + 1}. {r.label}</b><span className="small muted">{r.filename}</span></div>
+              <div className="row" style={{ gap: 24, margin: "8px 0", flexWrap: "wrap" }}>
+                <div><div className="small muted">New</div><b>{r.created}</b></div>
+                <div><div className="small muted">Updated</div><b>{r.updated}</b></div>
+                <div><div className="small muted">Skipped</div><b>{r.skipped}</b></div>
+                {Object.entries(r.summary || {}).map(([k, v]) => <div key={k}><div className="small muted">{k.replace(/_/g, " ")}</div><b>{String(v)}</b></div>)}
+              </div>
+              {r.problems?.length > 0 && <ul className="small" style={{ color: "#A4452C" }}>{r.problems.map((p: string, j: number) => <li key={j}>{p}</li>)}</ul>}
+              {r.notes?.map((n: string, j: number) => <div key={j} className="note small">{n}</div>)}
+              {r.passwords?.length > 0 && <><h3 className="b" style={{ fontFamily: "Inter" }}>Temporary passwords (shown once, give each person theirs privately)</h3>
+                <table className="t"><tbody>{r.passwords.map((p: any) => <tr key={p.phone}><td>{p.name}</td><td>{p.phone}</td><td><code>{p.temporary_password}</code></td></tr>)}</tbody></table></>}
+            </div>
+          ))}
+          {result.dry_run && <div style={{ marginTop: 12 }}>
+            {problems > 0 && <div className="small" style={{ color: "#A4452C", marginBottom: 8 }}>{problems} row{problems > 1 ? "s" : ""} will be skipped. Fix them in the file and check again, or import without them.</div>}
+            <button className="btn primary" disabled={busy} onClick={() => send(false)}>{busy ? "Importing…" : "Import all"}</button></div>}
         </div>
       )}
     </Page>

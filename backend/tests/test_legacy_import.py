@@ -117,7 +117,7 @@ def test_import_endpoint_is_hq_only(db, api, owner, frontdesk):
     assert api(frontdesk).post("/api/imports", {"file": f}, format="multipart").status_code == 403
     f.seek(0)
     r = api(owner).post("/api/imports", {"file": f}, format="multipart")
-    assert r.status_code == 200 and r.data["kind"] == "customers" and r.data["dry_run"] is True
+    assert r.status_code == 200 and r.data["reports"][0]["kind"] == "customers" and r.data["dry_run"] is True
 
 
 def test_staff_template_round_trip(imported, api, owner, hq):
@@ -213,3 +213,30 @@ def test_treatment_sessions_owed(imported, owner, api, frontdesk):
     assert api(owner).post(url, {"sessions": 10}, format="json").status_code == 400
     res = api(owner).post(url, {"sessions": 10, "reason": "Client paid the balance"}, format="json")
     assert res.status_code == 200 and res.data["sessions_left"] == 10 and res.data["sessions_total"] == 10
+
+
+def test_multi_file_upload_orders_and_is_all_or_nothing(db, api, owner):
+    from people.models import Client, PackageBalance
+
+    def f(raw, name):
+        b = io.BytesIO(raw)
+        b.name = name
+        return b
+    # chosen in the "wrong" order on purpose
+    files = [f(SVC_OWED, "4.csv"), f(OWED, "3.csv"), f(SERVICES, "2.csv"), f(CUSTOMERS, "1.csv")]
+    r = api(owner).post("/api/imports", {"file": files}, format="multipart")
+    assert r.status_code == 200 and r.data["dry_run"] is True
+    assert [x["label"] for x in r.data["reports"]] == ["Customer Creation", "Service Listing",
+                                                        "Product Owed to Customer", "Service Value Owed to Customer"]
+    assert not Client.objects.filter(code="ZZA001").exists()      # preview saved nothing
+    for x in files:
+        x.seek(0)
+    r = api(owner).post("/api/imports", {"file": files, "dry_run": "0"}, format="multipart")
+    assert r.status_code == 200 and r.data["dry_run"] is False
+    assert PackageBalance.objects.filter(client__code="ZZA001", sessions_left=8).exists()
+    # a bad file stops the whole batch
+    bad = [f(CUSTOMERS, "1.csv"), f(b"nonsense", "x.csv")]
+    r = api(owner).post("/api/imports", {"file": bad}, format="multipart")
+    assert r.status_code == 400 and "x.csv" in str(r.data)
+    two = [f(CUSTOMERS, "a.csv"), f(CUSTOMERS, "b.csv")]
+    assert api(owner).post("/api/imports", {"file": two}, format="multipart").status_code == 400

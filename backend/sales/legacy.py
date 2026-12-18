@@ -160,7 +160,44 @@ def _report(kind):
     return {"kind": kind, "created": 0, "updated": 0, "skipped": 0, "problems": [], "notes": [], "summary": {}}
 
 
-def run(kind, raw, by, dry_run=True, filename=""):
+ORDER = ["customers", "services", "products_owed", "services_owed", "staff"]
+LABEL = {"customers": "Customer Creation", "services": "Service Listing", "products_owed": "Product Owed to Customer",
+         "services_owed": "Service Value Owed to Customer", "staff": "Staff template"}
+
+
+def run_many(files, by, dry_run=True):
+    """Import several files together, in the right order, all-or-nothing.
+    files: [(filename, raw)]. A preview (dry_run) runs every file against the earlier ones, then undoes everything."""
+    jobs, reports = [], []
+    for name, raw in files:
+        kind = detect(name, raw)
+        if kind is None:
+            raise ValueError(f"{name}: unrecognised file. Upload the old system's reports as CSV, or the staff template.")
+        jobs.append((ORDER.index(kind), name, kind, raw))
+    kinds = [k for _, _, k, _ in jobs]
+    dup = {k for k in kinds if kinds.count(k) > 1}
+    if dup:
+        raise ValueError("Two files of the same kind were chosen: " + ", ".join(LABEL[k] for k in dup) + ". Pick one of each.")
+    jobs.sort()
+    try:
+        with transaction.atomic():
+            for _, name, kind, raw in jobs:
+                try:
+                    rep = run(kind, raw, by, dry_run=False, filename=name, _audit=not dry_run)
+                except ValueError as e:
+                    raise ValueError(f"{name}: {e}")
+                rep["filename"], rep["label"] = name, LABEL[kind]
+                reports.append(rep)
+            if dry_run:
+                raise Rollback()
+    except Rollback:
+        for rep in reports:
+            rep["dry_run"] = True
+            rep["passwords"] = []
+    return reports
+
+
+def run(kind, raw, by, dry_run=True, filename="", _audit=True):
     """Import one file. Returns a report; with dry_run nothing is kept."""
     fn = {"customers": import_customers, "products_owed": import_products_owed, "services": import_services,
           "services_owed": import_services_owed}.get(kind)
@@ -176,8 +213,9 @@ def run(kind, raw, by, dry_run=True, filename=""):
             fn(raw, by, report)
             if dry_run:
                 raise Rollback()
-            audit.log(f"import.{kind}", actor=by, entity="Import", entity_id=filename[:60],
-                      after={k: report[k] for k in ("created", "updated", "skipped")} | {"summary": report["summary"]})
+            if _audit:
+                audit.log(f"import.{kind}", actor=by, entity="Import", entity_id=filename[:60],
+                          after={k: report[k] for k in ("created", "updated", "skipped")} | {"summary": report["summary"]})
     except Rollback:
         pass
     if dry_run and report.get("passwords"):

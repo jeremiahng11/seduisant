@@ -177,21 +177,20 @@ class ProductOwedViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
 @permission_classes([HasCap.of("settings.manage")])
 @parser_classes([MultiPartParser])
 def data_import(request):
+    """Upload one or more files (field 'file', repeatable). Preview by default; dry_run=0 imports them all
+    together, in the right order, all-or-nothing."""
     from sales import legacy
-    f = request.FILES.get("file")
-    if not f:
-        raise BusinessError("no_file", "Choose a file to upload.")
-    if f.size > 15 * 1024 * 1024:
-        raise BusinessError("too_big", "That file is over 15 MB.")
-    raw = f.read()
-    kind = request.data.get("kind") or legacy.detect(f.name, raw)
+    files = request.FILES.getlist("file")
+    if not files:
+        raise BusinessError("no_file", "Choose the files to upload.")
+    if len(files) > 6 or sum(f.size for f in files) > 40 * 1024 * 1024:
+        raise BusinessError("too_big", "Upload at most 6 files and 40 MB at a time.")
     dry = str(request.data.get("dry_run", "1")).lower() not in ("0", "false", "no")
     try:
-        report = legacy.run(kind, raw, request.user, dry_run=dry, filename=f.name)
+        reports = legacy.run_many([(f.name, f.read()) for f in files], request.user, dry_run=dry)
     except ValueError as e:
         raise BusinessError("bad_file", str(e))
-    report["filename"] = f.name
-    return Response(report)
+    return Response({"dry_run": dry, "reports": reports})
 
 
 @api_view(["GET"])
