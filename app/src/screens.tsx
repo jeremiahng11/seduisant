@@ -316,6 +316,15 @@ export function Packages() {
           <div className="row"><span className="small muted grow">{p.expires ? `Expires ${p.expires}` : "No expiry"}</span>{p.sessions_left > 0 && <Link className="pill on" style={{ textDecoration: "none" }} to={`/book?service=${p.service}`}>Book session</Link>}</div>
         </div>
       ))}
+      {(prof?.products_owed || []).length > 0 && <>
+        <div className="h2" style={{ fontSize: 18 }}>Products waiting for you</div>
+        <div className="card col" style={{ gap: 10 }}>
+          {prof.products_owed.map((o: any) => (
+            <div key={o.id} className="row"><b className="grow small">{o.product}</b><span className="small"><b>{o.quantity}</b> to collect</span></div>
+          ))}
+          <div className="small muted">Already paid for. Collect them at {prof.products_owed[0].outlet} on your next visit.</div>
+        </div>
+      </>}
       <div className="card dark row"><Gift color="#E9C99F" /><div><b>Wallet {rm(prof?.wallet_balance)}</b><div className="small" style={{ color: "#B9C1C6" }}>Refunds & credits · {prof?.points ?? 0} points</div></div></div>
     </div>
   );

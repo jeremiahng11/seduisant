@@ -134,3 +134,38 @@ class RefundLine(models.Model):
     line = models.ForeignKey(InvoiceLine, on_delete=models.PROTECT, related_name="refund_lines")
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     return_sessions = models.PositiveSmallIntegerField(default=0)
+
+
+class ProductOwed(models.Model):
+    """Products a client has paid for but not taken home yet. Staff hand them over with a collection."""
+
+    class Status(models.TextChoices):
+        ACTIVE = "ACTIVE", "Waiting for collection"
+        COLLECTED = "COLLECTED", "Collected"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    client = models.ForeignKey("people.Client", on_delete=models.CASCADE, related_name="products_owed")
+    product = models.ForeignKey("catalog.Product", on_delete=models.PROTECT, related_name="owed")
+    outlet = models.ForeignKey("core.Outlet", on_delete=models.PROTECT, related_name="+")
+    quantity = models.PositiveIntegerField(default=0, help_text="Still to collect")
+    collected = models.PositiveIntegerField(default=0)
+    value = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"), help_text="Value of what's owed")
+    client_owing = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
+                                       help_text="Part of this sale the client hasn't paid yet")
+    reference = models.CharField(max_length=40, blank=True, help_text="Sales order / invoice number")
+    sold_at = models.DateTimeField(null=True, blank=True)
+    invoice = models.ForeignKey("sales.Invoice", null=True, blank=True, on_delete=models.SET_NULL, related_name="owed")
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.ACTIVE, db_index=True)
+    source = models.CharField(max_length=20, default="sale", help_text="sale / migration")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["client", "status"])]
+
+
+class ProductCollection(models.Model):
+    owed = models.ForeignKey(ProductOwed, on_delete=models.CASCADE, related_name="collections")
+    quantity = models.PositiveIntegerField()
+    by = models.ForeignKey("core.User", on_delete=models.PROTECT, related_name="+")
+    at = models.DateTimeField(auto_now_add=True)
+    note = models.CharField(max_length=200, blank=True)

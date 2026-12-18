@@ -7,7 +7,12 @@ from core.models import Outlet, Role
 from core.permissions import HasCap, IsInternal
 from people.models import Client
 from sales import services
-from sales.models import Invoice, InvoiceLine, PriceOverrideRequest, Refund
+from django.db import transaction
+from rest_framework.decorators import api_view, parser_classes, permission_classes
+from rest_framework.parsers import MultiPartParser
+
+from core import audit
+from sales.models import Invoice, InvoiceLine, PriceOverrideRequest, ProductCollection, ProductOwed, Refund
 
 
 class LineSerializer(serializers.ModelSerializer):
@@ -110,3 +115,92 @@ class PriceOverrideViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     def decide(self, request, pk=None):
         return Response(OverrideSerializer(services.decide_price_override(
             self.get_object(), request.user, bool(request.data.get("approve")))).data)
+
+
+# ---------------------------------------------------------------- products owed to clients
+class OwedSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    sku = serializers.CharField(source="product.sku", read_only=True)
+    outlet_name = serializers.CharField(source="outlet.name", read_only=True)
+    client_name = serializers.CharField(source="client.user.name", read_only=True)
+    client_code = serializers.CharField(source="client.code", read_only=True)
+
+    class Meta:
+        model = ProductOwed
+        fields = ["id", "client", "client_name", "client_code", "product", "product_name", "sku", "outlet", "outlet_name",
+                  "quantity", "collected", "value", "client_owing", "reference", "sold_at", "status", "source"]
+
+
+class ProductOwedViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """Products clients have paid for and not taken yet. Front desk hands them over with 'collect'."""
+    serializer_class = OwedSerializer
+    permission_classes = [HasCap.of("sales.pos")]
+
+    def get_queryset(self):
+        u = self.request.user
+        qs = ProductOwed.objects.select_related("product", "outlet", "client__user")
+        if not (u.has_cap("bookings.all") or u.has_cap("reports.group")):
+            qs = qs.filter(outlet_id=u.outlet_id)
+        p = self.request.query_params
+        if p.get("client"):
+            qs = qs.filter(client_id=p["client"])
+        qs = qs.filter(status=p.get("status", ProductOwed.Status.ACTIVE))
+        return qs.order_by("sold_at")
+
+    @action(detail=True, methods=["post"])
+    def collect(self, request, pk=None):
+        with transaction.atomic():
+            o = ProductOwed.objects.select_for_update().get(pk=self.get_object().pk)
+            try:
+                qty = int(request.data.get("quantity", 1))
+            except (TypeError, ValueError):
+                raise BusinessError("bad_quantity", "Enter how many items the client is taking.")
+            if o.status != ProductOwed.Status.ACTIVE or qty < 1 or qty > o.quantity:
+                raise BusinessError("bad_quantity", f"Only {o.quantity} left to collect.")
+            unit = (o.value / (o.quantity + o.collected)) if (o.quantity + o.collected) else 0
+            before = {"quantity": o.quantity, "collected": o.collected}
+            o.quantity -= qty
+            o.collected += qty
+            o.value = (o.value - unit * qty).quantize(o.value) if o.quantity else 0
+            if o.quantity == 0:
+                o.status = ProductOwed.Status.COLLECTED
+            o.save()
+            ProductCollection.objects.create(owed=o, quantity=qty, by=request.user, note=request.data.get("note", "")[:200])
+            audit.log("product_owed.collect", actor=request.user, entity="ProductOwed", entity_id=o.pk, before=before,
+                      after={"quantity": o.quantity, "collected": o.collected, "client": o.client.code,
+                             "product": o.product.sku or o.product.name})
+        return Response(OwedSerializer(o).data)
+
+
+# ---------------------------------------------------------------- data import (Owner / HQ)
+@api_view(["POST"])
+@permission_classes([HasCap.of("settings.manage")])
+@parser_classes([MultiPartParser])
+def data_import(request):
+    from sales import legacy
+    f = request.FILES.get("file")
+    if not f:
+        raise BusinessError("no_file", "Choose a file to upload.")
+    if f.size > 15 * 1024 * 1024:
+        raise BusinessError("too_big", "That file is over 15 MB.")
+    raw = f.read()
+    kind = request.data.get("kind") or legacy.detect(f.name, raw)
+    dry = str(request.data.get("dry_run", "1")).lower() not in ("0", "false", "no")
+    try:
+        report = legacy.run(kind, raw, request.user, dry_run=dry, filename=f.name)
+    except ValueError as e:
+        raise BusinessError("bad_file", str(e))
+    report["filename"] = f.name
+    return Response(report)
+
+
+@api_view(["GET"])
+@permission_classes([HasCap.of("settings.manage")])
+def staff_template(request):
+    from django.http import HttpResponse
+    from core.staff_template import build
+    names = sorted(set(Client.objects.exclude(legacy_consultant="").filter(consultant__isnull=True)
+                       .values_list("legacy_consultant", flat=True)))
+    resp = HttpResponse(build(names), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    resp["Content-Disposition"] = 'attachment; filename="Seduisant_Staff_Template.xlsx"'
+    return resp

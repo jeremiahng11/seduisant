@@ -231,22 +231,55 @@ function Promos() {
 
 /* ---------------- Clients ---------------- */
 export function Clients() {
+  const { can } = useAuth();
+  const qc = useQueryClient();
   const [q, setQ] = useState("");
-  const [sel, setSel] = useState<any>(null);
-  const { data = [] } = useQuery({ queryKey: ["clients", q], queryFn: () => list(`/clients?limit=100&q=${encodeURIComponent(q)}`) });
-  const { data: pkgs = [] } = useQuery({ queryKey: ["pkgs", sel?.id], enabled: !!sel, queryFn: () => api(`/clients/${sel.id}/packages`) });
+  const [has, setHas] = useState("");
+  const [selId, setSelId] = useState<number | null>(null);
+  const [err, setErr] = useState<any>(null);
+  const { data = [] } = useQuery({ queryKey: ["clients", q, has], queryFn: () => list(`/clients?limit=100&q=${encodeURIComponent(q)}${has ? `&has=${has}` : ""}`) });
+  const { data: sel } = useQuery({ queryKey: ["client", selId], enabled: !!selId, queryFn: () => api(`/clients/${selId}`) });
+  const { data: pkgs = [] } = useQuery({ queryKey: ["pkgs", selId], enabled: !!selId, queryFn: () => api(`/clients/${selId}/packages`) });
+  const collect = async (o: any) => {
+    const n = o.quantity === 1 ? 1 : Number(prompt(`How many ${o.product_name} is ${sel.name} taking now? (${o.quantity} waiting)`, "1"));
+    if (!n) return;
+    if (o.quantity === 1 && !confirm(`Hand over 1 × ${o.product_name} to ${sel.name}?`)) return;
+    setErr(null);
+    try { await api(`/products-owed/${o.id}/collect`, { body: { quantity: n } }); qc.invalidateQueries({ queryKey: ["client", selId] }); qc.invalidateQueries({ queryKey: ["clients"] }); }
+    catch (e) { setErr(e); }
+  };
+  const tabs: [string, string][] = [["", "All clients"], ["owed", "Products waiting"], ["outstanding", "Owes money"]];
   return (
-    <Page title="Clients" actions={<input className="input" style={{ width: 260 }} placeholder="Search name, phone, code" value={q} onChange={(e) => setQ(e.target.value)} />}>
+    <Page title="Clients" actions={<input className="input" style={{ width: 260 }} placeholder="Search name, phone, code, membership" value={q} onChange={(e) => setQ(e.target.value)} />}>
+      <div className="row" style={{ gap: 8, marginBottom: 12 }}>{tabs.map(([k, l]) => (
+        <button key={k} className={`btn ${has === k ? "primary" : "ghost"}`} onClick={() => setHas(k)}>{l}</button>))}</div>
       <div className="card flush"><table className="t">
-        <thead><tr><th>Client</th><th>Tier</th><th>Consultant</th><th className="num">Wallet</th><th className="num">Points</th></tr></thead>
+        <thead><tr><th>Client</th><th>Tier</th><th>Consultant</th><th className="num">Products waiting</th><th className="num">Owes</th><th className="num">Wallet</th></tr></thead>
         <tbody>{data.map((c: any) => (
-          <tr key={c.id} onClick={() => setSel(c)} style={{ cursor: "pointer" }}><td><div className="row"><Avatar name={c.name} /><div><b>{c.name}</b><div className="small muted">{c.code} · {c.phone}</div></div></div></td>
-            <td><Badge tone="bronze">{c.tier}</Badge></td><td className="small">{c.consultant_name || "—"}</td><td className="num">{rm(c.wallet_balance)}</td><td className="num">{c.points}</td></tr>
+          <tr key={c.id} onClick={() => { setErr(null); setSelId(c.id); }} style={{ cursor: "pointer" }}><td><div className="row"><Avatar name={c.name} /><div><b>{c.name}</b><div className="small muted">{c.code} · {c.phone || "no number"}{!c.has_app_login && " · no app login"}</div></div></div></td>
+            <td><Badge tone="bronze">{c.tier}</Badge></td><td className="small">{c.consultant_name || (c.legacy_consultant ? <span className="muted">{c.legacy_consultant} (old system)</span> : "—")}</td>
+            <td className="num">{c.products_owed || "—"}</td><td className="num">{Number(c.outstanding) > 0 ? rm(c.outstanding) : "—"}</td><td className="num">{rm(c.wallet_balance)}</td></tr>
         ))}</tbody></table></div>
-      {sel && (
-        <Drawer title={sel.name} onClose={() => setSel(null)}>
-          <div className="small muted">{sel.code} · {sel.phone} · {sel.tier}</div>
+      {selId && sel && (
+        <Drawer title={sel.name} onClose={() => setSelId(null)}>
+          <div className="small muted">{sel.code}{sel.membership_no && ` · ${sel.membership_no}`} · {sel.phone || "no number"} · {sel.tier}</div>
+          {!sel.has_app_login && <div className="note small">This client shares a phone number with another client, so she can't sign in to the app until she has her own number. Update it in Users &amp; roles.</div>}
+          {Number(sel.outstanding) > 0 && <div className="note small"><b>Owes {rm(sel.outstanding)}</b> from the previous system.</div>}
+          <div className="small" style={{ marginTop: 8 }}>
+            {sel.consultant_name ? <>Consultant: <b>{sel.consultant_name}</b></> : sel.legacy_consultant ? <>Consultant in old system: {sel.legacy_consultant}</> : null}
+            {sel.first_visit && <> · First visit {sel.first_visit}</>}{sel.source && <> · Found us via {sel.source}</>}
+          </div>
+          <h3 className="b" style={{ fontFamily: "Inter" }}>Products waiting for collection</h3>
+          <ErrorText error={err} />
+          {sel.products_owed.length === 0 && <div className="small muted">Nothing waiting.</div>}
+          {sel.products_owed.map((o: any) => (
+            <div key={o.id} className="card"><div className="row"><div className="grow"><b>{o.product_name}</b><div className="small muted">{o.sku} · {o.reference} · {o.sold_at ? fmtDateTime(o.sold_at) : ""} · {o.outlet_name}</div>
+              {Number(o.client_owing) > 0 && <div className="small" style={{ color: "#A4452C" }}>Client still owes {rm(o.client_owing)} on this sale</div>}</div>
+              <span><b>{o.quantity}</b> waiting</span>
+              {can("sales.pos") && <button className="btn" onClick={() => collect(o)}>Collect</button>}</div></div>
+          ))}
           <h3 className="b" style={{ fontFamily: "Inter" }}>Packages</h3>
+          {pkgs.length === 0 && <div className="small muted">No packages.</div>}
           {pkgs.map((p: any) => (
             <div key={p.id} className="card"><div className="row"><b className="grow">{p.service_name}</b><span><b>{p.sessions_left}</b> of {p.sessions_total} left</span></div>
               <div className="bar" style={{ height: 8, marginTop: 8 }}><div style={{ width: `${(p.sessions_left / p.sessions_total) * 100}%` }} /></div>

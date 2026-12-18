@@ -263,3 +263,54 @@ export function AuditTools({ filters }: { filters: Record<string, any> }) {
 }
 
 
+
+
+/* ---------------- Data import (Owner / HQ) ---------------- */
+const KIND_LABEL: Record<string, string> = { customers: "Customer list", products_owed: "Products owed to clients", staff: "Staff template" };
+export function DataImport() {
+  const [file, setFile] = useState<File | null>(null);
+  const [report, setReport] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const send = async (dry: boolean) => {
+    if (!file) return;
+    if (!dry && !confirm(`Import ${file.name} for real? ${report?.created ?? 0} new and ${report?.updated ?? 0} updated records will be saved.`)) return;
+    setBusy(true); setErr(null);
+    const form = new FormData(); form.append("file", file); form.append("dry_run", dry ? "1" : "0");
+    try { setReport(await api("/imports", { form })); } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const s = report?.summary || {};
+  return (
+    <Page title="Import data" sub="Bring clients, products owed and staff over from the previous system">
+      <div className="card" style={{ maxWidth: 760 }}>
+        <ol className="small" style={{ marginTop: 0, lineHeight: 1.7 }}>
+          <li>Upload the <b>Customer Creation</b> report (CSV) first.</li>
+          <li>Then the <b>Product Owed to Customer</b> report (CSV).</li>
+          <li>Then the staff template. <a href="#" onClick={(e) => { e.preventDefault(); download("/imports/staff-template", "Seduisant_Staff_Template.xlsx").catch(setErr); }}>Download the staff template</a>; it lists the consultant names from your client list.</li>
+        </ol>
+        <div className="row" style={{ gap: 8 }}>
+          <input type="file" accept=".csv,.xlsx" onChange={(e) => { setFile(e.target.files?.[0] || null); setReport(null); }} />
+          <button className="btn" disabled={!file || busy} onClick={() => send(true)}>{busy ? "Checking…" : "Check file"}</button>
+        </div>
+        <ErrorText error={err} />
+      </div>
+      {report && (
+        <div className="card" style={{ maxWidth: 760 }}>
+          <div className="row"><b className="grow">{KIND_LABEL[report.kind] || report.kind} · {report.filename}</b>
+            <Badge tone={report.dry_run ? "bronze" : "green"}>{report.dry_run ? "Preview, nothing saved yet" : "Imported"}</Badge></div>
+          <div className="row" style={{ gap: 24, margin: "12px 0" }}>
+            <div><div className="small muted">New</div><b>{report.created}</b></div>
+            <div><div className="small muted">Updated</div><b>{report.updated}</b></div>
+            <div><div className="small muted">Skipped</div><b>{report.skipped}</b></div>
+            {Object.entries(s).map(([k, v]) => <div key={k}><div className="small muted">{k.replace(/_/g, " ")}</div><b>{String(v)}</b></div>)}
+          </div>
+          {report.problems?.length > 0 && <><h3 className="b" style={{ fontFamily: "Inter" }}>Rows that need fixing</h3><ul className="small">{report.problems.map((p: string, i: number) => <li key={i}>{p}</li>)}</ul></>}
+          {report.notes?.map((n: string, i: number) => <div key={i} className="note small">{n}</div>)}
+          {report.passwords?.length > 0 && <><h3 className="b" style={{ fontFamily: "Inter" }}>Temporary passwords (shown once, give each person theirs privately)</h3>
+            <table className="t"><tbody>{report.passwords.map((p: any) => <tr key={p.phone}><td>{p.name}</td><td>{p.phone}</td><td><code>{p.temporary_password}</code></td></tr>)}</tbody></table></>}
+          {report.dry_run && <button className="btn primary" style={{ marginTop: 12 }} disabled={busy} onClick={() => send(false)}>Import now</button>}
+        </div>
+      )}
+    </Page>
+  );
+}
