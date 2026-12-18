@@ -703,6 +703,9 @@ class Writer:
     def add(self, client_id, **kw):
         self.n += 1
         if self.preview:
+            if self.n % BATCH == 0:
+                from sales.legacy import beat
+                beat()
             return
         for f, size in (("reference", 40), ("description", 200), ("staff", 80), ("status", 30), ("outlet", 10)):
             if kw.get(f):
@@ -712,6 +715,8 @@ class Writer:
             self.flush()
 
     def flush(self):
+        from sales.legacy import beat
+        beat()
         if self.buf:
             self.Model.objects.bulk_create(self.buf)
             self.buf = []

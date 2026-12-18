@@ -198,6 +198,7 @@ class ImportJob(models.Model):
     filenames = models.JSONField(default=list)
     result = models.JSONField(null=True, blank=True)
     error = models.TextField(blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
 
 
 class ImportFile(models.Model):
@@ -207,4 +208,5 @@ class ImportFile(models.Model):
     job = models.ForeignKey(ImportJob, on_delete=models.CASCADE, related_name="uploads")
     name = models.CharField(max_length=255)
     size = models.PositiveIntegerField(default=0)
+    kind = models.CharField(max_length=30, blank=True, help_text="Report type, recognised when uploaded")
     data = models.BinaryField()

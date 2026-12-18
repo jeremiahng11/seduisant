@@ -248,9 +248,9 @@ def test_multi_file_upload_orders_and_is_all_or_nothing(db, api, owner, django_c
     assert PackageBalance.objects.filter(client__code="ZZA001", sessions_left=8).exists()
     # a bad file stops the whole batch
     r = _post(api(owner), {"file": [f(CUSTOMERS, "1.csv"), f(b"nonsense", "x.csv")]}, cap)
-    assert r.data["status"] == "FAILED" and "x.csv" in r.data["error"]
+    assert r.status_code == 400 and "x.csv" in str(r.data)          # rejected at upload
     r = _post(api(owner), {"file": [f(CUSTOMERS, "a.csv"), f(CUSTOMERS, "b.csv")]}, cap)
-    assert r.data["status"] == "FAILED"
+    assert r.status_code == 400 and "a.csv" in str(r.data)
 
 
 def test_import_runs_even_if_queue_is_down(db, api, owner, django_capture_on_commit_callbacks, monkeypatch):
@@ -273,34 +273,35 @@ def test_import_runs_even_if_queue_is_down(db, api, owner, django_capture_on_com
     assert r.data["status"] == "DONE"
 
 
-def test_queued_job_runs_without_a_worker(db, api, owner, django_capture_on_commit_callbacks, monkeypatch):
-    """If no worker picks a job up (worker down or on an older version), checking on it runs it in the API."""
+def test_stalled_import_restarts_then_fails(db, api, owner, django_capture_on_commit_callbacks, monkeypatch):
+    """If the process running an import dies (restart / out of memory), checking on it starts it again once."""
+    import time as _t
     from datetime import timedelta
     from django.utils import timezone
     from sales import tasks
-    from sales.models import ImportJob
-    monkeypatch.setattr(tasks.run_import_job, "delay", lambda *a, **k: None)     # worker never takes it
+    from sales.models import ImportFile, ImportJob
+    job = ImportJob.objects.create(created_by=owner, dry_run=True, filenames=["c.csv"],
+                                   status=ImportJob.Status.RUNNING, started_at=timezone.now())
+    ImportFile.objects.create(job=job, name="c.csv", kind="customers", data=CUSTOMERS)
+    tasks.set_progress(job.pk, "Importing 1 of 1")
+    assert api(owner).get(f"/api/imports/{job.pk}").data["status"] == "RUNNING"     # alive: left alone
+    monkeypatch.setattr(tasks.time, "time", lambda: _t.monotonic() * 0 + 10**10)       # ...much later, silence
+    j = api(owner).get(f"/api/imports/{job.pk}").data
+    assert j["status"] == "DONE" and j["result"]["reports"][0]["created"] == 3              # ran again, here
+    assert ImportJob.objects.get(pk=job.pk).attempts == 1
+    # a second death gives up with a clear message
+    job2 = ImportJob.objects.create(created_by=owner, dry_run=True, filenames=["c.csv"], attempts=1,
+                                    status=ImportJob.Status.RUNNING, started_at=timezone.now() - timedelta(hours=1))
+    ImportFile.objects.create(job=job2, name="c.csv", kind="customers", data=CUSTOMERS)
+    j = api(owner).get(f"/api/imports/{job2.pk}").data
+    assert j["status"] == "FAILED" and "two rounds" in j["error"]
 
-    class InlineThread:
-        def __init__(self, target, args, daemon):
-            self.target, self.args = target, args
 
-        def start(self):
-            tasks.process(*self.args)
-    monkeypatch.setattr(tasks.threading, "Thread", InlineThread)
-    b = io.BytesIO(CUSTOMERS)
-    b.name = "c.csv"
-    with django_capture_on_commit_callbacks(execute=True):
-        r = api(owner).post("/api/imports", {"file": b}, format="multipart")
-    jid = r.data["id"]
-    assert api(owner).get(f"/api/imports/{jid}").data["status"] == "QUEUED"      # still inside the grace period
-    ImportJob.objects.filter(pk=jid).update(created_at=timezone.now() - timedelta(seconds=30))
-    j = api(owner).get(f"/api/imports/{jid}").data
-    assert j["status"] == "DONE" and j["result"]["reports"][0]["created"] == 3
-    # a late worker doesn't run it a second time
-    tasks.run_import_job(jid)
-    assert ImportJob.objects.get(pk=jid).status == "DONE"
-
+def test_wrong_file_rejected_at_upload(db, api, owner):
+    b = io.BytesIO(b"hello")
+    b.name = "notes.csv"
+    r = api(owner).post("/api/imports", {"file": b}, format="multipart")
+    assert r.status_code == 400 and "notes.csv" in str(r.data)
 
 def test_real_import_with_long_mac_filename(db, owner):
     """Mac exports put the time in the name with a look-alike colon; the audit entry must not overflow."""

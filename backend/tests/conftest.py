@@ -17,6 +17,7 @@ def django_db_setup(django_db_setup, django_db_blocker):
 @pytest.fixture(autouse=True)
 def _settings(settings):
     settings.CELERY_TASK_ALWAYS_EAGER = True
+    settings.IMPORT_INLINE = True
     settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     from django.core.cache import cache
     cache.clear()

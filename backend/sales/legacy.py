@@ -188,6 +188,14 @@ LABEL = {"customers": "Customer Creation", "services": "Service Listing", "produ
          "hist_statement": "Customer Statement Of Account (history)"}
 
 
+_BEAT = [None]      # set by run_many: lets long steps report they're still alive
+
+
+def beat():
+    if _BEAT[0]:
+        _BEAT[0]()
+
+
 def _load(raw):
     """Files can be passed as bytes or as a function that fetches them, so only one big file is in memory at a time."""
     return raw() if callable(raw) else raw
@@ -198,11 +206,15 @@ def run_many(files, by, dry_run=True, progress=None):
     files: [(filename, raw)]. A preview (dry_run) runs every file against the earlier ones, then undoes everything
     (history reports are only read and counted in a preview, which keeps it quick)."""
     progress = progress or (lambda text: None)
+    _BEAT[0] = lambda: progress(None)
     _OUTLETS.clear()
     detected = []
-    for i, (name, raw) in enumerate(files, start=1):
-        progress(f"Reading files ({i} of {len(files)})")
-        kind = detect(name, _load(raw))
+    for i, item in enumerate(files, start=1):
+        name, raw = item[0], item[1]
+        kind = item[2] if len(item) > 2 and item[2] else None      # recognised when uploaded
+        if kind is None:
+            progress(f"Reading files ({i} of {len(files)})")
+            kind = detect(name, _load(raw))
         if kind is None:
             raise ValueError(f"{name}: unrecognised file. Upload the old system's reports as exported (CSV or Excel), "
                              "or the staff template.")
@@ -247,6 +259,7 @@ def run_many(files, by, dry_run=True, progress=None):
             rep["passwords"] = []
     finally:
         _OUTLETS.clear()
+        _BEAT[0] = None
     return reports
 
 
