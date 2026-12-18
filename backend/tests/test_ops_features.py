@@ -373,3 +373,30 @@ def test_cors_origin_typos_are_tolerated():
     from config.settings import _origin
     assert _origin(" https://seduisant-admin.onrender.com/ ") == "https://seduisant-admin.onrender.com"
     assert _origin("seduisant-app.onrender.com") == "https://seduisant-app.onrender.com"
+
+
+def test_console_sign_in_never_creates_accounts(api):
+    from core.models import OtpCode, User
+    phone = "+60129990077"
+    r = api().post("/api/auth/otp/request", {"phone": phone}, format="json")
+    code = r.json().get("dev_code")
+    if code is None:
+        pytest.skip("OTP echo off")
+    r = api().post("/api/auth/otp/verify", {"phone": phone, "code": code, "password": "x", "console": True}, format="json")
+    assert r.status_code == 403 and r.json()["code"] == "no_staff_account"
+    assert not User.objects.filter(phone=phone).exists()
+
+
+def test_bootstrap_turns_an_empty_client_signup_into_the_owner(monkeypatch):
+    from django.core.management import call_command
+    from core.models import Role, User
+    from people.models import Client
+    u = User.objects.create_user("+60129990088", name="New client", role=Role.CLIENT)
+    Client.objects.create(user=u, code="CTEST88")
+    monkeypatch.setenv("OWNER_PHONE", "+60129990088")
+    monkeypatch.setenv("OWNER_NAME", "Boss")
+    monkeypatch.setenv("OWNER_PASSWORD", "Str0ng#Passw0rd")
+    call_command("bootstrap")
+    u.refresh_from_db()
+    assert u.role == Role.OWNER and u.check_password("Str0ng#Passw0rd") and u.staff_profile and u.name == "Boss"
+    assert not Client.objects.filter(user=u).exists()
