@@ -219,6 +219,7 @@ SEDUISANT = {
     "STAFF_MFA": env("STAFF_MFA", "required"),
     # Set once an SMS gateway is connected in core.tasks.send_sms ("" = none yet).
     "SMS_PROVIDER": env("SMS_PROVIDER", ""),
+    "CLIENT_OTP": env_bool("CLIENT_OTP", False),   # members use mobile + password; SMS codes for clients are off
     "PAYMENT_PROVIDER": env("PAYMENT_PROVIDER", "mock"),
     "FACE_MATCH_PROVIDER": env("FACE_MATCH_PROVIDER", "review"),
 }

@@ -40,14 +40,14 @@ Staff sign in on the console with **mobile number + password + a 6-digit code fr
 - **First sign-in:** after the password (plus an SMS code if an SMS gateway is connected), the console shows a QR code. Scanning it and typing the code turns MFA on and signs the person in.
 - **Lost or new phone:** HQ opens **Users & roles → Edit → Reset (lost phone)**, and the person scans a new QR code at their next sign-in. Only the Owner can reset the Owner.
 - **`STAFF_MFA`** (on seduisant-api): `required` (the default), `optional` or `off`.
-- With MFA, staff no longer need SMS codes, so keep `OTP_DEV_ECHO` at `0`. Clients still sign in to the app with an SMS code, which needs an SMS provider.
+- With MFA, staff no longer need SMS codes, so keep `OTP_DEV_ECHO` at `0`. Members sign in to the app with their mobile number and a password (no SMS). Imported clients get their first password from the front desk: **Clients → (client) → Set password** shows a temporary password once, and the client chooses her own at first sign-in. New members can sign up in the app; numbers already on file can't be claimed there. 5 wrong passwords lock the account for 15 minutes; a front-desk reset unlocks it.
 
 ## Before go-live
 
 - [ ] Turn on database backups and point-in-time recovery in the Postgres settings.
 - [ ] Set up a media bucket (`AWS_*`).
 - [ ] Payment gateway credentials → `PAYMENT_PROVIDER`.
-- [ ] SMS provider. `OTP_DEV_ECHO` stays `0` in production.
+- [ ] `OTP_DEV_ECHO` stays `0` in production. No SMS provider is needed for sign-in (staff: password + authenticator; members: password).
 - [ ] Remove any demo accounts. Never run `seed_demo` on production.
 - [ ] Delete `03_staff_hr_private.csv` everywhere after import.
 

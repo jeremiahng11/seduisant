@@ -20,46 +20,81 @@ const Badge = ({ s }: { s: string }) => <span className={`badge ${STATUS[s]?.[1]
 /* ---------------- Login ---------------- */
 export function Login() {
   const { setMe } = useMe();
+  const [step, setStep] = useState<"intro" | "signin" | "join">("intro");
   const [phone, setPhone] = useState("");
   const [name, setName] = useState("");
-  const [code, setCode] = useState("");
-  const [step, setStep] = useState(0);
-  const [dev, setDev] = useState("");
+  const [password, setPassword] = useState("");
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<any>(null);
-  if (step === 0) return (
+  if (step === "intro") return (
     <div className="app"><div className="hero">
       <img src="/logo-white.png" alt="Séduisant" style={{ height: 60, alignSelf: "flex-start" }} />
       <div style={{ marginTop: "auto" }}>
         <div className="h1" style={{ fontSize: 34, fontWeight: 500 }}>Beauty that fits your schedule.</div>
         <p style={{ marginTop: 12, color: "#EAD9C4", lineHeight: 1.55 }}>Book facials, body and wellness treatments at any Séduisant outlet. Pay securely and you're confirmed.</p>
-        <button className="cta" style={{ marginTop: 24, background: "#fff", color: "#2B3238" }} onClick={() => setStep(1)}>Get started <ArrowRight size={18} /></button>
+        <button className="cta" style={{ marginTop: 24, background: "#fff", color: "#2B3238" }} onClick={() => setStep("signin")}>Sign in <ArrowRight size={18} /></button>
+        <button className="cta2" style={{ marginTop: 10, color: "#fff", borderColor: "#fff", background: "transparent" }} onClick={() => setStep("join")}>I'm new, join as a member</button>
       </div>
     </div></div>
   );
-  const send = async () => { setErr(null); try { const r = await api("/auth/otp/request", { body: { phone } }); setDev(r.dev_code || ""); setStep(2); } catch (e) { setErr(e); } };
-  const verify = async () => {
-    setErr(null);
+  const go = async () => {
+    setErr(null); setBusy(true);
     try {
-      const r = await api("/auth/otp/verify", { body: { phone, code, name } });
-      if (r.user.role !== "CLIENT") throw new Error("Staff please use the Séduisant HQ console.");
+      const r = step === "signin"
+        ? await api("/auth/member/login", { body: { phone, password } })
+        : await api("/auth/member/register", { body: { phone, name, password } });
       localStorage.setItem("access", r.access); localStorage.setItem("refresh", r.refresh); setMe(r.user);
-    } catch (e) { setErr(e); }
+    } catch (e) { setErr(e); } finally { setBusy(false); }
   };
+  const join = step === "join";
   return (
     <div className="app"><div className="screen col">
-      <div className="h1" style={{ marginTop: 20 }}>Sign in with your mobile number</div>
-      <p className="muted">We'll send a 6-digit code. Existing clients are linked automatically.</p>
-      <input className="input" placeholder="012-345 6789" value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" disabled={step === 2} />
-      {step === 2 && <>
-        <input className="input" placeholder="Your name (new clients)" value={name} onChange={(e) => setName(e.target.value)} />
-        <input className="input" placeholder="6-digit code" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" maxLength={6} />
-        {dev && <div className="note">Development code: <b>{dev}</b></div>}
-      </>}
+      <div className="h1" style={{ marginTop: 20 }}>{join ? "Join as a member" : "Welcome back"}</div>
+      <p className="muted">{join ? "Use your mobile number; it's your username." : "Sign in with your mobile number and password."}</p>
+      {join && <input className="input" placeholder="Your name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />}
+      <input className="input" placeholder="Mobile number, e.g. 012-345 6789" value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" autoComplete="username" />
+      <div className="row" style={{ gap: 8 }}>
+        <input className="input grow" type={show ? "text" : "password"} placeholder={join ? "Choose a password (8+ characters)" : "Password"} value={password}
+          onChange={(e) => setPassword(e.target.value)} autoComplete={join ? "new-password" : "current-password"} onKeyDown={(e) => e.key === "Enter" && go()} />
+        <button className="pill" onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</button>
+      </div>
       <Err e={err} />
-      <button className="cta" onClick={step === 1 ? send : verify} disabled={!phone}>{step === 1 ? "Send code" : "Verify & continue"}</button>
+      <button className="cta" onClick={go} disabled={busy || !phone || !password || (join && !name)}>{busy ? "Please wait…" : join ? "Create account" : "Sign in"}</button>
+      {!join && <p className="small muted" style={{ textAlign: "center" }}>Existing client without a password, or forgot it? Ask the front desk at your next visit and they'll set one up for you.</p>}
+      <button className="pill" style={{ alignSelf: "center" }} onClick={() => { setErr(null); setStep(join ? "signin" : "join"); }}>{join ? "Already a member? Sign in" : "New here? Join as a member"}</button>
       <p className="small muted" style={{ textAlign: "center" }}>By continuing you agree to our Terms and Privacy Notice (PDPA).</p>
     </div></div>
   );
+}
+
+/* ---------------- Change password (first sign-in with a temporary password, or from Me) ---------------- */
+export function ChangePassword({ forced = false, onDone }: { forced?: boolean; onDone?: () => void }) {
+  const { setMe } = useMe();
+  const [oldPw, setOldPw] = useState("");
+  const [pw, setPw] = useState("");
+  const [pw2, setPw2] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const [ok, setOk] = useState(false);
+  const save = async () => {
+    setErr(null);
+    if (pw !== pw2) { setErr(new Error("The two passwords don't match.")); return; }
+    try { const u = await api("/auth/password", { body: { old_password: oldPw, new_password: pw } }); setMe(u); setOk(true); onDone?.(); }
+    catch (e) { setErr(e); }
+  };
+  const body = (
+    <div className="col">
+      <div className="h1" style={{ marginTop: forced ? 20 : 0 }}>{forced ? "Choose your own password" : "Change password"}</div>
+      {forced && <p className="muted">You signed in with a temporary password from the front desk. Pick a new one only you know.</p>}
+      {!forced && <input className="input" type="password" placeholder="Current password" value={oldPw} onChange={(e) => setOldPw(e.target.value)} autoComplete="current-password" />}
+      <input className="input" type="password" placeholder="New password (8+ characters)" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" />
+      <input className="input" type="password" placeholder="New password again" value={pw2} onChange={(e) => setPw2(e.target.value)} autoComplete="new-password" />
+      <Err e={err} />
+      {ok && !forced && <div className="note">Password changed.</div>}
+      <button className="cta" onClick={save} disabled={!pw || !pw2 || (!forced && !oldPw)}>Save password</button>
+    </div>
+  );
+  return forced ? <div className="app"><div className="screen">{body}</div></div> : body;
 }
 
 /* ---------------- Home ---------------- */
@@ -343,6 +378,7 @@ export function Me() {
       <div className="h2" style={{ fontSize: 18 }}>Notifications</div>
       {notes.map((n: any) => <div key={n.id} className="card"><b className="small">{n.title}</b><div className="small muted">{n.body}</div></div>)}
       {!notes.length && <div className="card small muted">No notifications yet</div>}
+      <details className="card"><summary className="b small" style={{ cursor: "pointer" }}>Change password</summary><div style={{ marginTop: 12 }}><ChangePassword /></div></details>
       <button className="cta2" onClick={() => { localStorage.clear(); setMe(null); }}>Sign out</button>
     </div>
   );

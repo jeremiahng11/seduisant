@@ -5,11 +5,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CalendarCheck, CalendarPlus, House, Package, UserRound } from "lucide-react";
 import "./styles.css";
 import { api, loadConfig } from "./api";
-import { Book, Bookings, BookingDetail, ConfirmTreatment, Home, Login, Me, Packages, Payments } from "./screens";
+import { Book, Bookings, BookingDetail, ChangePassword, ConfirmTreatment, Home, Login, Me, Packages, Payments } from "./screens";
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 15000, retry: 1, refetchOnWindowFocus: true } } });
 
-type User = { id: number; name: string; role: string; client_id: number };
+type User = { id: number; name: string; role: string; client_id: number; must_change_password?: boolean };
 const Ctx = createContext<{ me: User | null; setMe: (u: User | null) => void }>(null as any);
 export const useMe = () => useContext(Ctx);
 
@@ -38,6 +38,8 @@ function App() {
       <BrowserRouter>
         {!me ? (
           <Routes><Route path="*" element={<Login />} /></Routes>
+        ) : me.must_change_password ? (
+          <ChangePassword forced />
         ) : (
           <Shell>
             <Routes>
