@@ -4,7 +4,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { CURRENCY, api, fmtDateTime, list, rm } from "../api";
 import { useAuth } from "../auth";
 import { useProtected } from "../components/Layout";
-import { Avatar, Badge, Drawer, ErrorText, Field, Page } from "../components/ui";
+import { Avatar, Badge, Drawer, ErrorText, Field, Modal, Page } from "../components/ui";
 
 /* ---------------- Sales, POS & refunds ---------------- */
 export function Pos() {
@@ -169,35 +169,142 @@ export function Pricing() {
   );
 }
 
+async function listAll(path: string) {
+  // the catalogue can be larger than one page (586 treatments), so fetch every page
+  const out: any[] = [];
+  for (let offset = 0; ; offset += 500) {
+    const r: any = await api(`${path}${path.includes("?") ? "&" : "?"}limit=500&offset=${offset}`);
+    const rows = r?.results ?? r ?? [];
+    out.push(...rows);
+    if (!r?.next || !rows.length) return out;
+  }
+}
+
+const NOUN: Record<string, string> = { services: "service", products: "product", packages: "package" };
+
 function PriceTable({ kind }: { kind: string }) {
   const qc = useQueryClient();
-  const { data = [] } = useQuery({ queryKey: ["catalog", kind], queryFn: () => list(`/${kind}?limit=500`) });
+  const [q, setQ] = useState("");
+  const [cat, setCat] = useState("");
+  const [showOff, setShowOff] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const { data = [], isLoading } = useQuery({ queryKey: ["catalog", kind], queryFn: () => listAll(`/${kind}`) });
   const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
+  const { data: cats = [] } = useQuery({ queryKey: ["categories"], queryFn: () => list("/categories?limit=500"), enabled: kind === "services" });
   const [edit, setEdit] = useState<Record<number, any>>({});
   const [err, setErr] = useState<any>(null);
-  const save = async (row: any) => {
+  const patch = async (row: any, body: any) => {
     setErr(null);
-    try { await api(`/${kind}/${row.id}`, { method: "PATCH", body: edit[row.id] }); setEdit({ ...edit, [row.id]: undefined }); qc.invalidateQueries({ queryKey: ["catalog", kind] }); }
-    catch (e) { setErr(e); }
+    try { await api(`/${kind}/${row.id}`, { method: "PATCH", body }); qc.invalidateQueries({ queryKey: ["catalog", kind] }); return true; }
+    catch (e) { setErr(e); return false; }
   };
+  const save = async (row: any) => { if (await patch(row, edit[row.id])) setEdit({ ...edit, [row.id]: undefined }); };
+  const toggleOutlet = (row: any, id: number) => {
+    const cur: number[] = edit[row.id]?.outlets ?? row.outlets;
+    const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+    setEdit({ ...edit, [row.id]: { ...(edit[row.id] || {}), outlets: next } });
+  };
+  const needle = q.trim().toLowerCase();
+  const rows = data.filter((r: any) => (showOff || r.is_active) && (!cat || String(r.category) === cat)
+    && (!needle || r.name.toLowerCase().includes(needle) || (r.sku || "").toLowerCase().includes(needle)));
+  const off = data.filter((r: any) => !r.is_active).length;
   return (
     <div className="card flush">
+      <div className="row" style={{ gap: 8, padding: 12, flexWrap: "wrap" }}>
+        <input className="input" style={{ width: 260 }} placeholder="Search name or SKU" value={q} onChange={(e) => setQ(e.target.value)} />
+        {kind === "services" && <select className="input" style={{ width: 200 }} value={cat} onChange={(e) => setCat(e.target.value)}>
+          <option value="">All categories</option>{cats.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}
+        <label className="small row" style={{ gap: 6 }}><input type="checkbox" checked={showOff} onChange={(e) => setShowOff(e.target.checked)} />Show switched-off ({off})</label>
+        <span className="grow small muted">{isLoading ? "Loading…" : `${rows.length} of ${data.length}`}</span>
+        <button className="btn p" onClick={() => setAdding(true)}><Plus size={15} />Add {NOUN[kind]}</button>
+      </div>
       <ErrorText error={err} />
       <table className="t">
-        <thead><tr><th>Item</th><th className="num">Minimum</th><th className="num">Normal</th><th className="num">Maximum</th>{kind === "services" && <th className="num">Service pts</th>}<th>Outlets</th><th /></tr></thead>
-        <tbody>{data.map((r: any) => {
+        <thead><tr><th>Item</th><th className="num">Minimum</th><th className="num">Normal</th><th className="num">Maximum</th>{kind === "services" && <th className="num">Service pts</th>}<th>Outlets</th><th>On</th><th /></tr></thead>
+        <tbody>{rows.map((r: any) => {
           const e = edit[r.id];
           const cell = (k: string) => e ? <input className="input" style={{ width: 100, textAlign: "right" }} value={e[k] ?? r[k]} onChange={(ev) => setEdit({ ...edit, [r.id]: { ...e, [k]: ev.target.value } })} /> : (k === "service_points" ? r[k] : rm(r[k]));
+          const sel: number[] = e?.outlets ?? r.outlets;
           return (
-            <tr key={r.id}><td><b>{r.name}</b><div className="small muted">{r.sku} {r.category_name || r.service_name || r.brand || ""}</div></td>
+            <tr key={r.id} style={{ opacity: r.is_active ? 1 : 0.55 }}>
+              <td><b>{r.name}</b><div className="small muted">{r.sku} {r.category_name || r.service_name || r.brand || ""}{kind === "services" && ` · ${r.duration_min} min`}{kind === "services" && !r.bookable_in_app && " · not in app"}</div></td>
               <td className="num">{cell("min_price")}</td><td className="num">{cell("normal_price")}</td><td className="num">{cell("max_price")}</td>
               {kind === "services" && <td className="num">{cell("service_points")}</td>}
-              <td><div className="row" style={{ gap: 4 }}>{outlets.map((o: any) => <Badge key={o.id} tone={r.outlets.includes(o.id) ? "bronze" : "grey"}>{o.code}</Badge>)}</div></td>
-              <td>{e ? <button className="btn sm p" onClick={() => save(r)}>Save</button> : <button className="btn sm" onClick={() => setEdit({ ...edit, [r.id]: {} })}>Edit</button>}</td></tr>
+              <td><div className="row" style={{ gap: 4 }}>{outlets.map((o: any) => (
+                <span key={o.id} onClick={e ? () => toggleOutlet(r, o.id) : undefined} style={{ cursor: e ? "pointer" : "default" }}
+                  title={e ? (sel.includes(o.id) ? `Click to stop selling at ${o.code}` : `Click to sell at ${o.code}`) : sel.includes(o.id) ? `Sold at ${o.code}` : `Not sold at ${o.code}`}>
+                  <Badge tone={sel.includes(o.id) ? "bronze" : "grey"}>{o.code}</Badge></span>))}</div>
+                {e && <div className="small muted" style={{ marginTop: 4 }}>Click an outlet to switch it</div>}</td>
+              <td><input type="checkbox" checked={r.is_active} title={r.is_active ? "On: can be sold and booked" : "Off: hidden and can't be sold"}
+                onChange={(ev) => { if (ev.target.checked || confirm(`Switch off ${r.name}? It won't be sold or bookable until switched on again.`)) patch(r, { is_active: ev.target.checked }); }} /></td>
+              <td>{e ? <div className="row" style={{ gap: 4 }}><button className="btn sm" onClick={() => setEdit({ ...edit, [r.id]: undefined })}>Cancel</button><button className="btn sm p" onClick={() => save(r)}>Save</button></div>
+                : <button className="btn sm" onClick={() => setEdit({ ...edit, [r.id]: {} })}>Edit</button>}</td></tr>
           );
-        })}</tbody>
+        })}{!isLoading && !rows.length && <tr><td className="empty" colSpan={8}>Nothing matches</td></tr>}</tbody>
       </table>
+      {adding && <AddItem kind={kind} outlets={outlets} cats={cats} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); qc.invalidateQueries({ queryKey: ["catalog", kind] }); qc.invalidateQueries({ queryKey: ["categories"] }); }} />}
     </div>
+  );
+}
+
+function AddItem({ kind, outlets, cats, onClose, onSaved }: { kind: string; outlets: any[]; cats: any[]; onClose: () => void; onSaved: () => void }) {
+  const [f, setF] = useState<any>({ sku: "", name: "", min_price: "", normal_price: "", max_price: "", duration_min: 60, service_points: 0,
+    category: "", new_category: "", brand: "", service: "", sessions: 10, validity_days: "", bookable_in_app: true, outlets: outlets.map((o) => o.id) });
+  const [err, setErr] = useState<any>(null);
+  const { data: services = [] } = useQuery({ queryKey: ["catalog", "services"], queryFn: () => listAll("/services"), enabled: kind === "packages" });
+  const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
+  const submit = async () => {
+    setErr(null);
+    try {
+      const body: any = { sku: f.sku.trim(), name: f.name.trim(), normal_price: f.normal_price || f.min_price, min_price: f.min_price || f.normal_price,
+        max_price: f.max_price || f.normal_price || f.min_price, outlets: f.outlets };
+      if (kind === "services") {
+        let category = f.category;
+        if (category === "new") category = (await api("/categories", { body: { name: f.new_category.trim() } })).id;
+        Object.assign(body, { category, duration_min: f.duration_min, service_points: f.service_points || 0, bookable_in_app: f.bookable_in_app });
+      }
+      if (kind === "products") body.brand = f.brand;
+      if (kind === "packages") Object.assign(body, { service: f.service, sessions: f.sessions, validity_days: f.validity_days || null });
+      await api(`/${kind}`, { body });
+      onSaved();
+    } catch (e) { setErr(e); }
+  };
+  return (
+    <Modal title={`Add ${NOUN[kind]}`} onClose={onClose}>
+      <div className="grid g2">
+        <Field label="SKU / code"><input className="input" value={f.sku} onChange={set("sku")} placeholder="e.g. FC-045" /></Field>
+        <Field label="Name"><input className="input" value={f.name} onChange={set("name")} /></Field>
+        {kind === "services" && <>
+          <Field label="Category"><select className="input" value={f.category} onChange={set("category")}><option value="">Choose…</option>
+            {cats.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}<option value="new">+ New category…</option></select></Field>
+          {f.category === "new" ? <Field label="New category name"><input className="input" value={f.new_category} onChange={set("new_category")} /></Field>
+            : <Field label="Duration (minutes)"><input className="input" type="number" value={f.duration_min} onChange={set("duration_min")} /></Field>}
+          {f.category === "new" && <Field label="Duration (minutes)"><input className="input" type="number" value={f.duration_min} onChange={set("duration_min")} /></Field>}
+          <Field label="Service points per treatment"><input className="input" type="number" value={f.service_points} onChange={set("service_points")} /></Field>
+        </>}
+        {kind === "products" && <Field label="Brand"><input className="input" value={f.brand} onChange={set("brand")} /></Field>}
+        {kind === "packages" && <>
+          <Field label="Treatment"><select className="input" value={f.service} onChange={set("service")}><option value="">Choose…</option>
+            {services.filter((s: any) => s.is_active).map((s: any) => <option key={s.id} value={s.id}>{s.name} ({s.sku})</option>)}</select></Field>
+          <Field label="Sessions"><input className="input" type="number" value={f.sessions} onChange={set("sessions")} /></Field>
+          <Field label="Valid for (days, empty = no expiry)"><input className="input" type="number" value={f.validity_days} onChange={set("validity_days")} /></Field>
+        </>}
+        <Field label="Minimum price (RM)"><input className="input" type="number" value={f.min_price} onChange={set("min_price")} /></Field>
+        <Field label="Normal price (RM)"><input className="input" type="number" value={f.normal_price} onChange={set("normal_price")} /></Field>
+        <Field label="Maximum price (RM)"><input className="input" type="number" value={f.max_price} onChange={set("max_price")} /></Field>
+      </div>
+      <Field label="Sold at">
+        <div className="row" style={{ gap: 12, flexWrap: "wrap" }}>{outlets.map((o: any) => (
+          <label key={o.id} className="row small" style={{ gap: 6 }}><input type="checkbox" checked={f.outlets.includes(o.id)}
+            onChange={(e) => setF({ ...f, outlets: e.target.checked ? [...f.outlets, o.id] : f.outlets.filter((x: number) => x !== o.id) })} />{o.code} · {o.name}</label>))}</div>
+      </Field>
+      {kind === "services" && <label className="row small" style={{ gap: 6 }}><input type="checkbox" checked={f.bookable_in_app} onChange={set("bookable_in_app")} />Clients can book it in the app</label>}
+      <ErrorText error={err} />
+      <div className="row" style={{ justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn p" disabled={!f.sku || !f.name || !(f.normal_price || f.min_price) || (kind === "services" && !f.category) || (kind === "packages" && !f.service)} onClick={submit}>Add</button>
+      </div>
+    </Modal>
   );
 }
 
