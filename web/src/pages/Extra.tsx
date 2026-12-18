@@ -270,6 +270,7 @@ export function DataImport() {
   const [files, setFiles] = useState<File[]>([]);
   const [result, setResult] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const [stage, setStage] = useState("");
   const [err, setErr] = useState<any>(null);
   const send = async (dry: boolean) => {
     if (!files.length) return;
@@ -278,7 +279,19 @@ export function DataImport() {
     const form = new FormData();
     files.forEach((f) => form.append("file", f));
     form.append("dry_run", dry ? "1" : "0");
-    try { setResult(await api("/imports", { form })); } catch (e) { setErr(e); setResult(null); } finally { setBusy(false); }
+    try {
+      setResult(null);
+      let job: any = await api("/imports", { form });
+      // the work runs on the background worker; check every 2 seconds until it's finished
+      for (let i = 0; i < 450 && (job.status === "QUEUED" || job.status === "RUNNING"); i++) {
+        setStage(job.status === "QUEUED" ? "Waiting for the worker…" : dry ? "Checking…" : "Importing…");
+        await new Promise((r) => setTimeout(r, 2000));
+        job = await api(`/imports/${job.id}`);
+      }
+      if (job.status === "DONE") setResult(job.result);
+      else if (job.status === "FAILED") setErr(new Error(job.error));
+      else setErr(new Error("This is taking unusually long. Check that seduisant-worker is running on Render, then refresh this page."));
+    } catch (e) { setErr(e); setResult(null); } finally { setBusy(false); setStage(""); }
   };
   const problems = (result?.reports || []).reduce((n: number, r: any) => n + (r.problems?.length || 0), 0);
   return (
@@ -293,7 +306,7 @@ export function DataImport() {
         </div>
         <div className="row" style={{ gap: 8, marginTop: 12 }}>
           <input type="file" multiple accept=".csv,.xlsx" onChange={(e) => { setFiles(Array.from(e.target.files || [])); setResult(null); setErr(null); }} />
-          <button className="btn" disabled={!files.length || busy} onClick={() => send(true)}>{busy ? "Checking…" : `Check ${files.length || ""} file${files.length === 1 ? "" : "s"}`}</button>
+          <button className="btn" disabled={!files.length || busy} onClick={() => send(true)}>{busy ? stage || "Uploading…" : `Check ${files.length || ""} file${files.length === 1 ? "" : "s"}`}</button>
         </div>
         <ErrorText error={err} />
       </div>
@@ -318,7 +331,7 @@ export function DataImport() {
           ))}
           {result.dry_run && <div style={{ marginTop: 12 }}>
             {problems > 0 && <div className="small" style={{ color: "#A4452C", marginBottom: 8 }}>{problems} row{problems > 1 ? "s" : ""} will be skipped. Fix them in the file and check again, or import without them.</div>}
-            <button className="btn primary" disabled={busy} onClick={() => send(false)}>{busy ? "Importing…" : "Import all"}</button></div>}
+            <button className="btn primary" disabled={busy} onClick={() => send(false)}>{busy ? stage || "Uploading…" : "Import all"}</button></div>}
         </div>
       )}
     </Page>
