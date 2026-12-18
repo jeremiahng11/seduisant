@@ -30,7 +30,13 @@ class UserManager(BaseUserManager):
 
     def create_superuser(self, phone, password=None, **extra):
         extra.update(is_staff=True, is_superuser=True, role=Role.OWNER)
-        return self.create_user(phone, password, **extra)
+        user = self.create_user(phone, password, **extra)
+        # The Owner is staff too (My Work pages, payslip, leave), so give them a staff profile.
+        from people.models import StaffProfile
+        from workforce.services import ensure_entitlements
+        sp, _ = StaffProfile.objects.get_or_create(user=user)
+        ensure_entitlements(sp)
+        return user
 
 
 class User(AbstractBaseUser, PermissionsMixin):

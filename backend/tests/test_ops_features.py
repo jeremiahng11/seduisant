@@ -346,3 +346,11 @@ def test_dashboard_sales_today_is_net_of_refunds(api, hq, frontdesk, tess, jb, s
     from django.core.cache import cache
     cache.clear()
     assert D(str(api(hq).get("/api/dashboard").json()["sales_today"])) == before
+
+
+def test_createsuperuser_makes_a_working_owner(api):
+    from core.models import Role, User
+    u = User.objects.create_superuser("+60129990009", "Str0ng#Pass", name="Real Owner")
+    assert u.role == Role.OWNER and u.staff_profile
+    for path in ("/api/me", "/api/extra-hours/balance", "/api/leave/balances", "/api/payroll/salaries", "/api/dashboard"):
+        assert api(u).get(path).status_code == 200, path
