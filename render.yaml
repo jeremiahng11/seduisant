@@ -13,7 +13,7 @@ services:
     numInstances: 2
     rootDir: backend
     buildCommand: ./build.sh
-    preDeployCommand: python manage.py migrate --noinput
+    preDeployCommand: python manage.py migrate --noinput && python manage.py bootstrap
     startCommand: gunicorn config.wsgi -c gunicorn.conf.py
     healthCheckPath: /api/health
     envVars:
@@ -37,6 +37,14 @@ services:
         value: "8"
       - key: CORS_ALLOWED_ORIGINS
         sync: false               # https://seduisant-admin.onrender.com,https://seduisant-app.onrender.com
+      - key: OWNER_PHONE          # Owner login created on first deploy, e.g. +60123456789
+        sync: false
+      - key: OWNER_NAME
+        sync: false
+      - key: OWNER_PASSWORD       # 10+ characters; remove this variable after the first deploy
+        sync: false
+      - key: SEED_DEMO            # 1 = load demo data into an empty database (demos only)
+        value: "0"
       - key: AWS_STORAGE_BUCKET_NAME
         sync: false               # selfies, MC documents, product photos (S3 / Cloudflare R2)
       - key: AWS_ACCESS_KEY_ID

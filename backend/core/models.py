@@ -34,7 +34,7 @@ class UserManager(BaseUserManager):
         # The Owner is staff too (My Work pages, payslip, leave), so give them a staff profile.
         from people.models import StaffProfile
         from workforce.services import ensure_entitlements
-        sp, _ = StaffProfile.objects.get_or_create(user=user)
+        sp, _ = StaffProfile.objects.get_or_create(user=user, defaults={"is_beautician": False})
         ensure_entitlements(sp)
         return user
 

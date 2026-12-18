@@ -118,7 +118,7 @@ class Command(BaseCommand):
         priya.qualified_services.set([hair, eye])
 
         today = timezone.localdate()
-        for sp in StaffProfile.objects.filter(is_beautician=True):
+        for sp in StaffProfile.objects.filter(is_beautician=True, user__outlet__isnull=False):
             Device.objects.create(user=sp.user, device_hash=device_hash(f"demo-{sp.user.phone}"), label="Demo phone",
                                   approved=True)
             MonthlyTarget.objects.create(staff=sp, year=today.year, month=today.month, amount=D("20000"))
@@ -146,7 +146,7 @@ class Command(BaseCommand):
 
         promo = PromoCampaign.objects.create(name="Year-end DH Mask promo", starts=today - timedelta(days=1),
                                              ends=today + timedelta(days=30),
-                                             authorised_by=User.objects.get(role=Role.OWNER), authorised_at=timezone.now())
+                                             authorised_by=User.objects.get(phone="+60120000001"), authorised_at=timezone.now())
         PromoItem.objects.create(campaign=promo, product=mask, promo_price=D("68"))
 
         for i, (name, phone) in enumerate([("Tess Ong", "+60123381029"), ("Angie Ng", "+60123385530"),
