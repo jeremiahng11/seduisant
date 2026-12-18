@@ -62,7 +62,9 @@ services:
     plan: 0.5c-512mb
     rootDir: backend
     buildCommand: ./build.sh
-    startCommand: celery -A config worker --loglevel=INFO --concurrency=4
+    # 2 processes is plenty for notifications/reminders and leaves memory for big imports; a process that grew
+    # past ~300 MB (e.g. after an import) is replaced so the memory is given back.
+    startCommand: celery -A config worker --loglevel=INFO --concurrency=2 --max-memory-per-child=300000
     envVars:
       - key: PYTHON_VERSION
         value: 3.13.5

@@ -379,6 +379,44 @@ function Promos() {
   );
 }
 
+/* ---------------- History carried over from the previous system ---------------- */
+function ClientHistory({ clientId }: { clientId: number }) {
+  const [kind, setKind] = useState("");
+  const [page, setPage] = useState(1);
+  const { data } = useQuery({ queryKey: ["client-history", clientId, kind, page],
+    queryFn: () => api(`/clients/${clientId}/history?page=${page}${kind ? `&kind=${kind}` : ""}`) });
+  if (!data) return null;
+  const counts: Record<string, number> = data.counts || {};
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  if (!total) return null;
+  const pick = (k: string) => { setKind(k); setPage(1); };
+  return (
+    <>
+      <h3 className="b" style={{ fontFamily: "Inter" }}>History from the previous system</h3>
+      <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+        <button className={`btn sm ${kind === "" ? "primary" : "ghost"}`} onClick={() => pick("")}>All ({total})</button>
+        {Object.entries(counts).map(([k, n]) => (
+          <button key={k} className={`btn sm ${kind === k ? "primary" : "ghost"}`} onClick={() => pick(k)}>{data.labels[k] || k} ({n})</button>))}
+      </div>
+      <div className="card flush"><table className="t">
+        <thead><tr><th>Date</th>{!kind && <th>Type</th>}<th>Details</th><th className="num">Qty</th><th className="num">Amount</th></tr></thead>
+        <tbody>{data.results.map((r: any) => (
+          <tr key={r.id} title={Object.entries(r.data || {}).map(([a, b]) => `${a}: ${b}`).join("\n")}>
+            <td className="small" style={{ whiteSpace: "nowrap" }}>{r.at ? fmtDateTime(r.at) : "—"}</td>
+            {!kind && <td className="small">{data.labels[r.kind] || r.kind}</td>}
+            <td className="small"><div>{r.description}</div><div className="muted">{[r.reference, r.outlet, r.staff, r.status].filter(Boolean).join(" · ")}</div></td>
+            <td className="num">{r.qty != null && Number(r.qty) !== 0 ? Number(r.qty) : ""}</td>
+            <td className="num">{r.amount != null ? rm(r.amount) : ""}</td></tr>))}
+        </tbody></table></div>
+      <div className="row" style={{ gap: 8, marginTop: 8 }}>
+        {page > 1 && <button className="btn sm ghost" onClick={() => setPage(page - 1)}>Newer</button>}
+        {data.has_more && <button className="btn sm ghost" onClick={() => setPage(page + 1)}>Older</button>}
+        <span className="small muted">Read-only. Hover a row for every detail.</span>
+      </div>
+    </>
+  );
+}
+
 /* ---------------- Clients ---------------- */
 export function Clients() {
   const { can } = useAuth();
@@ -399,7 +437,9 @@ export function Clients() {
     catch (e) { setErr(e); }
   };
   const adjust = async (p: any) => {
-    const n = Number(prompt(`Sessions to add to ${p.service_name} (use a negative number to remove):`, "1"));
+    const n = Number(prompt(p.sessions_locked > 0
+      ? `${p.sessions_locked} sessions of ${p.service_name} are locked until the client pays. How many to release (add)? Use a negative number to remove.`
+      : `Sessions to add to ${p.service_name} (use a negative number to remove):`, p.sessions_locked > 0 ? String(p.sessions_locked) : "1"));
     if (!n) return;
     const reason = prompt("Reason (kept in the audit trail):", Number(p.client_owing) > 0 ? "Client paid the balance" : "");
     if (!reason) return;
@@ -422,13 +462,14 @@ export function Clients() {
       <div className="card flush"><table className="t">
         <thead><tr><th>Client</th><th>Tier</th><th>Consultant</th><th className="num">Products waiting</th><th className="num">Owes</th><th className="num">Wallet</th></tr></thead>
         <tbody>{data.map((c: any) => (
-          <tr key={c.id} onClick={() => { setErr(null); setTempPw(null); setSelId(c.id); }} style={{ cursor: "pointer" }}><td><div className="row"><Avatar name={c.name} /><div><b>{c.name}</b><div className="small muted">{c.code} · {c.phone || "no number"}{!c.has_app_login && " · no app login"}</div></div></div></td>
+          <tr key={c.id} onClick={() => { setErr(null); setTempPw(null); setSelId(c.id); }} style={{ cursor: "pointer" }}><td><div className="row"><Avatar name={c.name} /><div><b>{c.name}</b><div className="small muted">{c.code}{c.legacy_code && ` · ${c.legacy_code}`} · {c.phone || "no number"}{!c.has_app_login && " · no app login"}</div></div></div></td>
             <td><Badge tone="bronze">{c.tier}</Badge></td><td className="small">{c.consultant_name || (c.legacy_consultant ? <span className="muted">{c.legacy_consultant} (old system)</span> : "—")}</td>
             <td className="num">{c.products_owed || "—"}</td><td className="num">{Number(c.outstanding) > 0 ? rm(c.outstanding) : "—"}</td><td className="num">{rm(c.wallet_balance)}</td></tr>
         ))}</tbody></table></div>
       {selId && sel && (
         <Drawer title={sel.name} onClose={() => { setSelId(null); setTempPw(null); }}>
-          <div className="small muted">{sel.code}{sel.membership_no && ` · ${sel.membership_no}`} · {sel.phone || "no number"} · {sel.tier}</div>
+          <div className="small muted">{sel.code}{sel.membership_no && sel.membership_no !== sel.code && ` · ${sel.membership_no}`}{sel.legacy_code && ` · ${sel.legacy_code}`} · {sel.phone || "no number"} · {sel.tier}{sel.gender && ` · ${sel.gender}`}</div>
+          {(Number(sel.legacy_total_sales) > 0 || sel.legacy_last_visit) && <div className="small muted">Previous system: spent {rm(sel.legacy_total_sales)}, paid {rm(sel.legacy_total_paid)}{sel.legacy_last_visit && ` · last visit ${fmtDateTime(sel.legacy_last_visit)}`}</div>}
           {!sel.has_app_login && <div className="note small">This client shares a phone number with another client, so she can't sign in to the app until she has her own number. Update it in Users &amp; roles.</div>}
           {sel.has_app_login && can("bookings.outlet", "bookings.all") && <div className="card row" style={{ marginTop: 8 }}>
             <div className="grow small"><b>App login</b> · username {sel.phone}<div className="muted">{sel.has_password ? "Has a password" : "No password yet"}</div></div>
@@ -452,13 +493,14 @@ export function Clients() {
           <h3 className="b" style={{ fontFamily: "Inter" }}>Packages</h3>
           {pkgs.length === 0 && <div className="small muted">No packages.</div>}
           {pkgs.map((p: any) => (
-            <div key={p.id} className="card"><div className="row"><b className="grow">{p.service_name}</b><span><b>{p.sessions_left}</b> of {p.sessions_total} left</span>
+            <div key={p.id} className="card"><div className="row"><b className="grow">{p.service_name}</b><span><b>{p.sessions_left}</b> of {p.sessions_total} left{p.sessions_locked > 0 && <> · <span style={{ color: "#A4452C" }}>{p.sessions_locked} locked until paid</span></>}</span>
               {can("pricing.approve") && <button className="btn ghost" onClick={() => adjust(p)}>Adjust</button>}</div>
               <div className="bar" style={{ height: 8, marginTop: 8 }}><div style={{ width: `${p.sessions_total ? (p.sessions_left / p.sessions_total) * 100 : 0}%` }} /></div>
               <div className="small muted" style={{ marginTop: 6 }}>{p.expires ? `Expires ${p.expires}` : "No expiry"}{p.reference && ` · ${p.reference}`}{p.note && ` · ${p.note}`}{Number(p.value) > 0 && ` · worth ${rm(p.value)}`}</div>
-              {Number(p.client_owing) > 0 && <div className="small" style={{ color: "#A4452C" }}>Client still owes {rm(p.client_owing)} on this package{p.sessions_left === 0 && ". Add sessions once she pays."}</div>}</div>
+              {Number(p.client_owing) > 0 && <div className="small" style={{ color: "#A4452C" }}>Client still owes {rm(p.client_owing)} on this package{p.sessions_locked > 0 ? ". Release the locked sessions with Adjust once she pays." : p.sessions_left === 0 && ". Add sessions once she pays."}</div>}</div>
           ))}
           {sel.skin_notes && <div className="note small">{sel.skin_notes}</div>}
+          <ClientHistory clientId={selId} />
         </Drawer>
       )}
     </Page>

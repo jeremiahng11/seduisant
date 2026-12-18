@@ -59,6 +59,7 @@ api = [
     path("auth/refresh", TokenRefreshView.as_view()),
     path("me", core.me),
     path("me/client", people.my_profile),
+    path("legacy-bookings", people.legacy_bookings),
     path("me/transactions", tx.my_transactions),
     path("transactions", tx.transactions),
     path("dashboard", core.dashboard),

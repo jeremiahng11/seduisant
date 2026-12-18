@@ -254,17 +254,18 @@ class ProductOwedViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
 def data_import(request):
     """Upload one or more files (field 'file', repeatable). Preview by default; dry_run=0 imports them all
     together, in the right order, all-or-nothing. Work happens on the background worker; poll the job."""
-    import base64
-    from sales.models import ImportJob
+    from sales.models import ImportFile, ImportJob
     from sales.tasks import run_import_job
     files = request.FILES.getlist("file")
     if not files:
         raise BusinessError("no_file", "Choose the files to upload.")
-    if len(files) > 6 or sum(f.size for f in files) > 40 * 1024 * 1024:
-        raise BusinessError("too_big", "Upload at most 6 files and 40 MB at a time.")
+    if len(files) > MAX_FILES or sum(f.size for f in files) > MAX_MB * 1024 * 1024:
+        raise BusinessError("too_big", f"Upload at most {MAX_FILES} files and {MAX_MB} MB at a time. "
+                                       "You can import in several rounds: customers first, then the rest.")
     dry = str(request.data.get("dry_run", "1")).lower() not in ("0", "false", "no")
-    job = ImportJob.objects.create(created_by=request.user, dry_run=dry, filenames=[f.name for f in files],
-                                   files=[{"name": f.name, "data": base64.b64encode(f.read()).decode()} for f in files])
+    job = ImportJob.objects.create(created_by=request.user, dry_run=dry, filenames=[f.name for f in files])
+    for f in files:
+        ImportFile.objects.create(job=job, name=f.name[:255], size=f.size, data=f.read())
 
     def enqueue():
         try:
@@ -277,9 +278,14 @@ def data_import(request):
     return Response(_job_json(job), status=202)
 
 
+MAX_FILES, MAX_MB = 20, 150
+
+
 def _job_json(job):
+    from sales.tasks import get_progress
     return {"id": job.pk, "status": job.status, "dry_run": job.dry_run, "filenames": job.filenames,
-            "created_at": job.created_at, "result": job.result, "error": job.error}
+            "created_at": job.created_at, "result": job.result, "error": job.error,
+            "progress": get_progress(job.pk) if job.status in ("QUEUED", "RUNNING") else ""}
 
 
 @api_view(["GET"])

@@ -25,7 +25,20 @@ Everything is described in `render.yaml` (a Render Blueprint). Region: **Singapo
 4. Create the Owner account. You don't need a shell or SSH key: fill **OWNER_PHONE** (e.g. `+60123456789`), **OWNER_NAME** and **OWNER_PASSWORD** (at least 10 characters) on seduisant-api when Render asks. The `bootstrap` command runs on every deploy and creates the Owner if that phone number doesn't exist yet; it never changes an existing account. Delete `OWNER_PASSWORD` from the environment afterwards.
    For a demo, also set **SEED_DEMO=1** to load the demo outlets, staff and clients into the empty database (demo staff password `Seduisant#2026`). Never on the real go-live.
    (Alternative: `python manage.py createsuperuser` in the API service's Shell tab.)
-5. Load the client's data, dry run first:
+5. Load the old system's data from the console: **Import Data** (Owner / HQ). Choose all the exported reports at once
+   (up to 20 files, 150 MB), click **Check** to preview, then **Import all**. Everything goes in together or not at all,
+   and clients are matched by membership number, so importing newer reports later updates them without duplicates.
+   - Balances: Customer Listing, Pending Service Redemption + Service Owed to Customer (sessions; unpaid ones come in
+     locked and are released with **Clients → package → Adjust** once paid), Credit Voucher Balance (wallets),
+     Product Owed to Customer. Amounts outstanding come from Sales Detailed.
+   - Menu: Service Listing, Inventory Listing (products and stock), Promo Listing (packages with their free extras).
+   - History (read-only, on each client; re-importing a report replaces its records): Sales, Payments, Redemptions,
+     Service Activity, Appointments, Manual Transactions, Cross-outlet reports, Statement of Account. Upcoming
+     appointments from the old system are listed under the calendar on **Appointments** so the front desk can re-book them.
+   - Never imported: IC / passport numbers, addresses, race, religion, marital status, income.
+   The full group import (16 reports, ~400,000 history rows) takes about 3–5 minutes on the worker.
+
+   Alternatively, for the CSV templates in `onboarding/`, from a shell, dry run first:
    ```bash
    python manage.py import_data /path/to/data --dry-run
    python manage.py import_data /path/to/data

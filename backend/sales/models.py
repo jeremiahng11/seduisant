@@ -198,3 +198,13 @@ class ImportJob(models.Model):
     filenames = models.JSONField(default=list)
     result = models.JSONField(null=True, blank=True)
     error = models.TextField(blank=True)
+
+
+class ImportFile(models.Model):
+    """One uploaded file of an ImportJob, kept in the database (not in the job's JSON) so big uploads stay cheap.
+    Deleted once the job has finished."""
+
+    job = models.ForeignKey(ImportJob, on_delete=models.CASCADE, related_name="uploads")
+    name = models.CharField(max_length=255)
+    size = models.PositiveIntegerField(default=0)
+    data = models.BinaryField()

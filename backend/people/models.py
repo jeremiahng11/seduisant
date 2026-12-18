@@ -99,6 +99,10 @@ class Client(models.Model):
     legacy_total_paid = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
     outstanding = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"),
                                       help_text="Amount the client still owes (from the previous system)")
+    gender = models.CharField(max_length=10, blank=True)
+    legacy_code = models.CharField(max_length=40, blank=True, db_index=True,
+                                   help_text="Short code(s) the old system showed with her name, e.g. SNL762")
+    legacy_last_visit = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return f"{self.user.name} ({self.code})"
@@ -112,6 +116,8 @@ class PackageBalance(models.Model):
     service = models.ForeignKey("catalog.Service", on_delete=models.PROTECT, related_name="+")
     sessions_total = models.PositiveSmallIntegerField()
     sessions_left = models.PositiveSmallIntegerField()
+    sessions_locked = models.PositiveSmallIntegerField(
+        default=0, help_text="Sessions bought but not usable until the client pays the rest (previous system)")
     expires = models.DateField(null=True, blank=True)
     source = models.CharField(max_length=30, default="purchase", help_text="purchase / migration / gift")
     value = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
@@ -142,3 +148,35 @@ class SessionLedger(models.Model):
                                     related_name="session_entries")
     at = models.DateTimeField(auto_now_add=True)
     by = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")
+
+
+class LegacyRecord(models.Model):
+    """Read-only history carried over from the previous system (sales, payments, treatments, bookings...).
+    Re-importing a report replaces all records of its kind."""
+
+    class Kind(models.TextChoices):
+        SALE = "SALE", "Sale"
+        PAYMENT = "PAYMENT", "Payment"
+        REDEMPTION = "REDEMPTION", "Redemption"
+        TREATMENT = "TREATMENT", "Treatment done"
+        APPOINTMENT = "APPOINTMENT", "Appointment"
+        MANUAL = "MANUAL", "Manual transaction"
+        CROSS_REDEMPTION = "CROSS_REDEMPTION", "Cross-outlet redemption"
+        CROSS_INVOICE = "CROSS_INVOICE", "Cross-outlet payment"
+        STATEMENT = "STATEMENT", "Statement line"
+
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="legacy_records")
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    at = models.DateTimeField(null=True, blank=True)
+    outlet = models.CharField(max_length=10, blank=True)
+    reference = models.CharField(max_length=40, blank=True)
+    description = models.CharField(max_length=200, blank=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    qty = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    staff = models.CharField(max_length=80, blank=True)
+    status = models.CharField(max_length=30, blank=True)
+    data = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["client", "kind", "-at"]), models.Index(fields=["kind"])]
+        ordering = ["-at"]

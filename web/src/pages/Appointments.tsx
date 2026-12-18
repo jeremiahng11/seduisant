@@ -95,6 +95,7 @@ export default function Appointments() {
       </div>
       {open && <Detail a={open} onClose={() => { setOpen(null); refresh(); }} staff={staff} />}
       {params.get("new") && outlet && <NewBooking outlet={outlet} onClose={() => { setParams({}); refresh(); }} />}
+      <OldBookings outletCode={outlets.find((o: any) => String(o.id) === outlet)?.code} />
     </Page>
   );
 }
@@ -233,5 +234,26 @@ function NewBooking({ outlet, onClose }: { outlet: string; onClose: () => void }
         {balance ? "Book with package session" : "Hold slot & send payment request"}
       </button>
     </Drawer>
+  );
+}
+
+
+/* Appointments booked in the previous system that are still to come: front desk re-books them here. */
+function OldBookings({ outletCode }: { outletCode?: string }) {
+  const { data = [] } = useQuery({ queryKey: ["legacy-bookings", outletCode], enabled: !!outletCode,
+    queryFn: () => api(`/legacy-bookings?outlet=${outletCode}`).catch(() => []) });
+  if (!data.length) return null;
+  return (
+    <div className="card flush" style={{ marginTop: 16 }}>
+      <div className="card-head"><b>Bookings from the old system ({data.length})</b>
+        <span className="small muted"> · still to come. Book each one in the calendar above so the beautician and room are held.</span></div>
+      <table className="t"><thead><tr><th>When</th><th>Client</th><th>Treatment</th><th>Beautician (old system)</th><th>Status</th></tr></thead>
+        <tbody>{data.map((r: any) => (
+          <tr key={r.id}><td className="small" style={{ whiteSpace: "nowrap" }}>{fmtDateTime(r.at)}</td>
+            <td><b>{r.client_name}</b><div className="small muted">{r.client_code}</div></td>
+            <td className="small">{r.description}<div className="muted">{r.reference}{r.data?.Duration && ` · ${r.data.Duration}`}{r.data?.Room && ` · ${r.data.Room}`}</div></td>
+            <td className="small">{r.staff || "—"}</td><td className="small">{r.status}</td></tr>))}
+        </tbody></table>
+    </div>
   );
 }
