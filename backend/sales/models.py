@@ -29,6 +29,10 @@ class Invoice(models.Model):
     created_by = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
     paid_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    due_date = models.DateField(null=True, blank=True)
+    notes = models.CharField(max_length=500, blank=True, help_text="Shown on the invoice")
+    sent_at = models.DateTimeField(null=True, blank=True, help_text="When it was sent to the client's app")
+    payment_method = models.CharField(max_length=20, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
@@ -40,6 +44,7 @@ class InvoiceLine(models.Model):
         SERVICE = "SERVICE"
         PACKAGE = "PACKAGE"
         PRODUCT = "PRODUCT"
+        CUSTOM = "CUSTOM", "Other charge"
 
     class PriceStatus(models.TextChoices):
         OK = "OK", "Within approved range"
@@ -60,6 +65,7 @@ class InvoiceLine(models.Model):
                                        related_name="+")
     price_status = models.CharField(max_length=15, choices=PriceStatus.choices, default=PriceStatus.OK)
     refunded = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"))
+    description = models.CharField(max_length=200, blank=True, help_text="For other charges, or a note on the line")
 
     @property
     def amount(self):
@@ -67,7 +73,8 @@ class InvoiceLine(models.Model):
 
     @property
     def item(self):
-        return self.service or self.package or self.product
+        from types import SimpleNamespace
+        return self.service or self.package or self.product or SimpleNamespace(name=self.description or "Other charge", sku="")
 
 
 class LineCredit(models.Model):

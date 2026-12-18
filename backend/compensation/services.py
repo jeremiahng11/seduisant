@@ -72,6 +72,8 @@ def resolve_rate(staff, line, on: date):
     who_q = Q(scope=R.Scope.STANDARD) | Q(scope=R.Scope.INDIVIDUAL, staff=staff)
     if staff.commission_group_id:
         who_q |= Q(scope=R.Scope.GROUP, group_id=staff.commission_group_id)
+    if line.item_type == "CUSTOM":
+        return None   # free-text invoice lines (e.g. a balance from the old system) earn no commission
     item_field = f"{line.item_type.lower()}_id"
     item_id = getattr(line, item_field)
     best, best_rank = None, None

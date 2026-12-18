@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CalendarCheck, CalendarPlus, House, Package, UserRound } from "lucide-react";
 import "./styles.css";
 import { api, loadConfig } from "./api";
-import { Book, Bookings, BookingDetail, ChangePassword, ConfirmTreatment, Home, Login, Me, Packages, Payments } from "./screens";
+import { Book, Bookings, BookingDetail, ChangePassword, ConfirmTreatment, Home, Invoices, Login, Me, Packages, Payments } from "./screens";
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 15000, retry: 1, refetchOnWindowFocus: true } } });
 
@@ -51,6 +51,7 @@ function App() {
               <Route path="/packages" element={<Packages />} />
               <Route path="/me" element={<Me />} />
               <Route path="/payments" element={<Payments />} />
+              <Route path="/invoices" element={<Invoices />} />
               <Route path="*" element={<Navigate to="/" />} />
             </Routes>
           </Shell>

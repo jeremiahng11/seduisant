@@ -21,8 +21,8 @@ class LineSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = InvoiceLine
-        fields = ["id", "item_type", "name", "qty", "unit_price", "min_price", "max_price", "promo_campaign",
-                  "price_status", "refunded", "credits"]
+        fields = ["id", "item_type", "name", "description", "qty", "unit_price", "min_price", "max_price",
+                  "promo_campaign", "price_status", "refunded", "credits"]
 
     def get_name(self, line):
         return line.item.name
@@ -34,24 +34,28 @@ class LineSerializer(serializers.ModelSerializer):
 class InvoiceSerializer(serializers.ModelSerializer):
     lines = LineSerializer(many=True, read_only=True)
     client_name = serializers.CharField(source="client.user.name", default=None)
+    client_code = serializers.CharField(source="client.code", default=None)
     outlet_name = serializers.CharField(source="outlet.name")
 
     class Meta:
         model = Invoice
-        fields = ["id", "code", "outlet", "outlet_name", "client", "client_name", "appointment", "channel", "status", "currency",
-                  "total", "refunded", "created_at", "paid_at", "lines"]
+        fields = ["id", "code", "outlet", "outlet_name", "client", "client_name", "client_code", "appointment", "channel",
+                  "status", "currency", "total", "refunded", "created_at", "paid_at", "due_date", "notes", "sent_at",
+                  "payment_method", "lines"]
 
 
 class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     serializer_class = InvoiceSerializer
-    filterset_fields = {"outlet": ["exact"], "status": ["exact"], "paid_at": ["date__gte", "date__lte"]}
+    filterset_fields = {"outlet": ["exact"], "status": ["exact"], "client": ["exact"], "paid_at": ["date__gte", "date__lte"]}
 
     def get_queryset(self):
         u = self.request.user
         qs = Invoice.objects.select_related("client__user", "outlet").prefetch_related(
             "lines__credits__staff__user", "lines__service", "lines__package", "lines__product")
         if u.role == Role.CLIENT:
-            return qs.filter(client__user=u)
+            from django.db.models import Q as _Q
+            return qs.filter(client__user=u).filter(
+                _Q(status=Invoice.Status.PAID) | _Q(status__in=[Invoice.Status.UNPAID, Invoice.Status.VOID], sent_at__isnull=False))
         if u.has_cap("bookings.all") or u.has_cap("reports.group"):
             return qs
         if u.has_cap("sales.pos"):
@@ -66,8 +70,79 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
         if not request.user.has_cap("bookings.all") and outlet.pk != request.user.outlet_id:
             raise BusinessError("forbidden", "Not your outlet", 403)
         client = Client.objects.filter(pk=d.get("client")).first()
-        inv = services.create_invoice(outlet=outlet, client=client, channel="POS", lines=d["lines"], by=request.user)
+        due = None
+        if d.get("due_date"):
+            from datetime import date as _d
+            due = _d.fromisoformat(str(d["due_date"])[:10])
+        inv = services.create_invoice(outlet=outlet, client=client, channel="POS", lines=d.get("lines") or [],
+                                      by=request.user, due_date=due, notes=d.get("notes", ""))
         return Response(InvoiceSerializer(inv).data, status=201)
+
+    @action(detail=True, methods=["get"])
+    def pdf(self, request, pk=None):
+        """Printable invoice. Staff of the outlet, HQ, and the client it belongs to can download it."""
+        from django.http import HttpResponse
+        from sales.invoice_pdf import render
+        inv = self.get_object()
+        audit.log("invoice.pdf_download", entity="Invoice", entity_id=inv.pk, outlet=inv.outlet_id,
+                  after={"code": inv.code})
+        resp = HttpResponse(render(inv), content_type="application/pdf")
+        resp["Content-Disposition"] = f'attachment; filename="Seduisant_{inv.code}.pdf"'
+        return resp
+
+    @action(detail=True, methods=["post"], permission_classes=[HasCap.of("sales.pos")])
+    def send(self, request, pk=None):
+        """Put the invoice in the client's app and notify her."""
+        from django.utils import timezone
+        from core.notify import notify
+        inv = self.get_object()
+        if inv.client is None:
+            raise BusinessError("no_client", "This invoice has no client to send it to.")
+        if inv.status not in (Invoice.Status.UNPAID, Invoice.Status.PAID):
+            raise BusinessError("not_ready", "Only invoices ready for payment (or paid receipts) can be sent.")
+        due = f", due {inv.due_date:%d %b}" if inv.due_date else ""
+        title = f"Invoice {inv.code}" if inv.status == Invoice.Status.UNPAID else f"Receipt {inv.code}"
+        body = (f"{inv.currency} {inv.total:,.2f}{due}. Open Me → Invoices to view and pay." if inv.status == Invoice.Status.UNPAID
+                else f"{inv.currency} {inv.total:,.2f}, paid. Thank you.")
+        notify(inv.client.user, "invoice", title, body, invoice=inv.pk)
+        inv.sent_at = timezone.now()
+        inv.save(update_fields=["sent_at"])
+        audit.log("invoice.send", entity="Invoice", entity_id=inv.pk, outlet=inv.outlet_id,
+                  after={"code": inv.code, "client": inv.client.code})
+        return Response(InvoiceSerializer(inv).data)
+
+    @action(detail=True, methods=["post"])
+    def checkout(self, request, pk=None):
+        """The client pays her own invoice online in the app."""
+        from sales.payments import provider
+        inv = self.get_object()
+        if request.user.role != Role.CLIENT or inv.client is None or inv.client.user_id != request.user.pk:
+            raise BusinessError("forbidden", "Only the client can pay this invoice online.", 403)
+        if inv.status != Invoice.Status.UNPAID:
+            raise BusinessError("not_payable", "This invoice can't be paid now." if inv.status != Invoice.Status.PAID
+                                else "This invoice is already paid.")
+        method = request.data.get("method", "FPX")
+        co = provider().checkout(inv, method)
+        if co.get("completed"):
+            inv = services.mark_paid(inv, method, inv.total, co["ref"], by=request.user)
+            return Response(InvoiceSerializer(inv).data)
+        return Response(co)
+
+    @action(detail=True, methods=["post"], permission_classes=[HasCap.of("pricing.approve", "refund.direct")])
+    def void(self, request, pk=None):
+        """Cancel an unpaid invoice (management). Paid invoices are refunded instead."""
+        inv = self.get_object()
+        reason = (request.data.get("reason") or "").strip()
+        if inv.status in (Invoice.Status.PAID, Invoice.Status.VOID):
+            raise BusinessError("not_voidable", "Paid invoices are refunded, not cancelled.")
+        if not reason:
+            raise BusinessError("reason_required", "Give a reason for cancelling the invoice.")
+        before = inv.status
+        inv.status = Invoice.Status.VOID
+        inv.save(update_fields=["status"])
+        audit.log("invoice.void", entity="Invoice", entity_id=inv.pk, outlet=inv.outlet_id,
+                  before={"status": before}, after={"status": "VOID", "reason": reason[:200], "code": inv.code})
+        return Response(InvoiceSerializer(inv).data)
 
     @action(detail=True, methods=["post"], permission_classes=[HasCap.of("sales.pos")])
     def pay(self, request, pk=None):

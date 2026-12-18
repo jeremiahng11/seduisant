@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Bell, Check, ChevronLeft, Clock, Gift, Info, MapPin, Repeat, ShieldCheck, Sparkles, Store } from "lucide-react";
-import { api, fmtDate, fmtTime, initials, isoDate, list, rm } from "./api";
+import { ArrowRight, Bell, Check, ChevronLeft, Clock, Download, FileText, Gift, Info, MapPin, Repeat, ShieldCheck, Sparkles, Store } from "lucide-react";
+import { api, download, fmtDate, fmtTime, initials, isoDate, list, rm } from "./api";
 import { useMe } from "./main";
 
 const Back = ({ title }: { title: string }) => {
@@ -103,6 +103,7 @@ export function Home() {
   const { data: appts = [] } = useQuery({ queryKey: ["my-appts"], queryFn: () => list("/appointments?limit=50"), refetchInterval: 30000 });
   const { data: prof } = useQuery({ queryKey: ["my-profile"], queryFn: () => api("/me/client") });
   const toPay = appts.filter((a: any) => a.status === "AWAITING_PAYMENT");
+  const { data: invs = [] } = useQuery({ queryKey: ["my-invoices"], queryFn: () => list("/invoices?status=UNPAID&limit=20"), refetchInterval: 60000 });
   const toConfirm = appts.filter((a: any) => a.status === "AWAITING_CLIENT");
   const upcoming = appts.filter((a: any) => ["CONFIRMED", "CHECKED_IN"].includes(a.status)).sort((a: any, b: any) => a.start.localeCompare(b.start));
   return (
@@ -113,6 +114,12 @@ export function Home() {
           <div className="row"><ShieldCheck color="#7A5C9E" /><div className="grow"><b>Please confirm your treatment</b><div className="small muted">{a.items.map((i: any) => i.service_name).join(", ")} with {a.performer_name || a.therapist_name}</div></div><ArrowRight size={18} /></div>
         </Link>
       ))}
+      {invs.length > 0 && (
+        <Link to="/invoices" className="card row" style={{ textDecoration: "none", color: "inherit", border: "2px solid #D8B48A" }}>
+          <FileText color="#8D571F" /><div className="grow"><b>{invs.length === 1 ? "You have an invoice to pay" : `You have ${invs.length} invoices to pay`}</b>
+            <div className="small muted">{rm(invs.reduce((s: number, i: any) => s + Number(i.total), 0))}{invs[0].due_date && ` · due ${fmtDate(invs[0].due_date)}`}</div></div><ArrowRight size={18} />
+        </Link>
+      )}
       {toPay.map((a: any) => (
         <div key={a.id} className="card dark">
           <div className="row"><span className="badge a">Payment needed</span><span className="grow" /><span className="small" style={{ color: "#B9C1C6" }}>{a.source === "STAFF" ? "Booked for you by the outlet" : "Hold expires soon"}</span></div>
@@ -372,6 +379,9 @@ export function Me() {
   return (
     <div className="col">
       <div className="row"><span className="av" style={{ width: 56, height: 56, fontSize: 18 }}>{initials(me?.name)}</span><div><div className="h2">{me?.name}</div><div className="small muted">{prof?.code} · {prof?.tier}</div></div></div>
+      <Link to="/invoices" className="card row" style={{ textDecoration: "none", color: "inherit" }}>
+        <div className="grow"><b>Invoices</b><div className="small muted">View, download and pay invoices from the outlet</div></div><ArrowRight size={18} />
+      </Link>
       <Link to="/payments" className="card row" style={{ textDecoration: "none", color: "inherit" }}>
         <div className="grow"><b>Payment history</b><div className="small muted">Payments and refunds, with receipt numbers</div></div><ArrowRight size={18} />
       </Link>
@@ -400,6 +410,48 @@ export function Payments() {
         </div>
       ))}
       {!rows.length && <div className="card small muted">No payments yet</div>}
+    </div>
+  );
+}
+
+
+/* ---------------- Invoices ---------------- */
+export function Invoices() {
+  const qc = useQueryClient();
+  const { data = [], isLoading } = useQuery({ queryKey: ["my-invoices-all"], queryFn: () => list("/invoices?limit=100") });
+  const [busy, setBusy] = useState<number | null>(null);
+  const [err, setErr] = useState<any>(null);
+  const [done, setDone] = useState<string>("");
+  const pay = async (i: any) => {
+    setErr(null); setBusy(i.id);
+    try {
+      const r: any = await api(`/invoices/${i.id}/checkout`, { body: { method: "FPX" } });
+      if (r.redirect_url) { location.href = r.redirect_url; return; }
+      setDone(`Paid ${rm(r.total)} for ${r.code}. Thank you!`);
+      qc.invalidateQueries({ queryKey: ["my-invoices"] }); qc.invalidateQueries({ queryKey: ["my-invoices-all"] }); qc.invalidateQueries({ queryKey: ["my-profile"] });
+    } catch (e) { setErr(e); } finally { setBusy(null); }
+  };
+  const label: Record<string, [string, string]> = { UNPAID: ["To pay", "a"], PAID: ["Paid", "g"], VOID: ["Cancelled", "r"] };
+  return (
+    <div className="col">
+      <Back title="Invoices" />
+      {done && <div className="note">{done}</div>}
+      <Err e={err} />
+      {isLoading && <div className="small muted">Loading…</div>}
+      {!isLoading && !data.length && <div className="card small muted">No invoices yet.</div>}
+      {data.map((i: any) => (
+        <div key={i.id} className="card col" style={{ gap: 8 }}>
+          <div className="row"><b className="grow">{i.code}</b><span className={`badge ${label[i.status]?.[1] || "n"}`}>{label[i.status]?.[0] || i.status}</span></div>
+          <div className="small muted">{i.outlet_name} · {fmtDate(i.created_at)}{i.status === "UNPAID" && i.due_date ? ` · due ${fmtDate(i.due_date)}` : ""}{i.status === "PAID" && i.paid_at ? ` · paid ${fmtDate(i.paid_at)}` : ""}</div>
+          {i.lines.map((l: any) => <div key={l.id} className="row small"><span className="grow">{l.qty}× {l.name}</span><span>{rm(Number(l.unit_price) * l.qty)}</span></div>)}
+          {i.notes && <div className="small muted">{i.notes}</div>}
+          <div className="row"><b className="grow">Total</b><b>{rm(i.total)}</b></div>
+          <div className="row" style={{ gap: 8 }}>
+            <button className="pill" onClick={() => download(`/invoices/${i.id}/pdf`, `Seduisant_${i.code}.pdf`).catch(setErr)}><Download size={14} />PDF</button>
+            {i.status === "UNPAID" && <button className="cta" style={{ flex: 1, padding: 12 }} disabled={busy === i.id} onClick={() => pay(i)}>{busy === i.id ? "Processing…" : `Pay ${rm(i.total)}`}</button>}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

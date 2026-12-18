@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2 } from "lucide-react";
-import { CURRENCY, api, fmtDateTime, list, rm } from "../api";
+import { Download, FileText, Plus, Send, Trash2 } from "lucide-react";
+import { CURRENCY, api, download, fmtDateTime, isoDate, list, rm } from "../api";
 import { useAuth } from "../auth";
 import { useProtected } from "../components/Layout";
 import { Avatar, Badge, Drawer, ErrorText, Field, Modal, Page } from "../components/ui";
@@ -10,28 +10,52 @@ import { Avatar, Badge, Drawer, ErrorText, Field, Modal, Page } from "../compone
 export function Pos() {
   const { can } = useAuth();
   const qc = useQueryClient();
-  const [sale, setSale] = useState(false);
+  const [sale, setSale] = useState<"" | "sale" | "invoice">("");
   const [refund, setRefund] = useState<any>(null);
-  const { data = [] } = useQuery({ queryKey: ["invoices"], queryFn: () => list("/invoices?limit=100") });
+  const [filter, setFilter] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const { data = [] } = useQuery({ queryKey: ["invoices", filter], queryFn: () => list(`/invoices?limit=200${filter ? `&status=${filter}` : ""}`) });
+  const refresh = () => qc.invalidateQueries({ queryKey: ["invoices"] });
+  const act = async (fn: () => Promise<any>) => { setErr(null); try { await fn(); refresh(); } catch (e) { setErr(e); } };
+  const send = (i: any) => act(async () => { await api(`/invoices/${i.id}/send`, { body: {} }); alert(`Sent to ${i.client_name}'s app. She'll get a notification and can view, download and pay it under Me → Invoices.`); });
+  const takePay = (i: any) => { const m = prompt(`Record payment of ${rm(i.total)} for ${i.code}. Method: CARD, CASH, DUITNOW, EWALLET or WALLET`, "CARD"); if (m) act(() => api(`/invoices/${i.id}/pay`, { body: { method: m.toUpperCase(), amount: i.total } })); };
+  const voidInv = (i: any) => { const r = prompt(`Cancel ${i.code}? Give a reason (kept in the audit trail):`); if (r) act(() => api(`/invoices/${i.id}/void`, { body: { reason: r } })); };
+  const tone = (st: string) => (st === "PAID" ? "green" : st === "NEEDS_APPROVAL" ? "amber" : st === "VOID" ? "red" : "bronze");
   return (
-    <Page title="Sales & refunds" sub="Prices are checked against each item's approved range. Refunds need today's outlet PIN, or an HQ admin."
-      actions={can("sales.pos") && <button className="btn p" onClick={() => setSale(true)}><Plus size={15} />New sale</button>}>
+    <Page title="Sales, invoices & refunds" sub="Prices are checked against each item's approved range. Invoices can be downloaded as PDF or sent to the client's app to pay."
+      actions={can("sales.pos") && <><button className="btn" onClick={() => setSale("invoice")}><FileText size={15} />New invoice</button>
+        <button className="btn p" onClick={() => setSale("sale")}><Plus size={15} />New sale</button></>}>
+      <div className="tabs" style={{ marginBottom: 12 }}>{[["", "All"], ["UNPAID", "Awaiting payment"], ["PAID", "Paid"], ["NEEDS_APPROVAL", "Needs approval"], ["VOID", "Cancelled"]].map(([k, l]) =>
+        <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{l}</button>)}</div>
+      <ErrorText error={err} />
       <div className="card flush"><table className="t">
-        <thead><tr><th>Invoice</th><th>Client</th><th>Outlet</th><th>Items</th><th className="num">Total</th><th className="num">Refunded</th><th>Status</th><th /></tr></thead>
+        <thead><tr><th>Invoice</th><th>Client</th><th>Outlet</th><th>Items</th><th className="num">Total</th><th>Status</th><th /></tr></thead>
         <tbody>{data.map((i: any) => (
-          <tr key={i.id}><td className="b">{i.code}<div className="small muted">{fmtDateTime(i.created_at)} · {i.channel}</div></td><td>{i.client_name || "Walk-in"}</td><td className="small">{i.outlet_name}</td>
+          <tr key={i.id}><td className="b">{i.code}<div className="small muted">{fmtDateTime(i.created_at)}{i.due_date && ` · due ${i.due_date}`}</div></td>
+            <td>{i.client_name || "Walk-in"}{i.sent_at && <div className="small muted">sent {fmtDateTime(i.sent_at)}</div>}</td><td className="small">{i.outlet_name}</td>
             <td className="small">{i.lines.map((l: any) => <div key={l.id}>{l.qty}× {l.name} @ {rm(l.unit_price)} {l.price_status !== "OK" && <Badge tone={l.price_status === "NEEDS_APPROVAL" ? "amber" : "plum"}>{l.price_status.replace("_", " ").toLowerCase()}</Badge>}</div>)}</td>
-            <td className="num b">{rm(i.total)}</td><td className="num">{Number(i.refunded) ? rm(i.refunded) : "—"}</td>
-            <td><Badge tone={i.status === "PAID" ? "green" : i.status === "NEEDS_APPROVAL" ? "amber" : "grey"}>{i.status.replace("_", " ").toLowerCase()}</Badge></td>
-            <td>{i.status === "PAID" && Number(i.refunded) < Number(i.total) && can("refund.direct", "refund.with_pin") && <button className="btn sm" onClick={() => setRefund(i)}>Refund</button>}</td></tr>
-        ))}</tbody></table></div>
-      {sale && <NewSale onClose={() => { setSale(false); qc.invalidateQueries({ queryKey: ["invoices"] }); }} />}
-      {refund && <RefundDrawer inv={refund} onClose={() => { setRefund(null); qc.invalidateQueries({ queryKey: ["invoices"] }); }} />}
+            <td className="num b">{rm(i.total)}{Number(i.refunded) > 0 && <div className="small muted">refunded {rm(i.refunded)}</div>}</td>
+            <td><Badge tone={tone(i.status)}>{i.status === "UNPAID" ? "awaiting payment" : i.status === "VOID" ? "cancelled" : i.status.replace("_", " ").toLowerCase()}</Badge></td>
+            <td><div className="row" style={{ gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
+              <button className="btn sm" title="Download PDF" onClick={() => download(`/invoices/${i.id}/pdf`, `Seduisant_${i.code}.pdf`).catch(setErr)}><Download size={14} />PDF</button>
+              {i.client && ["UNPAID", "PAID"].includes(i.status) && can("sales.pos") && <button className="btn sm" onClick={() => send(i)}><Send size={14} />{i.sent_at ? "Resend" : "Send"}</button>}
+              {i.status === "UNPAID" && can("sales.pos") && <button className="btn sm" onClick={() => takePay(i)}>Take payment</button>}
+              {["UNPAID", "NEEDS_APPROVAL", "DRAFT"].includes(i.status) && can("pricing.approve", "refund.direct") && <button className="btn sm" onClick={() => voidInv(i)}>Cancel</button>}
+              {i.status === "PAID" && Number(i.refunded) < Number(i.total) && can("refund.direct", "refund.with_pin") && <button className="btn sm" onClick={() => setRefund(i)}>Refund</button>}
+            </div></td></tr>
+        ))}{!data.length && <tr><td className="empty" colSpan={7}>Nothing here yet</td></tr>}</tbody></table></div>
+      {sale && <NewSale mode={sale} onClose={() => { setSale(""); refresh(); }} />}
+      {refund && <RefundDrawer inv={refund} onClose={() => { setRefund(null); refresh(); }} />}
     </Page>
   );
 }
 
-function NewSale({ onClose }: { onClose: () => void }) {
+function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale" | "invoice" }) {
+  const isInv = mode === "invoice";
+  const { can } = useAuth();
+  const [due, setDue] = useState(() => { const d = new Date(); d.setDate(d.getDate() + 7); return isoDate(d); });
+  const [notes, setNotes] = useState("");
+  const [sent, setSent] = useState(false);
   const { me } = useAuth();
   const [lines, setLines] = useState<any[]>([]);
   const [err, setErr] = useState<any>(null);
@@ -49,7 +73,8 @@ function NewSale({ onClose }: { onClose: () => void }) {
   const { data: staff = [] } = useQuery({ queryKey: ["staff", outlet], queryFn: () => list(`/staff?limit=200${outlet ? `&outlet=${outlet}` : ""}`) });
   const items = [...services.map((s: any) => ({ ...s, t: "SERVICE" })), ...packages.map((p: any) => ({ ...p, t: "PACKAGE", name: `${p.name} (package)` })),
     ...products.map((p: any) => ({ ...p, t: "PRODUCT" }))];
-  const needsClient = lines.some((l) => l.it.t === "PACKAGE") && !client;
+  const needsClient = (isInv || lines.some((l) => l.it.t === "PACKAGE")) && !client;
+  const addCustom = () => setLines([...lines, { it: { t: "CUSTOM", name: "Other charge", min_price: 0, max_price: 1e9, normal_price: 0 }, price: "", qty: 1, promo: "", staff: "", reason: "", description: "" }]);
   const add = (key: string) => {
     const it = items.find((x) => `${x.t}:${x.id}` === key);
     if (it) setLines([...lines, { it, price: it.normal_price, qty: 1, promo: "", staff: me?.staff_id || "", reason: "" }]);
@@ -59,29 +84,39 @@ function NewSale({ onClose }: { onClose: () => void }) {
   const submit = async () => {
     setErr(null);
     try {
-      const r = await api("/invoices", { body: { outlet, client: client?.id, lines: lines.map((l) => ({
-        item_type: l.it.t, item_id: l.it.id, qty: l.qty, unit_price: l.price, promo_campaign_id: l.promo || undefined, reason: l.reason,
-        credits: l.staff ? [{ staff_id: Number(l.staff), share: 100 }] : [] })) } });
+      const r = await api("/invoices", { body: { outlet, client: client?.id, due_date: isInv ? due : undefined, notes, lines: lines.map((l) => (l.it.t === "CUSTOM"
+        ? { item_type: "CUSTOM", description: l.description, unit_price: l.price, qty: l.qty }
+        : { item_type: l.it.t, item_id: l.it.id, qty: l.qty, unit_price: l.price, promo_campaign_id: l.promo || undefined, reason: l.reason,
+          credits: l.staff ? [{ staff_id: Number(l.staff), share: 100 }] : [] })) } });
       setInv(r);
     } catch (e) { setErr(e); }
   };
   const pay = async () => { try { await api(`/invoices/${inv.id}/pay`, { body: { method: "CARD", amount: inv.total } }); onClose(); } catch (e) { setErr(e); } };
   return (
-    <Drawer title="New sale" onClose={onClose}>
+    <Drawer title={isInv ? "New invoice" : "New sale"} onClose={onClose}>
       {!inv ? (
         <>
           {!me?.outlet && <Field label="Outlet"><select className="input" value={outlet || ""} onChange={(e) => setPickOutlet(e.target.value)}>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>}
           {client ? (
             <div className="card row" style={{ background: "var(--blush)", border: "none" }}><b className="grow">{client.name} <span className="small muted">{client.code}</span></b><button className="btn sm" onClick={() => setClient(null)}>Change</button></div>
           ) : (
-            <Field label="Client (leave empty for walk-in)">
+            <Field label={isInv ? "Client (required for an invoice)" : "Client (leave empty for walk-in)"}>
               <input className="input" placeholder="Name, phone or client code" value={q} onChange={(e) => setQ(e.target.value)} />
               <div className="col" style={{ gap: 4 }}>{found.map((c: any) => <button key={c.id} className="btn" style={{ justifyContent: "flex-start" }} onClick={() => { setClient(c); setQ(""); }}>{c.name} <span className="muted small">{c.code} · {c.phone}</span></button>)}</div>
             </Field>
           )}
           <Field label="Add item"><select className="input" value="" onChange={(e) => add(e.target.value)}>
             <option value="">Choose service or product…</option>{items.map((x) => <option key={`${x.t}:${x.id}`} value={`${x.t}:${x.id}`}>{x.name} · {rm(x.min_price)}–{rm(x.max_price)}</option>)}</select></Field>
+          {isInv && can("pricing.approve") && <button className="btn sm" style={{ alignSelf: "flex-start" }} onClick={addCustom}><Plus size={14} />Other charge</button>}
           {lines.map((l, i) => {
+            if (l.it.t === "CUSTOM") return (
+              <div key={i} className="card col" style={{ gap: 8 }}>
+                <div className="row"><b className="grow">Other charge</b><button className="btn sm" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={14} /></button></div>
+                <input className="input" placeholder="Description, e.g. Balance from previous system" value={l.description} onChange={(e) => upd(i, "description", e.target.value)} />
+                <div className="row"><Field label={`Amount (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={l.price} onChange={(e) => upd(i, "price", e.target.value)} /></Field>
+                  <Field label="Qty"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 70 }} /></Field></div>
+                <div className="small muted">No commission is paid on other charges.</div>
+              </div>);
             const below = Number(l.price) < Number(l.it.min_price) && !l.promo;
             const above = Number(l.price) > Number(l.it.max_price);
             return (
@@ -101,16 +136,24 @@ function NewSale({ onClose }: { onClose: () => void }) {
               </div>
             );
           })}
+          {isInv && <div className="row"><Field label="Due date"><input className="input" type="date" value={due} onChange={(e) => setDue(e.target.value)} /></Field></div>}
+          <Field label="Notes on the invoice (optional)"><input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={500} /></Field>
           <div className="row"><b className="grow">Total</b><b style={{ fontSize: 18 }}>{rm(total)}</b></div>
           <ErrorText error={err} />
-          {needsClient && <div className="note warn small">Choose the client buying the package — the sessions go into her account.</div>}
-          <button className="btn p" disabled={!lines.length || needsClient} onClick={submit}>Create invoice</button>
+          {needsClient && <div className="note warn small">{isInv ? "Choose the client this invoice is for." : "Choose the client buying the package — the sessions go into her account."}</div>}
+          <button className="btn p" disabled={!lines.length || needsClient || lines.some((l) => l.it.t === "CUSTOM" && (!l.description || !(Number(l.price) > 0)))} onClick={submit}>Create invoice</button>
         </>
       ) : (
         <>
           <div className="card"><b>{inv.code}</b> · {rm(inv.total)}</div>
           {inv.status === "NEEDS_APPROVAL" ? <div className="note warn">A price is below the minimum. Payment unlocks once HQ approves it (Services & Pricing → Approvals).</div>
-            : <button className="btn p" onClick={pay}>Take payment {rm(inv.total)}</button>}
+            : <>
+              {inv.client && <button className="btn" disabled={sent} onClick={async () => { setErr(null); try { await api(`/invoices/${inv.id}/send`, { body: {} }); setSent(true); } catch (e) { setErr(e); } }}>
+                <Send size={15} />{sent ? "Sent to the client's app" : "Send to client's app"}</button>}
+              <button className="btn" onClick={() => download(`/invoices/${inv.id}/pdf`, `Seduisant_${inv.code}.pdf`).catch(setErr)}><Download size={15} />Download PDF</button>
+              <button className={isInv ? "btn" : "btn p"} onClick={pay}>Take payment now {rm(inv.total)}</button>
+              {isInv && <button className="btn p" onClick={onClose}>Done</button>}
+            </>}
           <ErrorText error={err} />
         </>
       )}

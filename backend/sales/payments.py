@@ -11,7 +11,8 @@ from django.conf import settings
 
 
 class MockProvider:
-    def checkout(self, appointment, method):
+    def checkout(self, obj, method):
+        """obj: an appointment or an invoice (anything with a code and an amount)."""
         return {"completed": True, "ref": f"MOCK-{secrets.token_hex(4).upper()}", "method": method}
 
 

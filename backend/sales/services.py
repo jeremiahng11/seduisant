@@ -53,18 +53,32 @@ def check_price(item_type, item, unit_price, outlet_id, promo_campaign=None):
 
 
 @transaction.atomic
-def create_invoice(*, outlet, client, channel, lines, by, appointment=None):
-    """lines: [{item_type, item_id, qty, unit_price, promo_campaign_id?, credits:[{staff_id, share}], reason?}]"""
+def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_date=None, notes=""):
+    """lines: [{item_type, item_id, qty, unit_price, promo_campaign_id?, credits:[{staff_id, share}], reason?}]
+    item_type CUSTOM: {description, unit_price, qty} — management only, no commission, no price range."""
     from catalog.models import Package, Product, PromoCampaign, Service
     models = {"SERVICE": Service, "PACKAGE": Package, "PRODUCT": Product}
     if client is None and any(spec.get("item_type") == "PACKAGE" for spec in lines):
         raise BusinessError("client_required", "Choose the client who is buying the package")
+    if not lines:
+        raise BusinessError("no_lines", "Add at least one item")
     inv = Invoice.objects.create(code=new_code("INV"), currency=currency.code(), outlet=outlet, client=client, channel=channel, created_by=by,
-                                 appointment=appointment)
+                                 appointment=appointment, due_date=due_date, notes=(notes or "")[:500])
     total = Decimal("0")
     needs_approval = False
     for spec in lines:
         it = spec["item_type"]
+        if it == "CUSTOM":
+            if by is None or not by.has_cap("pricing.approve"):
+                raise BusinessError("forbidden", "Only management can add other charges to an invoice", 403)
+            desc = (spec.get("description") or "").strip()
+            price = Decimal(str(spec.get("unit_price") or "0"))
+            if not desc or price <= 0:
+                raise BusinessError("bad_line", "An other charge needs a description and an amount above zero")
+            line = InvoiceLine.objects.create(invoice=inv, item_type=it, qty=int(spec.get("qty", 1)), unit_price=price,
+                                              min_price=price, max_price=price, description=desc[:200])
+            total += line.amount
+            continue
         item = models[it].objects.get(pk=spec["item_id"])
         if not item.outlets.filter(pk=outlet.pk).exists():
             raise BusinessError("not_at_outlet", f"{item.name} is not sold at {outlet.name}")
@@ -90,7 +104,9 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None):
     inv.status = Invoice.Status.NEEDS_APPROVAL if needs_approval else Invoice.Status.UNPAID
     inv.save(update_fields=["total", "status"])
     audit.log("invoice.create", actor=by, outlet=outlet, entity="Invoice", entity_id=inv.pk,
-              after={"total": total, "status": inv.status})
+              after={"code": inv.code, "client": getattr(client, "code", None), "total": total, "status": inv.status,
+                     "due_date": due_date, "lines": [{"type": l.item_type, "item": l.item.name, "qty": l.qty,
+                                                      "price": l.unit_price} for l in inv.lines.all()]})
     if needs_approval:
         from core.models import Role, User
         for u in User.objects.filter(role__in=[Role.OWNER, Role.HQ_ADMIN], is_active=True):
@@ -136,8 +152,8 @@ def mark_paid(inv, method, amount, provider_ref="", by=None):
     if Decimal(str(amount)) != inv.total:
         raise BusinessError("amount_mismatch", "Payment amount does not match the invoice total")
     Payment.objects.create(invoice=inv, method=method, amount=amount, provider_ref=provider_ref)
-    inv.status, inv.paid_at = Invoice.Status.PAID, timezone.now()
-    inv.save(update_fields=["status", "paid_at"])
+    inv.status, inv.paid_at, inv.payment_method = Invoice.Status.PAID, timezone.now(), str(method)[:20]
+    inv.save(update_fields=["status", "paid_at", "payment_method"])
     # Packages bought become session balances for the client.
     for line in inv.lines.filter(item_type=InvoiceLine.ItemType.PACKAGE).select_related("package"):
         pkg = line.package
@@ -148,7 +164,7 @@ def mark_paid(inv, method, amount, provider_ref="", by=None):
                 expires=(timezone.localdate() + timedelta(days=pkg.validity_days)) if pkg.validity_days else None)
             SessionLedger.objects.create(balance=bal, delta=pkg.sessions, kind=SessionLedger.Kind.PURCHASE, by=by)
     audit.log("invoice.paid", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
-              after={"method": method, "amount": amount})
+              after={"code": inv.code, "method": method, "amount": amount, "ref": provider_ref})
     return inv
 
 
