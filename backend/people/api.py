@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
@@ -9,7 +9,7 @@ from core.errors import BusinessError
 from bookings.services import bump_availability
 from core.models import Outlet, Role
 from core.permissions import HasCap, IsClient, IsInternal
-from people.models import Assignment, Client, CommissionGroup, PackageBalance, Shift, StaffProfile
+from people.models import Assignment, Client, CommissionGroup, LegacyRecord, PackageBalance, Shift, StaffProfile
 
 
 class StaffSerializer(serializers.ModelSerializer):
@@ -72,8 +72,10 @@ class ClientSerializer(serializers.ModelSerializer):
         model = Client
         fields = ["id", "code", "name", "phone", "has_app_login", "has_password", "tier", "home_outlet", "consultant", "consultant_name",
                   "wallet_balance", "points", "skin_notes", "marketing_consent", "relationship", "membership_no",
-                  "date_of_birth", "source", "first_visit", "legacy_consultant", "outstanding", "products_owed"]
-        read_only_fields = ["wallet_balance", "points", "outstanding", "legacy_consultant", "membership_no"]
+                  "date_of_birth", "source", "first_visit", "legacy_consultant", "outstanding", "products_owed",
+                  "legacy_code", "gender", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid"]
+        read_only_fields = ["wallet_balance", "points", "outstanding", "legacy_consultant", "membership_no",
+                            "legacy_code", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid"]
 
     def get_phone(self, c):
         u = self.context["request"].user
@@ -126,7 +128,7 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         q = self.request.query_params.get("q")
         if q:
             qs = qs.filter(Q(user__name__icontains=q) | Q(user__phone__icontains=q) | Q(contact_phone__icontains=q)
-                           | Q(code__iexact=q) | Q(membership_no__iexact=q))
+                           | Q(code__iexact=q) | Q(membership_no__iexact=q) | Q(legacy_code__icontains=q))
         if self.request.query_params.get("has") == "owed":
             qs = qs.filter(products_owed__status="ACTIVE").distinct()
         elif self.request.query_params.get("has") == "outstanding":
@@ -141,6 +143,24 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
     @action(detail=True, methods=["get"])
     def packages(self, request, pk=None):
         return Response(PackageBalanceSerializer(self.get_object().packages.select_related("service"), many=True).data)
+
+    @action(detail=True, methods=["get"])
+    def history(self, request, pk=None):
+        """Read-only history from the previous system. ?kind=SALE|PAYMENT|...&page=N (50 per page)."""
+        from people.models import LegacyRecord
+        c = self.get_object()
+        qs = LegacyRecord.objects.filter(client=c)
+        counts = dict(qs.values_list("kind").annotate(n=Count("id")).order_by())
+        kind = request.query_params.get("kind")
+        if kind:
+            qs = qs.filter(kind=kind)
+        try:
+            page = max(1, int(request.query_params.get("page", 1)))
+        except ValueError:
+            page = 1
+        rows = list(qs.order_by("-at", "-id")[(page - 1) * 50: page * 50 + 1])
+        return Response({"counts": counts, "labels": dict(LegacyRecord.Kind.choices), "page": page,
+                         "has_more": len(rows) > 50, "results": LegacyRecordSerializer(rows[:50], many=True).data})
 
     @action(detail=True, methods=["post"], url_path="set-password",
             permission_classes=[HasCap.of("bookings.outlet", "bookings.all")])
@@ -177,15 +197,42 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
             bal = PackageBalance.objects.select_for_update().get(pk=bal_id, client=self.get_object())
             if bal.sessions_left + delta < 0:
                 raise BusinessError("bad_sessions", f"Only {bal.sessions_left} sessions left to remove.")
-            before = {"sessions_left": bal.sessions_left, "sessions_total": bal.sessions_total}
+            before = {"sessions_left": bal.sessions_left, "sessions_total": bal.sessions_total,
+                      "sessions_locked": bal.sessions_locked}
+            released = min(bal.sessions_locked, delta) if delta > 0 else 0   # adding releases locked sessions first
+            bal.sessions_locked -= released
             bal.sessions_left += delta
-            bal.sessions_total = max(bal.sessions_total + max(delta, 0), bal.sessions_left)
-            bal.save(update_fields=["sessions_left", "sessions_total"])
+            bal.sessions_total = max(bal.sessions_total + max(delta - released, 0), bal.sessions_left + bal.sessions_locked)
+            bal.save(update_fields=["sessions_left", "sessions_total", "sessions_locked"])
             SessionLedger.objects.create(balance=bal, delta=delta, kind=SessionLedger.Kind.ADJUST, by=request.user)
             audit.log("package.adjust", actor=request.user, entity="PackageBalance", entity_id=bal.pk, before=before,
                       after={"sessions_left": bal.sessions_left, "sessions_total": bal.sessions_total,
+                             "sessions_locked": bal.sessions_locked, "released": released,
                              "reason": reason[:200], "client": bal.client.code, "service": bal.service.sku})
         return Response(PackageBalanceSerializer(bal).data)
+
+
+class LegacyRecordSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = LegacyRecord
+        fields = ["id", "kind", "at", "outlet", "reference", "description", "amount", "qty", "staff", "status", "data"]
+
+
+@api_view(["GET"])
+@permission_classes([HasCap.of("bookings.outlet", "bookings.all")])
+def legacy_bookings(request):
+    """Appointments still to come that were booked in the previous system. ?outlet=CODE"""
+    from datetime import timedelta
+    from django.utils import timezone
+    qs = LegacyRecord.objects.filter(kind="APPOINTMENT", at__gte=timezone.now() - timedelta(hours=12)) \
+        .exclude(status__iregex=r"^(cancelled|no show|completed|started|arrived)$").select_related("client__user")
+    u = request.user
+    if not u.has_cap("bookings.all"):
+        qs = qs.filter(outlet=getattr(u.outlet, "code", "-"))
+    elif request.query_params.get("outlet"):
+        qs = qs.filter(outlet=request.query_params["outlet"])
+    return Response([{**LegacyRecordSerializer(r).data, "client": r.client_id, "client_name": r.client.user.name,
+                      "client_code": r.client.code} for r in qs.order_by("at")[:500]])
 
 
 class PackageBalanceSerializer(serializers.ModelSerializer):
@@ -193,8 +240,8 @@ class PackageBalanceSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = PackageBalance
-        fields = ["id", "service", "service_name", "package", "sessions_total", "sessions_left", "expires", "source",
-                  "value", "client_owing", "reference", "note", "sold_at"]
+        fields = ["id", "service", "service_name", "package", "sessions_total", "sessions_left", "sessions_locked",
+                  "expires", "source", "value", "client_owing", "reference", "note", "sold_at"]
 
 
 class ShiftSerializer(serializers.ModelSerializer):

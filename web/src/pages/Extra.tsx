@@ -266,6 +266,9 @@ export function AuditTools({ filters }: { filters: Record<string, any> }) {
 
 
 /* ---------------- Data import (Owner / HQ) ---------------- */
+const showValue = (v: any) => typeof v === "boolean" ? (v ? "Yes ✓" : "No ✗")
+  : v && typeof v === "object" ? Object.entries(v).map(([a, b]) => `${a} ${b}`).join(" · ") : String(v);
+
 export function DataImport() {
   const [files, setFiles] = useState<File[]>([]);
   const [result, setResult] = useState<any>(null);
@@ -283,8 +286,8 @@ export function DataImport() {
       setResult(null);
       let job: any = await api("/imports", { form });
       // the work runs on the background worker; check every 2 seconds until it's finished
-      for (let i = 0; i < 450 && (job.status === "QUEUED" || job.status === "RUNNING"); i++) {
-        setStage(job.status === "QUEUED" ? "Starting…" : dry ? "Checking…" : "Importing…");
+      for (let i = 0; i < 1350 && (job.status === "QUEUED" || job.status === "RUNNING"); i++) {
+        setStage(job.progress ? `${job.progress}…` : job.status === "QUEUED" ? "Starting…" : dry ? "Checking…" : "Importing…");
         await new Promise((r) => setTimeout(r, 2000));
         job = await api(`/imports/${job.id}`);
       }
@@ -298,11 +301,16 @@ export function DataImport() {
     <Page title="Import data" sub="Bring clients, treatments, packages and staff over from the previous system">
       <div className="card" style={{ maxWidth: 760 }}>
         <div className="small" style={{ lineHeight: 1.7 }}>
-          Choose all your files at once; they're put in the right order for you and imported together:
-          <b> Customer Creation</b>, <b>Service Listing</b>, <b>Product Owed to Customer</b>, <b>Service Value Owed to Customer</b> (CSV from the old system)
-          and the <b>staff template</b>{" "}
-          (<a href="#" onClick={(e) => { e.preventDefault(); download("/imports/staff-template", "Seduisant_Staff_Template.xlsx").catch(setErr); }}>download it here</a>).
-          You can also add a file later on its own; nothing is duplicated.
+          Choose all your files at once (up to 20 files, 150 MB); they're put in the right order for you and imported together.
+          Use the old system's reports exactly as exported, CSV or Excel:
+          <ul style={{ margin: "6px 0" }}>
+            <li><b>Clients and balances:</b> Customer Listing, Pending Service Redemption, Service Owed to Customer, Credit Voucher Balance, Product Owed to Customer (or Customer Creation for one outlet)</li>
+            <li><b>Menu and products:</b> Service Listing, Inventory Listing, Promo Listing</li>
+            <li><b>History</b> (shown on each client, read-only): Sales Detailed, Payment Detailed, Customer Redemption, Service Activity by Customer, Appointments Detailed, Customer Manual Transactions, Cross Outlet Service Redemption, Customer Cross Outlet Invoicing, Customer Statement Of Account</li>
+            <li><b>Staff:</b> the staff template (<a href="#" onClick={(e) => { e.preventDefault(); download("/imports/staff-template", "Seduisant_Staff_Template.xlsx").catch(setErr); }}>download it here</a>)</li>
+          </ul>
+          Clients are matched by membership number, so you can import again later with newer reports: nothing is duplicated.
+          A big import takes a few minutes; keep this page open.
         </div>
         <div className="row" style={{ gap: 8, marginTop: 12 }}>
           <input type="file" multiple accept=".csv,.xlsx" onChange={(e) => { setFiles(Array.from(e.target.files || [])); setResult(null); setErr(null); }} />
@@ -321,7 +329,7 @@ export function DataImport() {
                 <div><div className="small muted">New</div><b>{r.created}</b></div>
                 <div><div className="small muted">Updated</div><b>{r.updated}</b></div>
                 <div><div className="small muted">Skipped</div><b>{r.skipped}</b></div>
-                {Object.entries(r.summary || {}).map(([k, v]) => <div key={k}><div className="small muted">{k.replace(/_/g, " ")}</div><b>{String(v)}</b></div>)}
+                {Object.entries(r.summary || {}).map(([k, v]) => <div key={k}><div className="small muted">{k.replace(/_/g, " ")}</div><b>{showValue(v)}</b></div>)}
               </div>
               {r.problems?.length > 0 && <ul className="small" style={{ color: "#A4452C" }}>{r.problems.map((p: string, j: number) => <li key={j}>{p}</li>)}</ul>}
               {r.notes?.map((n: string, j: number) => <div key={j} className="note small">{n}</div>)}

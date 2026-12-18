@@ -36,7 +36,7 @@ class Rollback(Exception):
 # ---------------------------------------------------------------- helpers
 def _text(raw):
     if isinstance(raw, bytes):
-        for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        for enc in ("utf-8-sig", "gb18030", "cp1252", "latin-1"):   # gb18030: files re-saved by Excel on a Chinese PC
             try:
                 return raw.decode(enc)
             except UnicodeDecodeError:
@@ -45,9 +45,13 @@ def _text(raw):
 
 
 def detect(filename, raw):
+    from sales.legacy_group import detect_csv, detect_xlsx
     if filename.lower().endswith((".xlsx", ".xlsm")):
-        return "staff"
-    first = _text(raw).lstrip("\ufeff").splitlines()[0].strip().strip('"').lower() if raw else ""
+        return detect_xlsx(raw) or "staff"
+    first = _text(raw).lstrip("\ufeff").splitlines()[0].strip().strip('"').strip(",").strip('"').lower() if raw else ""
+    group = detect_csv(first)
+    if group:
+        return group
     if first.startswith("customer creation"):
         return "customers"
     if first.startswith("product owed"):
@@ -137,15 +141,22 @@ def _when(d, t):
 
 def _outlet(label, report):
     """'(BK) SEDUISANT SKIN & BODYLINE SDN BHD' -> Outlet BK (created once if missing)."""
-    m = OUTLET_RE.match(_blank(label))
-    code = (m.group(1) if m else (_blank(label)[:6] or "HQ")).upper()[:10]
-    o = Outlet.objects.filter(code=code).first()
+    label = _blank(label).split("\n")[0]
+    if label.upper().startswith("ZANTIC"):        # the HQ company; its clients' membership numbers start with ZHQ
+        label = "(ZHQ) Zantic Sdn Bhd"
+    m = OUTLET_RE.match(label)
+    code = (m.group(1).strip() if m else (label[:6] or "HQ")).upper()[:10]
+    o = _OUTLETS.get(code) or Outlet.objects.filter(code=code).first()
     if o is None:
         o = Outlet.objects.create(code=code, name=f"Séduisant {code}", address=(m.group(2).title() if m else ""),
                                   visible_in_app=False)
         report["notes"].append(f"Created outlet {code} (\"{o.name}\"). Add its address, hours and GPS in Outlets, "
                                "then switch on 'Shown in the client app'.")
+    _OUTLETS[code] = o
     return o
+
+
+_OUTLETS = {}   # per-import cache, cleared by run_many
 
 
 def _rows_after_header(text, first_col):
@@ -160,31 +171,66 @@ def _report(kind):
     return {"kind": kind, "created": 0, "updated": 0, "skipped": 0, "problems": [], "notes": [], "summary": {}}
 
 
-ORDER = ["customers", "services", "products_owed", "services_owed", "staff"]
+ORDER = ["customers", "customer_listing", "services", "inventory", "promos", "products_owed", "services_owed",
+         "balances", "vouchers", "hist_sale", "hist_payment", "hist_redemption", "hist_treatment", "hist_appointment",
+         "hist_manual", "hist_cross_redemption", "hist_cross_invoice", "hist_statement", "staff"]
 LABEL = {"customers": "Customer Creation", "services": "Service Listing", "products_owed": "Product Owed to Customer",
-         "services_owed": "Service Value Owed to Customer", "staff": "Staff template"}
+         "services_owed": "Service Value Owed to Customer", "staff": "Staff template",
+         "customer_listing": "Customer Listing (all outlets)", "inventory": "Inventory Listing",
+         "promos": "Promo Listing (packages)", "balances": "Treatment sessions owed (Pending Redemption + Service Owed)",
+         "pending": "Pending Service Redemption", "owed_xlsx": "Service Owed to Customer",
+         "vouchers": "Credit Voucher Balance (wallets)", "hist_sale": "Sales Detailed (history)",
+         "hist_payment": "Payment Detailed (history)", "hist_redemption": "Customer Redemption (history)",
+         "hist_treatment": "Service Activity by Customer (history)", "hist_appointment": "Appointments Detailed (history)",
+         "hist_manual": "Customer Manual Transactions (history)",
+         "hist_cross_redemption": "Cross Outlet Service Redemption (history)",
+         "hist_cross_invoice": "Customer Cross Outlet Invoicing (history)",
+         "hist_statement": "Customer Statement Of Account (history)"}
 
 
-def run_many(files, by, dry_run=True):
+def _load(raw):
+    """Files can be passed as bytes or as a function that fetches them, so only one big file is in memory at a time."""
+    return raw() if callable(raw) else raw
+
+
+def run_many(files, by, dry_run=True, progress=None):
     """Import several files together, in the right order, all-or-nothing.
-    files: [(filename, raw)]. A preview (dry_run) runs every file against the earlier ones, then undoes everything."""
-    jobs, reports = [], []
-    for name, raw in files:
-        kind = detect(name, raw)
+    files: [(filename, raw)]. A preview (dry_run) runs every file against the earlier ones, then undoes everything
+    (history reports are only read and counted in a preview, which keeps it quick)."""
+    progress = progress or (lambda text: None)
+    _OUTLETS.clear()
+    detected = []
+    for i, (name, raw) in enumerate(files, start=1):
+        progress(f"Reading files ({i} of {len(files)})")
+        kind = detect(name, _load(raw))
         if kind is None:
-            raise ValueError(f"{name}: unrecognised file. Upload the old system's reports as CSV, or the staff template.")
-        jobs.append((ORDER.index(kind), name, kind, raw))
-    kinds = [k for _, _, k, _ in jobs]
+            raise ValueError(f"{name}: unrecognised file. Upload the old system's reports as exported (CSV or Excel), "
+                             "or the staff template.")
+        detected.append((name, kind, raw))
+    kinds = [k for _, k, _ in detected]
     dup = {k for k in kinds if kinds.count(k) > 1}
     if dup:
         raise ValueError("Two files of the same kind were chosen: " + ", ".join(LABEL[k] for k in dup) + ". Pick one of each.")
-    jobs.sort()
+    # the two balance reports are read together
+    pend = next(((n, r) for n, k, r in detected if k == "pending"), None)
+    owed = next(((n, r) for n, k, r in detected if k == "owed_xlsx"), None)
+    detected = [d for d in detected if d[1] not in ("pending", "owed_xlsx")]
+    if pend or owed:
+        if "services_owed" in kinds:
+            raise ValueError("Choose either the Service Value Owed CSV or the Pending Redemption / Service Owed Excel "
+                             "reports, not both: they hold the same balances.")
+        detected.append((" + ".join(n for n, _ in (pend, owed) if n), "balances",
+                         (owed[1] if owed else None, pend[1] if pend else None)))
+    jobs = sorted(((ORDER.index(k), n, k, r) for n, k, r in detected), key=lambda j: j[:2])
+    reports = []
     try:
         with transaction.atomic():
-            for _, name, kind, raw in jobs:
+            for step, (_, name, kind, raw) in enumerate(jobs, start=1):
+                progress(f"{'Checking' if dry_run else 'Importing'} {step} of {len(jobs)}: {LABEL[kind]}")
                 try:
                     with transaction.atomic():
-                        rep = run(kind, raw, by, dry_run=False, filename=name, _audit=not dry_run)
+                        rep = run(kind, raw, by, dry_run=False, filename=name, _audit=not dry_run, preview=dry_run,
+                                  _in_batch=True)
                 except ValueError as e:
                     raise ValueError(f"{name}: {e}")
                 except DatabaseError as e:
@@ -199,13 +245,23 @@ def run_many(files, by, dry_run=True):
         for rep in reports:
             rep["dry_run"] = True
             rep["passwords"] = []
+    finally:
+        _OUTLETS.clear()
     return reports
 
 
-def run(kind, raw, by, dry_run=True, filename="", _audit=True):
+def run(kind, raw, by, dry_run=True, filename="", _audit=True, preview=False, _in_batch=False):
     """Import one file. Returns a report; with dry_run nothing is kept."""
+    if not _in_batch:
+        _OUTLETS.clear()
+    from sales.legacy_group import IMPORTERS, import_balances
     fn = {"customers": import_customers, "products_owed": import_products_owed, "services": import_services,
-          "services_owed": import_services_owed}.get(kind)
+          "services_owed": import_services_owed, **IMPORTERS}.get(kind)
+    if kind == "balances":
+        fn = lambda raw, by, report: import_balances(  # noqa: E731
+            _load(raw[0]) if raw[0] is not None else None, _load(raw[1]) if raw[1] is not None else None, by, report)
+    else:
+        raw = _load(raw)
     if kind == "staff":
         from core.staff_template import import_staff
         fn = import_staff
@@ -213,17 +269,26 @@ def run(kind, raw, by, dry_run=True, filename="", _audit=True):
         raise ValueError("Unrecognised file. Upload the Customer Creation report, the Product Owed to Customer "
                          "report, the Service Listing report, the Service Value Owed report (all as CSV), or the staff Excel template.")
     report = _report(kind)
+    report["_preview"] = preview or dry_run
     try:
         with transaction.atomic():
-            fn(raw, by, report)
+            try:
+                fn(raw, by, report)
+            except Exception:
+                if not _in_batch:
+                    _OUTLETS.clear()
+                raise
             if dry_run:
                 raise Rollback()
             if _audit:
                 audit.log(f"import.{kind}", actor=by, entity="Import", entity_id=kind,
                           after={"file": filename} | {k: report[k] for k in ("created", "updated", "skipped")}
-                          | {"summary": report["summary"]})
+                          | {"summary": report["summary"]} | report.get("audit", {}))
     except Rollback:
-        pass
+        if not _in_batch:
+            _OUTLETS.clear()
+    report.pop("_preview", None)
+    report.pop("audit", None)
     if dry_run and report.get("passwords"):
         report["passwords"] = []  # rolled back; real passwords are shown after the actual import
     report["dry_run"] = dry_run
@@ -317,7 +382,6 @@ def import_customers(raw, by, report):
 # ---------------------------------------------------------------- products owed
 def import_products_owed(raw, by, report):
     from catalog.models import Product
-    from people.models import Client
     from sales.models import ProductOwed
     head, rows = _rows_after_header(raw, "Trans #")
     if ProductOwed.objects.filter(source="migration", collected__gt=0).exists():
@@ -413,10 +477,17 @@ PCT_RE = re.compile(r"STANDARD \(Female ([\d.]+)%\)")
 NOT_BOOKABLE = {"VOUCHER", "OFFICE", "PROMO", "TOP UP", "AC TOP UP"}
 
 
+MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
+                                      "dec"], start=1)}
+
+
 def _price_range(v):
     v = _blank(v).replace(",", "")
     if not v:
         return Decimal("0"), Decimal("0")
+    m = re.match(r"^([A-Za-z]{3})-(\d+)$", v)       # Excel turned '8 - 99' into the date 'Aug-99'
+    if m and m.group(1).lower() in MONTHS:
+        v = f"{MONTHS[m.group(1).lower()]} - {m.group(2)}"
     parts = [p.strip() for p in v.split(" - ")]
     try:
         lo, hi = Decimal(parts[0]), Decimal(parts[-1])

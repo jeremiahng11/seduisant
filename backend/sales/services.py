@@ -163,6 +163,19 @@ def mark_paid(inv, method, amount, provider_ref="", by=None):
                 sessions_left=pkg.sessions,
                 expires=(timezone.localdate() + timedelta(days=pkg.validity_days)) if pkg.validity_days else None)
             SessionLedger.objects.create(balance=bal, delta=pkg.sessions, kind=SessionLedger.Kind.PURCHASE, by=by)
+            for extra in pkg.extras.select_related("service", "product"):   # free treatments and gifts
+                if extra.service_id:
+                    eb = PackageBalance.objects.create(
+                        client=inv.client, package=pkg, service=extra.service, sessions_total=extra.quantity,
+                        sessions_left=extra.quantity, note=f"Comes with {pkg.name}"[:120], reference=inv.code,
+                        expires=bal.expires)
+                    SessionLedger.objects.create(balance=eb, delta=extra.quantity, kind=SessionLedger.Kind.PURCHASE,
+                                                 by=by)
+                elif extra.product_id:
+                    from sales.models import ProductOwed
+                    ProductOwed.objects.create(client=inv.client, product=extra.product, outlet=inv.outlet,
+                                               quantity=extra.quantity, value=extra.value * extra.quantity,
+                                               reference=inv.code, sold_at=timezone.now(), invoice=inv)
     audit.log("invoice.paid", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "method": method, "amount": amount, "ref": provider_ref})
     return inv

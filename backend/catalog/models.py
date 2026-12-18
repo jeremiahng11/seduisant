@@ -64,6 +64,16 @@ class Package(PricedItem):
     validity_days = models.PositiveIntegerField(null=True, blank=True, help_text="Empty = no expiry")
 
 
+class PackageExtra(models.Model):
+    """Extra items that come with a package (free treatments, gifts). Created for the client when it's paid."""
+
+    package = models.ForeignKey(Package, on_delete=models.CASCADE, related_name="extras")
+    service = models.ForeignKey(Service, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    product = models.ForeignKey("catalog.Product", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    quantity = models.PositiveSmallIntegerField(default=1)
+    value = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"), help_text="Value per unit")
+
+
 class Product(PricedItem):
     brand = models.CharField(max_length=80, blank=True)
     barcode = models.CharField(max_length=40, blank=True, db_index=True)
