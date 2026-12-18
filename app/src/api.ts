@@ -100,3 +100,14 @@ export const STATUS: Record<string, [string, string]> = {
   RELEASED: ["Released (unpaid)", "s-grey"],
   NO_SHOW: ["No-show", "s-red"],
 };
+
+export async function download(path: string, filename: string) {
+  const go = () => fetch(`${BASE}${path}`, { headers: { Authorization: `Bearer ${localStorage.getItem("access") || ""}`, "X-Device-Id": deviceId() } });
+  let res = await go();
+  if (res.status === 401 && (await refresh())) res = await go();
+  if (!res.ok) throw new Error("Couldn't download the file. Please try again.");
+  const url = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement("a"), { href: url, download: filename });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
