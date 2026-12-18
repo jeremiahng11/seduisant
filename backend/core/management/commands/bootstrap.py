@@ -26,7 +26,13 @@ class Command(BaseCommand):
         return not (c.appointments.exists() or c.invoices.exists() or c.packages.exists())
 
     def handle(self, *args, **opts):
-        phone = re.sub(r"[\s-]", "", os.environ.get("OWNER_PHONE", ""))
+        from core.api import normalise_phone
+        raw = os.environ.get("OWNER_PHONE", "").strip()
+        phone = normalise_phone(raw) if raw else ""      # 012-345 6789 / 60123456789 / +60 12... all work
+        if phone and not phone.startswith("+"):
+            phone = "+" + phone
+        if not raw:
+            self.stdout.write("OWNER_PHONE is not set: no Owner created.")
         password = os.environ.get("OWNER_PASSWORD", "")
         if phone:
             existing = User.objects.filter(phone=phone).first()
@@ -43,6 +49,10 @@ class Command(BaseCommand):
                 sp, _ = StaffProfile.objects.get_or_create(user=existing, defaults={"is_beautician": False})
                 ensure_entitlements(sp)
                 self.stdout.write(self.style.SUCCESS(f"Owner {phone} created from an unused client sign-up."))
+            elif existing and existing.role == "CLIENT":
+                self.stdout.write(self.style.ERROR(
+                    f"{phone} is a client account with bookings or purchases, so it was not turned into the Owner. "
+                    "Use a different OWNER_PHONE, or ask Rudra Tech to convert it."))
             elif existing:
                 self.stdout.write(f"Owner {phone} already exists ({existing.role}), left unchanged.")
             elif len(password) < 10:
