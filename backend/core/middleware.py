@@ -131,7 +131,8 @@ class AuditTrailMiddleware:
             phone = body.get("phone") if isinstance(body, dict) else None
             if actor is None and phone:
                 actor = User.objects.filter(phone=phone).first()
-            kind = "otp" if path.endswith("otp/request") else "login"
+            kind = ("otp" if path.endswith("otp/request") else "register" if path.endswith("member/register")
+                    else "password_change" if path.endswith("auth/password") else "mfa_setup" if "mfa" in path else "login")
             action = f"auth.{kind}." + ("ok" if status < 400 else "failed")
             audit.log(action, actor=actor, outlet=getattr(actor, "outlet_id", None), entity="auth",
                       after={"phone": phone, "status": status})

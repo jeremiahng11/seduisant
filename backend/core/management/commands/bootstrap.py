@@ -48,6 +48,9 @@ class Command(BaseCommand):
                 from workforce.services import ensure_entitlements
                 sp, _ = StaffProfile.objects.get_or_create(user=existing, defaults={"is_beautician": False})
                 ensure_entitlements(sp)
+                from core import audit
+                audit.log("user.role_change", actor=None, entity="User", entity_id=existing.pk,
+                          before={"role": "CLIENT"}, after={"role": "OWNER", "via": "bootstrap (deploy)"})
                 self.stdout.write(self.style.SUCCESS(f"Owner {phone} created from an unused client sign-up."))
             elif existing and existing.role == "CLIENT":
                 self.stdout.write(self.style.ERROR(
@@ -60,7 +63,10 @@ class Command(BaseCommand):
             elif not re.fullmatch(r"\+\d{9,15}", phone):
                 self.stdout.write(self.style.ERROR("OWNER_PHONE must look like +60123456789; Owner not created."))
             else:
-                User.objects.create_superuser(phone, password, name=os.environ.get("OWNER_NAME") or "Owner")
+                owner = User.objects.create_superuser(phone, password, name=os.environ.get("OWNER_NAME") or "Owner")
+                from core import audit
+                audit.log("user.create", actor=None, entity="User", entity_id=owner.pk,
+                          after={"name": owner.name, "phone": phone, "role": owner.role, "via": "bootstrap (deploy)"})
                 self.stdout.write(self.style.SUCCESS(f"Owner {phone} created."))
         if os.environ.get("SEED_DEMO") == "1":
             if Outlet.objects.exists():
