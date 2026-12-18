@@ -141,3 +141,34 @@ def test_staff_template_round_trip(imported, api, owner, hq):
     assert sp.salary.basic_salary == 2500 and r["passwords"][0]["phone"] == "+60165550101"
     assert Client.objects.filter(code="ZZA001", consultant=sp).exists()
     assert r["summary"]["clients_linked_to_consultant"] == 2
+
+
+SERVICES = "\n".join([
+    "\ufeffService Listing by Outlet", '"Report from Friday"', "",
+    "Service,Type,Category,SKU,Duration,Incentive Type,Incentive Payout,Cash Price,Tax Rate (%),Tax Amount,BP Price,"
+    "Loyalty Points Price,Discount Capping (%),M&M Tied,Consumables Tied",
+    "(ZS) SEDUISANT TEST SDN.BHD (000000-K),,,,,,,,,,,,,,",
+    "ZZ MESO,S(R),ZFACIAL,ZFC-034,1 Hour(s) 30 Minute(s),Positions,STANDARD (Female 2.50%) (Male 2.50%); OFFICE (Female MYR 0.00) (Male MYR 0.00),128 - 388,0.00,0.00,0.00,0.00,-1.00,,",
+    "ZZ MESO,FOC,ZFACIAL,ZFC-034-F,1 Hour(s) 30 Minute(s),Positions,STANDARD (Female MYR 2.00) (Male MYR 2.00); OFFICE (Female MYR 0.00) (Male MYR 0.00),0.00,0.00,0.00,0.00,0.00,0.00,-1.00,,",
+    '"TRIAL- \nZZ LEG",S(R),TRIAL,ZT-044,0 Hour(s) 30 Minute(s),Positions,STANDARD (Female MYR 5.00) (Male MYR 5.00); OFFICE (Female MYR 0.00) (Male MYR 0.00),"1,148.00",0.00,0.00,0.00,0.00,0.00,,',
+    "ZZ SCRUB,S(R),TOP UP,ZFC-034,0 Hour(s) 20 Minute(s),Positions,STANDARD (Female MYR 0.00) (Male MYR 0.00); OFFICE (Female MYR 0.00) (Male MYR 0.00),28 - 98,0.00,0.00,0.00,0.00,-1.00,,",
+]).encode()
+
+
+def test_service_menu_import(db, owner):
+    from catalog.models import Service
+    assert legacy.detect("s.csv", SERVICES) == "services"
+    r = legacy.run("services", SERVICES, owner, dry_run=False)
+    assert r["created"] == 4 and r["summary"]["free_of_charge_copies"] == 1 and r["summary"]["outlets"] == "ZS"
+    meso = Service.objects.get(sku="ZFC-034")
+    assert (meso.min_price, meso.max_price, meso.normal_price, meso.duration_min) == (128, 388, 128, 90)
+    assert meso.outlets.filter(code="ZS").exists() and meso.is_active
+    foc = Service.objects.get(sku="ZFC-034-F")
+    assert not foc.is_active and foc.service_points == 2 and foc.name.endswith("(FOC)")
+    trial = Service.objects.get(sku="ZT-044")
+    assert trial.name == "TRIAL- ZZ LEG" and trial.one_per_client and trial.normal_price == 1148
+    assert Service.objects.get(sku="ZFC-034-2").name == "ZZ SCRUB"  # reused SKU kept, not overwritten
+    foc.is_active = True
+    foc.save()
+    r = legacy.run("services", SERVICES, owner, dry_run=False)
+    assert r["updated"] == 4 and Service.objects.get(sku="ZFC-034-F").is_active  # switch kept on re-import

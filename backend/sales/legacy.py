@@ -52,6 +52,8 @@ def detect(filename, raw):
         return "customers"
     if first.startswith("product owed"):
         return "products_owed"
+    if first.startswith("service listing"):
+        return "services"
     return None
 
 
@@ -122,13 +124,13 @@ def _report(kind):
 
 def run(kind, raw, by, dry_run=True, filename=""):
     """Import one file. Returns a report; with dry_run nothing is kept."""
-    fn = {"customers": import_customers, "products_owed": import_products_owed}.get(kind)
+    fn = {"customers": import_customers, "products_owed": import_products_owed, "services": import_services}.get(kind)
     if kind == "staff":
         from core.staff_template import import_staff
         fn = import_staff
     if fn is None:
         raise ValueError("Unrecognised file. Upload the Customer Creation report, the Product Owed to Customer "
-                         "report (both as CSV), or the staff Excel template.")
+                         "report, the Service Listing report (all as CSV), or the staff Excel template.")
     report = _report(kind)
     try:
         with transaction.atomic():
@@ -331,3 +333,102 @@ def import_products_owed(raw, by, report):
         report["notes"].append(f"{len(new_products)} products were added to the catalogue with the most common "
                                "price from these sales as their normal and minimum price. Please check their "
                                "prices in Services & Pricing: " + "; ".join(new_products))
+
+
+# ---------------------------------------------------------------- services (treatment menu)
+DURATION_RE = re.compile(r"(\d+)\s*Hour.*?(\d+)\s*Minute", re.I)
+MYR_RE = re.compile(r"STANDARD \(Female MYR ([\d.]+)\)")
+PCT_RE = re.compile(r"STANDARD \(Female ([\d.]+)%\)")
+NOT_BOOKABLE = {"VOUCHER", "OFFICE", "PROMO", "TOP UP", "AC TOP UP"}
+
+
+def _price_range(v):
+    v = _blank(v).replace(",", "")
+    if not v:
+        return Decimal("0"), Decimal("0")
+    parts = [p.strip() for p in v.split(" - ")]
+    try:
+        lo, hi = Decimal(parts[0]), Decimal(parts[-1])
+    except InvalidOperation:
+        raise ValueError(f"price '{v}' isn't a number")
+    return min(lo, hi), max(lo, hi)
+
+
+def import_services(raw, by, report):
+    """Service Listing by Outlet -> Services (upsert by SKU), categories, duration, price range,
+    fixed-RM incentive as service points. FOC copies come in switched off."""
+    from catalog.models import Category, Service
+    head, rows = _rows_after_header(raw, "Service")
+    ix = {k.strip(): i for i, k in enumerate(head)}
+
+    def col(r, name):
+        i = ix.get(name)
+        return r[i] if i is not None and i < len(r) else ""
+
+    outlet, seen, pct, dupes, foc, trials, outlets_used = None, {}, [], [], 0, 0, set()
+    for n, r in enumerate(rows, start=1):
+        if not r or not any(x.strip() for x in r):
+            continue
+        name = " ".join(r[0].split())
+        if not _blank(col(r, "SKU")):
+            if OUTLET_RE.match(name):
+                outlet = _outlet(name, report)
+                outlets_used.add(outlet.code)
+            continue
+        try:
+            sku = col(r, "SKU").strip().upper()
+            name = re.sub(r"(?<=[A-Z])0\.00$", "", name)  # stray '0.00' glued to a name in the old system
+            typ = _blank(col(r, "Type")).upper()
+            cat_name = _blank(col(r, "Category")).upper() or "OTHER"
+            is_foc = typ in ("FOC", "-", "") or sku.endswith("-F")
+            is_trial = typ == "TRIAL" or cat_name == "TRIAL" or sku.endswith("-T")
+            # the old system reuses some SKUs for different services; keep both, the later one gets a suffix
+            key, k = sku, 1
+            while key in seen and seen[key] != name.lower():
+                k += 1
+                key = f"{sku}-{k}"[:30]
+            if key in seen:
+                dupes.append(f"{sku} {name}")
+                report["skipped"] += 1
+                continue
+            seen[key] = name.lower()
+            if key != sku:
+                report["notes"].append(f"SKU {sku} is used for more than one service in the old system; "
+                                       f"'{name}' was saved as {key}.")
+            lo, hi = _price_range(col(r, "Cash Price"))
+            m = DURATION_RE.search(col(r, "Duration"))
+            minutes = max(5, int(m.group(1)) * 60 + int(m.group(2))) if m else 60
+            inc = col(r, "Incentive Payout")
+            fixed = MYR_RE.search(inc)
+            p = PCT_RE.search(inc)
+            label = name + (" (FOC)" if is_foc and "FOC" not in name.upper() else "")
+            cat = Category.objects.get_or_create(name=cat_name[:80])[0]
+            defaults = dict(name=label[:120], category=cat, normal_price=lo, min_price=lo, max_price=hi,
+                            duration_min=minutes, service_points=Decimal(fixed.group(1)) if fixed else Decimal("0"),
+                            one_per_client=is_trial and not is_foc,
+                            bookable_in_app=not is_foc and cat_name not in NOT_BOOKABLE)
+            # on/off is only set the first time, so re-importing never undoes a switch HQ flipped
+            svc, created = Service.objects.update_or_create(
+                sku=key, defaults=defaults, create_defaults=defaults | {"is_active": not is_foc})
+            if outlet:
+                svc.outlets.add(outlet)
+            report["created" if created else "updated"] += 1
+            foc += is_foc
+            trials += is_trial and not is_foc
+            if p and Decimal(p.group(1)) > 0 and not is_foc:
+                pct.append((key, name, p.group(1)))
+        except ValueError as e:
+            report["skipped"] += 1
+            report["problems"].append(f"Row {n} ({name}): {e}")
+    if foc:
+        report["notes"].append(f"{foc} free-of-charge (FOC) copies were imported switched off, so nothing can be rung up "
+                               "for free by accident. Switch one on in Services & Pricing when you need it.")
+    if dupes:
+        report["notes"].append(f"{len(dupes)} rows were exact repeats and skipped: " + "; ".join(dupes))
+    if pct:
+        report["notes"].append(f"{len(pct)} services pay the beautician a percentage in the old system (e.g. "
+                               f"{pct[0][1]} {pct[0][2]}%). Percentages weren't applied: set them in Commission Rules "
+                               "once you've confirmed how they should work. Fixed RM incentives were saved as service points.")
+    report["summary"] = {"services": report["created"] + report["updated"], "free_of_charge_copies": foc,
+                         "trials": trials, "percent_incentives_to_review": len(pct),
+                         "outlets": ", ".join(sorted(outlets_used)) or "none"}
