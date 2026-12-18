@@ -244,12 +244,76 @@ class ShiftViewSet(viewsets.ModelViewSet):
             day = dst + (sh.date - src)
             if Shift.objects.filter(staff=sh.staff, date=day).exists():
                 continue
-            Shift.objects.create(staff=sh.staff, outlet=outlet, date=day, kind=sh.kind, start=sh.start, end=sh.end,
-                                 published=True)
+            new = Shift.objects.create(staff=sh.staff, outlet=outlet, date=day, kind=sh.kind, start=sh.start, end=sh.end,
+                                       published=True)
+            audit.log("roster.set", outlet=outlet, entity="Shift", entity_id=new.pk,
+                      after=ShiftSerializer(new).data | {"via": "copy week"})
             made += 1
         transaction.on_commit(bump_availability)
         audit.log("roster.copy_week", outlet=outlet, entity="Shift", after={"from": src, "to": dst, "created": made})
         return Response({"created": made})
+
+    # ---------- CSV template: download, fill in Excel, upload ----------
+    @action(detail=False, methods=["get"], url_path="template")
+    def template(self, request):
+        """Roster CSV for one outlet and date range (a week or a month), pre-filled with what's planned."""
+        import csv as _csv
+        import io as _io
+        from datetime import date as _d, timedelta as _td
+        from django.http import HttpResponse
+        outlet = Outlet.objects.get(pk=request.query_params["outlet"])
+        self._check(outlet)
+        start, end = _d.fromisoformat(request.query_params["from"]), _d.fromisoformat(request.query_params["to"])
+        if not 0 <= (end - start).days <= 62:
+            raise BusinessError("bad_range", "Choose up to two months at a time.")
+        days = [start + _td(days=i) for i in range((end - start).days + 1)]
+        shifts = {(sh.staff_id, sh.date): sh for sh in Shift.objects.filter(outlet=outlet, date__gte=start, date__lte=end)}
+        staff = list(StaffProfile.objects.filter(Q(user__outlet=outlet) | Q(shifts__outlet=outlet, shifts__date__gte=start,
+                                                                             shifts__date__lte=end))
+                     .filter(user__is_active=True).select_related("user").distinct().order_by("user__name"))
+        buf = _io.StringIO()
+        buf.write("\ufeff")   # so Excel opens it as UTF-8
+        w = _csv.writer(buf)
+        w.writerow([f"# Roster for {outlet.name} ({outlet.code}), {start:%d %b %Y} to {end:%d %b %Y}. In each cell type "
+                    "10:00-19:00 for a working day, SI 10:00-19:00 for a stand-in, OFF for a day off, CLEAR to remove "
+                    "the day, or leave it empty to keep it as it is. LEAVE days come from approved leave and can't be "
+                    "changed here. Don't change the first two columns or the dates."])
+        w.writerow(["Staff code", "Staff name"] + [f"{d:%Y-%m-%d} ({d:%a})" for d in days])
+        for sp in staff:
+            row = [sp.user.staff_code or "", sp.user.name]
+            for d in days:
+                sh = shifts.get((sp.pk, d))
+                row.append("" if sh is None else _cell(sh))
+            w.writerow(row)
+        audit.log("roster.template_download", outlet=outlet, entity="Shift", after={"from": start, "to": end})
+        resp = HttpResponse(buf.getvalue(), content_type="text/csv; charset=utf-8")
+        resp["Content-Disposition"] = f'attachment; filename="Roster_{outlet.code}_{start:%Y-%m-%d}_to_{end:%Y-%m-%d}.csv"'
+        return resp
+
+    @action(detail=False, methods=["post"], url_path="upload")
+    def upload(self, request):
+        """Apply a filled-in roster CSV. dry_run (default) shows what would change; dry_run=0 applies it."""
+        from sales.legacy import Rollback
+        outlet = Outlet.objects.get(pk=request.data.get("outlet"))
+        self._check(outlet)
+        f = request.FILES.get("file")
+        if not f:
+            raise BusinessError("no_file", "Choose the roster file.")
+        dry = str(request.data.get("dry_run", "1")).lower() not in ("0", "false", "no")
+        report = {"created": 0, "changed": 0, "removed": 0, "unchanged": 0, "problems": [], "notes": [], "dry_run": dry}
+        try:
+            with transaction.atomic():
+                _apply_roster(f.read(), outlet, request.user, report)
+                if dry:
+                    raise Rollback()
+                audit.log("roster.import", outlet=outlet, entity="Shift",
+                          after={"file": f.name} | {k: report[k] for k in ("created", "changed", "removed")})
+                transaction.on_commit(bump_availability)
+        except Rollback:
+            pass
+        except ValueError as e:
+            raise BusinessError("bad_file", str(e))
+        return Response(report)
 
     def perform_destroy(self, instance):
         self._check(instance.outlet)
@@ -313,3 +377,90 @@ def my_profile(request):
                      "packages": PackageBalanceSerializer(pkgs, many=True).data,
                      "products_owed": [{"id": o.id, "product": o.product.name, "quantity": o.quantity,
                                         "outlet": o.outlet.name, "since": o.sold_at} for o in owed]})
+
+
+def _cell(sh):
+    if sh.kind == Shift.Kind.OFF:
+        return "OFF"
+    if sh.kind == Shift.Kind.LEAVE:
+        return "LEAVE"
+    t = f"{sh.start:%H:%M}-{sh.end:%H:%M}" if sh.start and sh.end else ""
+    return f"SI {t}".strip() if sh.kind == Shift.Kind.STAND_IN else t
+
+
+def _apply_roster(raw, outlet, by, report):
+    import csv as _csv
+    import io as _io
+    import re as _re
+    from datetime import date as _d, datetime as _dt
+    text = raw.decode("utf-8-sig", errors="replace")
+    rows = [r for r in _csv.reader(_io.StringIO(text)) if r and any(c.strip() for c in r)]
+    rows = [r for r in rows if not r[0].lstrip().startswith("#")]
+    if not rows or rows[0][0].strip().lower() != "staff code":
+        raise ValueError("This isn't a roster template. Download a fresh one from the Duty Roster page.")
+    dates = []
+    for h in rows[0][2:]:
+        try:
+            dates.append(_d.fromisoformat(h.strip()[:10]))
+        except ValueError:
+            raise ValueError(f"The column heading '{h}' should start with a date like 2026-12-21. Don't edit the dates.")
+    time_re = _re.compile(r"^(SI\s+)?(\d{1,2})[:.]?(\d{2})\s*-\s*(\d{1,2})[:.]?(\d{2})$", _re.I)
+    by_code = {u: sp for u, sp in ((sp.user.staff_code, sp) for sp in StaffProfile.objects.select_related("user")) if u}
+    by_name = {sp.user.name.strip().lower(): sp for sp in StaffProfile.objects.select_related("user")}
+    for n, r in enumerate(rows[1:], start=3):
+        code, name = (r[0].strip() if r else ""), (r[1].strip() if len(r) > 1 else "")
+        sp = by_code.get(code) or by_name.get(name.lower())
+        if sp is None:
+            report["problems"].append(f"Row {n}: no staff member with code '{code}' or name '{name}'")
+            continue
+        for i, day in enumerate(dates):
+            raw_cell = (r[i + 2] if i + 2 < len(r) else "").strip()
+            if not raw_cell:
+                continue
+            cur = Shift.objects.filter(staff=sp, date=day).first()
+            val = raw_cell.upper()
+            if cur and cur.kind == Shift.Kind.LEAVE:
+                if val != "LEAVE":
+                    report["problems"].append(f"{sp.user.name} {day:%d %b}: on approved leave, so '{raw_cell}' was ignored. "
+                                              "Cancel the leave first if she's working.")
+                continue
+            if val == "LEAVE":
+                report["problems"].append(f"{sp.user.name} {day:%d %b}: leave can't be added from the roster; record it "
+                                          "under Staff Leave & Hours.")
+                continue
+            before = ShiftSerializer(cur).data if cur else None
+            if val == "CLEAR":
+                if cur:
+                    audit.log("roster.delete", actor=by, outlet=cur.outlet_id, entity="Shift", entity_id=cur.pk,
+                              before=before, after={"via": "roster upload"})
+                    cur.delete()
+                    report["removed"] += 1
+                continue
+            if val == "OFF":
+                kind, start, end = Shift.Kind.OFF, None, None
+            else:
+                m = time_re.match(raw_cell)
+                if not m:
+                    report["problems"].append(f"{sp.user.name} {day:%d %b}: '{raw_cell}' isn't understood. "
+                                              "Use 10:00-19:00, SI 10:00-19:00, OFF or CLEAR.")
+                    continue
+                try:
+                    start = _dt.strptime(f"{m.group(2)}:{m.group(3)}", "%H:%M").time()
+                    end = _dt.strptime(f"{m.group(4)}:{m.group(5)}", "%H:%M").time()
+                except ValueError:
+                    report["problems"].append(f"{sp.user.name} {day:%d %b}: '{raw_cell}' isn't a real time.")
+                    continue
+                if end <= start:
+                    report["problems"].append(f"{sp.user.name} {day:%d %b}: the end time is before the start time.")
+                    continue
+                kind = Shift.Kind.STAND_IN if m.group(1) else Shift.Kind.WORK
+            if cur and cur.outlet_id == outlet.pk and cur.kind == kind and cur.start == start and cur.end == end:
+                report["unchanged"] += 1
+                continue
+            if cur and cur.outlet_id != outlet.pk:
+                report["notes"].append(f"{sp.user.name} {day:%d %b}: was rostered at another outlet; moved to {outlet.code}.")
+            sh, made = Shift.objects.update_or_create(staff=sp, date=day, defaults=dict(
+                outlet=outlet, kind=kind, start=start, end=end, published=True))
+            audit.log("roster.set" if made else "roster.change", actor=by, outlet=outlet, entity="Shift", entity_id=sh.pk,
+                      before=before, after=ShiftSerializer(sh).data | {"via": "roster upload"})
+            report["created" if made else "changed"] += 1

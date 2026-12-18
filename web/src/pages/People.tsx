@@ -2,63 +2,166 @@ import { RecordLeave, ShiftEditor, TeamLeave } from "./Extra";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
-import { ChevronLeft, ChevronRight, MonitorSmartphone } from "lucide-react";
-import { CURRENCY, api, fmtDateTime, fmtTime, isoDate, list } from "../api";
+import { ChevronLeft, ChevronRight, Download, MonitorSmartphone, Upload } from "lucide-react";
+import { CURRENCY, api, download, fmtDateTime, fmtTime, isoDate, list } from "../api";
 import { useAuth } from "../auth";
 import { SelectOutlet } from "../components/Layout";
-import { Avatar, Badge, ErrorText, Page } from "../components/ui";
+import { Avatar, Badge, ErrorText, Modal, Page } from "../components/ui";
 
-/* ---------------- Duty roster (Mon–Sun) ---------------- */
+/* ---------------- Duty roster: day / week / month ---------------- */
 const KINDS: Record<string, [string, string]> = { WORK: ["Work", "green"], OFF: ["Off", "grey"], LEAVE: ["Leave", "amber"], STAND_IN: ["Stand-in", "plum"] };
 
-function monday(d: Date) { const x = new Date(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; }
+function monday(d: Date) { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; }
+const addDays = (d: Date, n: number) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+async function listAll(path: string) {
+  const out: any[] = [];
+  for (let offset = 0; ; offset += 500) {
+    const r: any = await api(`${path}&limit=500&offset=${offset}`);
+    const rows = r?.results ?? r ?? [];
+    out.push(...rows);
+    if (!r?.next || !rows.length) return out;
+  }
+}
+const hhmm = (t?: string) => (t ? t.slice(0, 5) : "");
 
 export function Roster() {
-  const { me } = useAuth();
+  const { me, can } = useAuth();
   const qc = useQueryClient();
-  const [outlet, setOutlet] = useState(String(me?.outlet || "1"));
-  const [start, setStart] = useState(monday(new Date()));
-  const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(start); d.setDate(d.getDate() + i); return d; });
-  const { data: staff = [] } = useQuery({ queryKey: ["staff", outlet], queryFn: () => list(`/staff?outlet=${outlet}&limit=100`) });
-  const { data: shifts = [] } = useQuery({
-    queryKey: ["shifts", outlet, isoDate(start)],
-    queryFn: () => list(`/shifts?outlet=${outlet}&date__gte=${isoDate(days[0])}&date__lte=${isoDate(days[6])}&limit=1000`),
+  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
+  const [outletPick, setOutlet] = useState<string>("");
+  const outlet = outletPick || String(me?.outlet || outlets[0]?.id || "");
+  const [view, setView] = useState<"day" | "week" | "month">("week");
+  const [anchor, setAnchor] = useState(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; });
+  const range = (() => {
+    if (view === "day") return [anchor, anchor];
+    if (view === "week") { const m = monday(anchor); return [m, addDays(m, 6)]; }
+    const f = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+    return [f, new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0)];
+  })();
+  const days = Array.from({ length: Math.round((range[1].getTime() - range[0].getTime()) / 86400000) + 1 }, (_, i) => addDays(range[0], i));
+  const { data: staff = [] } = useQuery({ queryKey: ["staff", outlet], enabled: !!outlet, queryFn: () => listAll(`/staff?outlet=${outlet}`) });
+  const { data: shifts = [], isLoading } = useQuery({
+    queryKey: ["shifts", outlet, isoDate(range[0]), isoDate(range[1])], enabled: !!outlet,
+    queryFn: () => listAll(`/shifts?outlet=${outlet}&date__gte=${isoDate(range[0])}&date__lte=${isoDate(range[1])}`),
   });
+  // staff from other outlets rostered here (stand-ins) also appear
+  const people = [...staff];
+  shifts.forEach((sh: any) => { if (!people.find((p) => p.id === sh.staff)) people.push({ id: sh.staff, name: sh.staff_name, visiting: true }); });
   const [err, setErr] = useState<any>(null);
   const [cell, setCell] = useState<any>(null);
+  const [upload, setUpload] = useState(false);
+  const step = (n: number) => setAnchor(view === "day" ? addDays(anchor, n) : view === "week" ? addDays(anchor, 7 * n)
+    : new Date(anchor.getFullYear(), anchor.getMonth() + n, 1));
   const copyLast = async () => {
-    const prev = new Date(start); prev.setDate(prev.getDate() - 7);
+    const m = monday(anchor);
     setErr(null);
     try {
-      const r: any = await api("/shifts/copy-week", { body: { outlet: Number(outlet), from: isoDate(prev), to: isoDate(start) } });
+      const r: any = await api("/shifts/copy-week", { body: { outlet: Number(outlet), from: isoDate(addDays(m, -7)), to: isoDate(m) } });
       qc.invalidateQueries({ queryKey: ["shifts"] });
       alert(`${r.created} shift${r.created === 1 ? "" : "s"} copied from last week. Days already filled and leave were kept.`);
     } catch (e) { setErr(e); }
   };
-  const move = (n: number) => { const d = new Date(start); d.setDate(d.getDate() + 7 * n); setStart(d); };
+  const tmpl = () => download(`/shifts/template?outlet=${outlet}&from=${isoDate(range[0])}&to=${isoDate(range[1])}`,
+    `Roster_${outlets.find((o: any) => String(o.id) === outlet)?.code || outlet}_${isoDate(range[0])}.csv`).catch(setErr);
+  const title = view === "day" ? range[0].toLocaleDateString("en-MY", { weekday: "long", day: "numeric", month: "long", year: "numeric" })
+    : view === "week" ? `${range[0].toDateString().slice(4, 10)} – ${range[1].toDateString().slice(4, 15)}`
+    : range[0].toLocaleDateString("en-MY", { month: "long", year: "numeric" });
+  const shiftOf = (p: any, d: Date) => shifts.find((x: any) => x.staff === p.id && x.date === isoDate(d));
+  const label = (sh: any, short = false) => {
+    if (!sh) return "—";
+    if (sh.kind === "OFF" || sh.kind === "LEAVE") return short ? KINDS[sh.kind][0][0] : KINDS[sh.kind][0];
+    const t = `${hhmm(sh.start)}–${hhmm(sh.end)}`;
+    return short ? `${hhmm(sh.start).replace(":00", "")}–${hhmm(sh.end).replace(":00", "")}` : `${sh.kind === "STAND_IN" ? "Stand-in " : ""}${t}`;
+  };
+  const isToday = (d: Date) => isoDate(d) === isoDate(new Date());
   return (
-    <Page title="Duty roster" sub="Monday to Sunday. Click a day to set working hours, stand-in or day off. Approved leave fills in automatically."
-      actions={<><button className="btn" onClick={copyLast}>Copy last week</button><SelectOutlet value={outlet} onChange={setOutlet} /></>}>
+    <Page title="Duty roster" sub="Click any day to set working hours, a stand-in or a day off. Approved leave fills in automatically."
+      actions={<>
+        {can("staff.manage", "staff.outlet") && <><button className="btn" onClick={tmpl}><Download size={15} />Download template</button>
+          <button className="btn" onClick={() => setUpload(true)}><Upload size={15} />Upload roster</button></>}
+        {view === "week" && <button className="btn" onClick={copyLast}>Copy last week</button>}
+        <SelectOutlet value={outlet} onChange={setOutlet} /></>}>
       <ErrorText error={err} />
       <div className="card flush">
-        <div className="card-head"><div className="row"><button className="btn sm" onClick={() => move(-1)} aria-label="Previous week"><ChevronLeft size={15} /></button>
-          <b>{days[0].toDateString().slice(4, 10)} – {days[6].toDateString().slice(4, 15)}</b><button className="btn sm" onClick={() => move(1)} aria-label="Next week"><ChevronRight size={15} /></button></div></div>
-        <table className="t">
-          <thead><tr><th>Staff</th>{days.map((d) => <th key={d.toISOString()} style={{ textAlign: "center" }}>{d.toLocaleDateString("en-MY", { weekday: "short", day: "numeric" })}</th>)}</tr></thead>
-          <tbody>{staff.map((s: any) => (
-            <tr key={s.id}><td><div className="row"><Avatar name={s.name} size={26} /><b>{s.name}</b></div></td>
-              {days.map((d) => {
-                const sh = shifts.find((x: any) => x.staff === s.id && x.date === isoDate(d));
-                const [label, tone] = sh ? KINDS[sh.kind] : ["—", "grey"];
-                return <td key={d.toISOString()} style={{ textAlign: "center", padding: 6 }}>
-                  <button className={`badge s-${tone}`} style={{ border: "none", cursor: "pointer", padding: "7px 10px" }} onClick={() => setCell({ staff: s, date: isoDate(d), shift: sh })}>
-                    {label}{sh?.start && sh.kind !== "OFF" ? ` ${sh.start.slice(0, 5)}–${sh.end?.slice(0, 5)}` : ""}</button></td>;
-              })}</tr>
-          ))}</tbody>
-        </table>
+        <div className="card-head" style={{ flexWrap: "wrap", gap: 8 }}>
+          <div className="row">
+            <button className="btn sm" onClick={() => step(-1)} aria-label="Previous"><ChevronLeft size={15} /></button>
+            <b style={{ minWidth: 200, textAlign: "center" }}>{title}</b>
+            <button className="btn sm" onClick={() => step(1)} aria-label="Next"><ChevronRight size={15} /></button>
+            <button className="btn sm" onClick={() => { const d = new Date(); d.setHours(0, 0, 0, 0); setAnchor(d); }}>Today</button>
+          </div>
+          <div className="tabs">{(["day", "week", "month"] as const).map((v) => <button key={v} className={view === v ? "on" : ""} onClick={() => setView(v)}>{v[0].toUpperCase() + v.slice(1)}</button>)}</div>
+        </div>
+        {!people.length && !isLoading && <div className="empty" style={{ padding: 24 }}>No staff at this outlet yet. Add them in Users &amp; roles or with the staff template on Import Data.</div>}
+        {view === "day" ? (
+          <table className="t"><tbody>{people.map((p: any) => {
+            const sh = shiftOf(p, range[0]);
+            const startH = sh?.start ? Number(sh.start.slice(0, 2)) + Number(sh.start.slice(3, 5)) / 60 : 0;
+            const endH = sh?.end ? Number(sh.end.slice(0, 2)) + Number(sh.end.slice(3, 5)) / 60 : 0;
+            return <tr key={p.id} style={{ cursor: "pointer" }} onClick={() => setCell({ staff: p, date: isoDate(range[0]), shift: sh })}>
+              <td style={{ width: 220 }}><div className="row"><Avatar name={p.name} size={26} /><b>{p.name}</b>{p.visiting && <span className="small muted">visiting</span>}</div></td>
+              <td style={{ width: 160 }}><Badge tone={sh ? KINDS[sh.kind][1] : "grey"}>{label(sh)}</Badge></td>
+              <td><div style={{ position: "relative", height: 14, background: "var(--line, #eee)", borderRadius: 7 }}>
+                {sh?.start && <div style={{ position: "absolute", left: `${((startH - 8) / 14) * 100}%`, width: `${((endH - startH) / 14) * 100}%`, top: 0, bottom: 0, borderRadius: 7, background: sh.kind === "STAND_IN" ? "#8E6C8A" : "#8D571F" }} />}
+              </div><div className="row small muted" style={{ justifyContent: "space-between" }}><span>8am</span><span>3pm</span><span>10pm</span></div></td></tr>;
+          })}</tbody></table>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table className="t" style={{ minWidth: view === "month" ? 1200 : undefined }}>
+              <thead><tr><th style={{ position: "sticky", left: 0, background: "#fff", zIndex: 1 }}>Staff</th>{days.map((d) => (
+                <th key={d.toISOString()} style={{ textAlign: "center", padding: view === "month" ? "6px 2px" : undefined, background: isToday(d) ? "#F6EDE8" : undefined }}>
+                  {view === "month" ? <><div className="small muted">{d.toLocaleDateString("en-MY", { weekday: "narrow" })}</div>{d.getDate()}</> : d.toLocaleDateString("en-MY", { weekday: "short", day: "numeric" })}</th>))}</tr></thead>
+              <tbody>{people.map((p: any) => (
+                <tr key={p.id}><td style={{ position: "sticky", left: 0, background: "#fff", zIndex: 1, whiteSpace: "nowrap" }}><div className="row"><Avatar name={p.name} size={26} /><b>{p.name}</b></div></td>
+                  {days.map((d) => {
+                    const sh = shiftOf(p, d);
+                    const tone = sh ? KINDS[sh.kind][1] : "grey";
+                    return <td key={d.toISOString()} style={{ textAlign: "center", padding: view === "month" ? 2 : 6, background: isToday(d) ? "#FBF6F2" : undefined }}>
+                      <button className={`badge s-${tone}`} title={sh ? label(sh) : "Not rostered"} style={{ border: "none", cursor: "pointer", padding: view === "month" ? "5px 3px" : "7px 10px", fontSize: view === "month" ? 11 : undefined, whiteSpace: "nowrap" }}
+                        onClick={() => setCell({ staff: p, date: isoDate(d), shift: sh })}>{label(sh, view === "month")}</button></td>;
+                  })}</tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
       </div>
+      <div className="row small muted" style={{ gap: 14, marginTop: 8 }}>{Object.entries(KINDS).map(([k, [l, t]]) => <span key={k} className="row" style={{ gap: 4 }}><span className={`badge s-${t}`}>{l}</span></span>)}<span>Every change is recorded in the audit trail.</span></div>
       {cell && <ShiftEditor cell={cell} outlet={outlet} onClose={() => setCell(null)} />}
+      {upload && <RosterUpload outlet={outlet} onClose={() => setUpload(false)} />}
     </Page>
+  );
+}
+
+function RosterUpload({ outlet, onClose }: { outlet: string; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [file, setFile] = useState<File | null>(null);
+  const [rep, setRep] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const send = async (dry: boolean) => {
+    if (!file) return;
+    setBusy(true); setErr(null);
+    const form = new FormData(); form.append("file", file); form.append("outlet", outlet); form.append("dry_run", dry ? "1" : "0");
+    try { const r = await api("/shifts/upload", { form }); setRep(r); if (!dry) qc.invalidateQueries({ queryKey: ["shifts"] }); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Upload roster" onClose={onClose}>
+      <div className="col">
+        <p className="small muted">Use <b>Download template</b> for the week or month you're planning, fill it in (Excel is fine, save as CSV), then upload it here. Each cell: <code>10:00-19:00</code>, <code>SI 10:00-19:00</code> for a stand-in, <code>OFF</code>, <code>CLEAR</code> to remove, or empty to leave as it is.</p>
+        <input type="file" accept=".csv" onChange={(e) => { setFile(e.target.files?.[0] || null); setRep(null); }} />
+        <button className="btn" disabled={!file || busy} onClick={() => send(true)}>{busy ? "Checking…" : "Check file"}</button>
+        <ErrorText error={err} />
+        {rep && <div className="card">
+          <b>{rep.dry_run ? "Preview, nothing saved yet" : "Roster updated"}</b>
+          <div className="row" style={{ gap: 18, margin: "8px 0" }}>{["created", "changed", "removed", "unchanged"].map((k) => <div key={k}><div className="small muted">{k}</div><b>{rep[k]}</b></div>)}</div>
+          {rep.problems.length > 0 && <ul className="small" style={{ color: "#A4452C" }}>{rep.problems.map((p: string, i: number) => <li key={i}>{p}</li>)}</ul>}
+          {rep.notes.map((n: string, i: number) => <div key={i} className="note small">{n}</div>)}
+          {rep.dry_run ? <button className="btn p" disabled={busy || !(rep.created + rep.changed + rep.removed)} onClick={() => send(false)}>Apply roster</button>
+            : <button className="btn" onClick={onClose}>Done</button>}
+        </div>}
+      </div>
+    </Modal>
   );
 }
 

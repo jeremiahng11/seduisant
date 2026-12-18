@@ -390,7 +390,9 @@ class UserSerializer(serializers.ModelSerializer):
             wf.ensure_entitlements(sp)
             if ents:
                 wf.set_entitlements(sp, timezone.localdate().year, ents, by=self.context["request"].user)
-        audit.log("user.create", entity="User", entity_id=user.pk, after={"role": user.role, "outlet": user.outlet_id})
+        audit.log("user.create", entity="User", entity_id=user.pk,
+                  after={"name": user.name, "phone": user.phone, "role": user.role, "outlet": user.outlet_id,
+                         "password_set": bool(password)})
         return user
 
     def update(self, user, data):
@@ -399,15 +401,21 @@ class UserSerializer(serializers.ModelSerializer):
         if ents and hasattr(user, "staff_profile"):
             from workforce import services as wf
             wf.set_entitlements(user.staff_profile, timezone.localdate().year, ents, by=self.context["request"].user)
-        if data.get("password"):
+        pw_changed = bool(data.get("password"))
+        if pw_changed:
             user.set_password(data.pop("password"))
-        before = {"role": user.role, "outlet": user.outlet_id, "extra": user.extra_caps, "active": user.is_active}
+        before = {"name": user.name, "phone": user.phone, "role": user.role, "outlet": user.outlet_id,
+                  "extra": user.extra_caps, "revoked": user.revoked_caps, "active": user.is_active}
         user = super().update(user, data)
         if sp is not None and hasattr(user, "staff_profile"):
             user.staff_profile.is_beautician = sp.get("is_beautician", user.staff_profile.is_beautician)
             user.staff_profile.save(update_fields=["is_beautician"])
         audit.log("user.update", entity="User", entity_id=user.pk, before=before,
-                  after={"role": user.role, "outlet": user.outlet_id, "extra": user.extra_caps, "active": user.is_active})
+                  after={"name": user.name, "phone": user.phone, "role": user.role, "outlet": user.outlet_id,
+                         "extra": user.extra_caps, "revoked": user.revoked_caps, "active": user.is_active,
+                         "password_changed": pw_changed})
+        if pw_changed:
+            audit.log("auth.password_reset_by_admin", entity="User", entity_id=user.pk, after={"user": user.name})
         return user
 
 

@@ -214,14 +214,24 @@ def import_staff(raw, by, report):
                                        "it to sign in and the client keeps it as a contact number.")
             fields = dict(name=name, phone=phone, email=_s(v["Email"]), role=role, outlet=outlet)
             if user:
+                from core import audit
+                before = {k: (getattr(user, k).code if k == "outlet" and user.outlet else getattr(user, k)) for k in fields}
                 for k, val in fields.items():
                     setattr(user, k, val)
                 user.save()
+                after = {k: (val.code if k == "outlet" and val else val) for k, val in fields.items()}
+                if before != after:
+                    audit.log("user.update", actor=by, entity="User", entity_id=user.pk, before=before,
+                              after=after | {"via": "staff import"})
                 report["updated"] += 1
             else:
                 temp = secrets.token_urlsafe(9)
                 user = User.objects.create_user(phone, temp, staff_code=code, **{k: val for k, val in fields.items() if k != "phone"})
                 passwords.append({"name": name, "phone": phone, "temporary_password": temp})
+                from core import audit
+                audit.log("user.create", actor=by, entity="User", entity_id=user.pk,
+                          after={"name": name, "phone": phone, "role": role, "outlet": getattr(outlet, "code", None),
+                                 "via": "staff import", "password_set": "temporary"})
                 report["created"] += 1
             grp = CommissionGroup.objects.get_or_create(name=_s(v["Commission group"]))[0] if _s(v["Commission group"]) else None
             tl_rate = _d(v["Team-leader override %"], "Team-leader override %") or Decimal("0")
