@@ -51,6 +51,7 @@ r.register("payroll/items", comp.PayItemViewSet, basename="payitem")
 api = [
     path("auth/otp/request", core.otp_request),
     path("auth/otp/verify", core.otp_verify),
+    path("auth/mfa/confirm", core.mfa_confirm),
     path("auth/refresh", TokenRefreshView.as_view()),
     path("me", core.me),
     path("me/client", people.my_profile),

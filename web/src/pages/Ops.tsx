@@ -257,6 +257,7 @@ export function Users() {
             <option value="">HQ / all outlets</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>
           <label className="row note"><Toggle on={!!form.is_beautician} onChange={(v) => setForm({ ...form, is_beautician: v })} /><span><b>Also performs treatments</b><br /><span className="small muted">Gets her own schedule, clients and commission — sees only her own figures.</span></span></label>
           {form.id && <label className="row"><Toggle on={form.is_active} onChange={(v) => setForm({ ...form, is_active: v })} />Account active</label>}
+          {form.id && form.role !== "CLIENT" && <MfaRow user={form} />}
           {form.role !== "CLIENT" && <LeaveEntitlementEditor staffId={form.staff_id} value={form.ents || {}} onChange={(ents) => setForm({ ...form, ents })} />}
           <div className="small muted">Permissions for this type: {meta?.roles.find((r: any) => r.value === form.role)?.caps.join(", ")}</div>
           <ErrorText error={err} />
@@ -264,6 +265,22 @@ export function Users() {
         </Drawer>
       )}
     </Page>
+  );
+}
+
+function MfaRow({ user }: { user: any }) {
+  const [on, setOn] = useState<boolean>(user.mfa_enabled);
+  const [err, setErr] = useState<any>(null);
+  const reset = async () => {
+    if (!confirm(`Reset ${user.name}'s authenticator? They will scan a new QR code at their next sign-in.`)) return;
+    try { await api(`/users/${user.id}/reset-mfa`, { body: {} }); setOn(false); } catch (e) { setErr(e); }
+  };
+  return (
+    <div className="card row" style={{ padding: 12 }}>
+      <div className="grow"><b>Authenticator app</b><div className="small muted">{on ? "Set up · required at every sign-in" : "Not set up yet · set up at next sign-in"}</div></div>
+      {on && <button type="button" className="btn sm" onClick={reset}>Reset (lost phone)</button>}
+      <ErrorText error={err} />
+    </div>
   );
 }
 

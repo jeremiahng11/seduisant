@@ -14,7 +14,8 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from core import audit, currency, pins
+from core import audit, currency, mfa, pins
+from core.notify import notify
 from core.cache import PublicCacheMixin, bump
 from core.errors import BusinessError
 from core.models import (AuditLog, Closure, DailyPin, Notification, OperatingHours, OtpCode, Outlet, PinRequest,
@@ -44,9 +45,17 @@ class OtpThrottle(ScopedRateThrottle):
 @permission_classes([AllowAny])
 @throttle_classes([OtpThrottle])
 def otp_request(request):
+    """Step 1. Clients always get an SMS code. Staff console: tells the page which second factor to ask for."""
     phone = normalise_phone(request.data.get("phone", ""))
     if len(phone) < 9:
         raise BusinessError("bad_phone", "Enter a valid mobile number")
+    if request.data.get("console"):
+        user = User.objects.filter(phone=phone, is_active=True).first()
+        if user and user.is_internal and user.mfa_enabled:
+            return Response({"sent": False, "phone": phone, "method": "totp"})
+        if not mfa.sms_available():
+            # No SMS gateway yet: password only, then the authenticator is set up straight away.
+            return Response({"sent": False, "phone": phone, "method": "password"})
     code = f"{secrets.randbelow(1000000):06d}"
     OtpCode.objects.filter(phone=phone, used=False).update(used=True)
     OtpCode.objects.create(phone=phone, code_hash=_hash(code, phone))
@@ -55,18 +64,13 @@ def otp_request(request):
         send_sms.delay(phone, f"Séduisant code: {code}. Valid 5 minutes.")
     except Exception:  # never block sign-in on the SMS queue; the code is still valid
         pass
-    out = {"sent": True, "phone": phone}
+    out = {"sent": True, "phone": phone, "method": "sms"}
     if settings.SEDUISANT["OTP_DEV_ECHO"]:
         out["dev_code"] = code
     return Response(out)
 
 
-@api_view(["POST"])
-@permission_classes([AllowAny])
-@throttle_classes([OtpThrottle])
-def otp_verify(request):
-    phone = normalise_phone(request.data.get("phone", ""))
-    code = str(request.data.get("code", ""))
+def _check_sms_code(phone, code):
     otp = OtpCode.objects.filter(phone=phone, used=False,
                                  created_at__gte=timezone.now() - timedelta(minutes=5)).order_by("-id").first()
     if not otp or otp.attempts >= 5:
@@ -75,24 +79,74 @@ def otp_verify(request):
         otp.attempts += 1
         otp.save(update_fields=["attempts"])
         raise BusinessError("otp_wrong", "Wrong code", 401)
-    user = User.objects.filter(phone=phone).first()
-    if user and user.is_internal:
-        if user.has_usable_password() and not user.check_password(request.data.get("password", "")):
-            raise BusinessError("password_wrong", "Wrong password", 401)
     otp.used = True
     otp.save(update_fields=["used"])
-    if user is None and request.data.get("console"):
-        # The staff console never creates accounts: staff are added by HQ (or the Owner via deploy settings).
-        raise BusinessError("no_staff_account", "No staff account uses this number. Ask HQ to add you in Users & roles.", 403)
+
+
+def _tokens(user):
+    audit.log("auth.signin", actor=user, outlet=user.outlet_id, entity="User", entity_id=user.pk,
+              after={"mfa": user.mfa_enabled})
+    refresh = RefreshToken.for_user(user)
+    return Response({"access": str(refresh.access_token), "refresh": str(refresh), "user": MeSerializer(user).data})
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([OtpThrottle])
+def otp_verify(request):
+    """Step 2. Clients: SMS code. Staff: password + authenticator code (or SMS / set-up on first sign-in)."""
+    phone = normalise_phone(request.data.get("phone", ""))
+    code = str(request.data.get("code", ""))
+    console = bool(request.data.get("console"))
+    user = User.objects.filter(phone=phone).first()
+
+    if console:
+        if user is None or not user.is_internal:
+            # Never create accounts from the staff console; same answer whether or not the number exists.
+            raise BusinessError("no_staff_account", "No staff account uses this number. Ask HQ to add you in Users & roles.", 403)
+        if not user.is_active:
+            raise BusinessError("inactive", "This account is disabled", 403)
+        if not user.has_usable_password() or not user.check_password(request.data.get("password", "")):
+            raise BusinessError("password_wrong", "Wrong password", 401)
+        if user.mfa_enabled:
+            if not mfa.verify(user, code):
+                raise BusinessError("mfa_wrong", "That authenticator code didn't match. Use the newest 6-digit code.", 401)
+            return _tokens(user)
+        if mfa.sms_available():
+            _check_sms_code(phone, code)
+        if mfa.required_for(user):
+            audit.log("mfa.setup_started", actor=user, outlet=user.outlet_id, entity="User", entity_id=user.pk)
+            return Response(mfa.start_setup(user))
+        return _tokens(user)
+
+    # ---- client app: SMS code; new numbers become client accounts ----
+    _check_sms_code(phone, code)
+    if user and user.is_internal and user.has_usable_password() \
+            and not user.check_password(request.data.get("password", "")):
+        raise BusinessError("password_wrong", "Wrong password", 401)
     if user is None:
         from people.models import Client
         user = User.objects.create_user(phone, name=request.data.get("name") or "New client", role=Role.CLIENT)
         Client.objects.create(user=user, code=f"C{secrets.token_hex(3).upper()}")
     if not user.is_active:
         raise BusinessError("inactive", "This account is disabled", 403)
-    audit.log("auth.signin", actor=user, outlet=user.outlet_id, entity="User", entity_id=user.pk)
-    refresh = RefreshToken.for_user(user)
-    return Response({"access": str(refresh.access_token), "refresh": str(refresh), "user": MeSerializer(user).data})
+    return _tokens(user)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([OtpThrottle])
+def mfa_confirm(request):
+    """Step 3 (first sign-in only): the code from the freshly scanned authenticator turns MFA on and signs in."""
+    user = mfa.user_from_setup_token(request.data.get("setup_token", ""))
+    if user is None:
+        raise BusinessError("setup_expired", "Set-up timed out. Sign in again to get a new QR code.", 401)
+    if not mfa.verify(user, request.data.get("code")):
+        raise BusinessError("mfa_wrong", "That code didn't match. Check the phone's time is automatic and try the newest code.", 401)
+    user.mfa_enabled = True
+    user.save(update_fields=["mfa_enabled"])
+    audit.log("mfa.enabled", actor=user, outlet=user.outlet_id, entity="User", entity_id=user.pk)
+    return _tokens(user)
 
 
 class MeSerializer(serializers.ModelSerializer):
@@ -104,7 +158,8 @@ class MeSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ["id", "name", "phone", "role", "outlet", "outlet_name", "caps", "staff_id", "client_id", "is_beautician"]
+        fields = ["id", "name", "phone", "role", "outlet", "outlet_name", "caps", "staff_id", "client_id", "is_beautician",
+                  "mfa_enabled"]
 
     def get_caps(self, u):
         return sorted(caps_for(u))
@@ -212,7 +267,8 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["id", "name", "phone", "email", "staff_code", "role", "outlet", "is_active", "extra_caps",
-                  "revoked_caps", "caps", "is_beautician", "password", "staff_id", "leave_entitlements"]
+                  "revoked_caps", "caps", "is_beautician", "password", "staff_id", "leave_entitlements", "mfa_enabled"]
+        read_only_fields = ["mfa_enabled"]
 
     def get_caps(self, u):
         return sorted(caps_for(u))
@@ -275,6 +331,18 @@ class UserViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         return User.objects.exclude(role=Role.CLIENT).select_related("staff_profile", "outlet").order_by("name")
+
+    @action(detail=True, methods=["post"], url_path="reset-mfa")
+    def reset_mfa(self, request, pk=None):
+        """Lost or new phone: the staff member sets up the authenticator again at their next sign-in."""
+        target = self.get_object()
+        if target.role == Role.OWNER and request.user.role != Role.OWNER:
+            raise BusinessError("forbidden", "Only the Owner can reset the Owner's authenticator", 403)
+        target.mfa_enabled, target.mfa_secret, target.mfa_last_step = False, "", 0
+        target.save(update_fields=["mfa_enabled", "mfa_secret", "mfa_last_step"])
+        audit.log("mfa.reset", outlet=target.outlet_id, entity="User", entity_id=target.pk, after={"user": target.name})
+        notify(target, "security", "Your authenticator was reset", "Scan a new QR code at your next sign-in.")
+        return Response({"ok": True})
 
     @action(detail=False, methods=["get"])
     def roles(self, request):
