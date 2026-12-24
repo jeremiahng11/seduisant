@@ -2,7 +2,8 @@
 
 Everyone with users.manage (Owner, HQ Admin) can use it, with two limits:
   * payroll / salary features can only be handed out by the Owner (to a role, a group or a person);
-  * only the Owner can change what HQ Admins can do (so nobody can raise their own access).
+  * only the Owner can change what HQ Admins can do (so nobody can raise their own access);
+  * the preset "Payroll" group holds salary access: the Owner adds only the Finance people who run payroll.
 Every change is in the audit trail.
 """
 from rest_framework import serializers, viewsets
@@ -12,7 +13,7 @@ from rest_framework.response import Response
 from core import audit
 from core.errors import BusinessError
 from core.models import AccessGroup, Role, RoleSetting, User
-from core.permissions import (ACCOUNTS_FORBIDDEN, AREAS, CAPS, OWNER_ONLY_GRANT, ROLE_CAPS, HasCap, caps_for,
+from core.permissions import (AREAS, CAPS, OWNER_ONLY_GRANT, ROLE_CAPS, HasCap, caps_for,
                               explain, reset_role_cache, role_caps)
 
 EDITABLE_ROLES = [Role.HQ_ADMIN, Role.HR_ADMIN, Role.OUTLET_MANAGER, Role.FRONT_DESK, Role.STAFF, Role.ACCOUNTS]
@@ -44,7 +45,7 @@ def features(request):
     """Every feature (grouped by area), every role with its features, and the user groups."""
     return Response({
         "areas": [{"area": area, "features": [{"cap": c, "label": CAPS[c], "owner_only": c in OWNER_ONLY_GRANT,
-                                                "never_accounts": c in ACCOUNTS_FORBIDDEN} for c in keys]}
+                                                } for c in keys]}
                   for area, keys in AREAS],
         "roles": _roles(request.user),
         "groups": GroupSerializer(AccessGroup.objects.prefetch_related("members"), many=True).data,
@@ -67,8 +68,6 @@ def set_role(request, role):
     if unknown:
         raise BusinessError("unknown_feature", "Unknown feature: " + ", ".join(sorted(unknown)))
     _check_caps(request.user, want - before, Role(role).label)       # newly switched on
-    if role == Role.ACCOUNTS and want & ACCOUNTS_FORBIDDEN:
-        raise BusinessError("never_accounts", "Accounts can never have salary or payroll access.")
     RoleSetting.objects.update_or_create(role=role, defaults={"added": sorted(added), "removed": sorted(removed),
                                                               "updated_by": request.user})
     reset_role_cache()

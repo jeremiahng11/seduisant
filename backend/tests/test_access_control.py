@@ -65,14 +65,25 @@ def test_only_owner_hands_out_salary_access(api, owner, hq, accounts, cindy):
     g = api(owner).post("/api/access/groups", {"name": "Payroll team", "caps": ["payroll.view"],
                                                 "members": [accounts.pk, cindy.pk]}, format="json")
     assert g.status_code == 201
-    assert "payroll.view" in user(cindy.phone).caps
-    assert "payroll.view" not in user(accounts.phone).caps            # Accounts: never, even through a group
+    assert "payroll.view" in user(cindy.phone).caps and "payroll.view" in user(accounts.phone).caps
     # HQ can't move people in or out of that group either
     gid = g.data["id"]
     assert api(hq).patch(f"/api/access/groups/{gid}", {"members": []}, format="json").status_code == 403
     assert api(hq).patch(f"/api/users/{cindy.pk}", {"access_groups": []}, format="json").status_code == 400
-    assert api(owner).put("/api/access/roles/ACCOUNTS", {"caps": ["reports.group", "payroll.view"]},
-                          format="json").status_code == 400
+
+
+
+def test_payroll_is_a_separate_group_for_chosen_finance_people(api, owner, hq, accounts):
+    from core.models import User
+    g = AccessGroup.objects.get(name="Payroll")
+    assert set(g.caps) == {"payroll.view", "payroll.manage"} and not g.members.exists()
+    assert "payroll.view" not in user(accounts.phone).caps           # Finance by default: accounts, not payroll
+    other = User.objects.create_user("+60199990002", "x" * 10, name="Finance Two", role=Role.ACCOUNTS)
+    assert api(hq).patch(f"/api/users/{accounts.pk}", {"access_groups": [g.pk]}, format="json").status_code == 400
+    assert api(owner).patch(f"/api/users/{accounts.pk}", {"access_groups": [g.pk]}, format="json").status_code == 200
+    assert "payroll.view" in user(accounts.phone).caps and "payroll.view" not in user(other.phone).caps
+    assert api(accounts).get("/api/payroll/salaries").status_code == 200
+    assert api(other).get("/api/payroll/salaries").status_code == 403
 
 
 def test_staff_invoices_finds_client_sends_and_takes_payment(api, cindy):

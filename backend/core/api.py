@@ -469,8 +469,6 @@ class UserSerializer(serializers.ModelSerializer):
         return groups
 
     def validate(self, data):
-        if data.get("role") == Role.ACCOUNTS and {"payroll.view", "payroll.manage"} & set(data.get("extra_caps", [])):
-            raise serializers.ValidationError("Accounts can never be given salary or payroll access")
         if data.get("role") == Role.OWNER and self.context["request"].user.role != Role.OWNER:
             raise serializers.ValidationError("Only the Owner can create another Owner")
         return data
