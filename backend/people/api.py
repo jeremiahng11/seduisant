@@ -118,7 +118,20 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
             qs = qs.filter(Q(home_outlet_id=u.outlet_id) | Q(appointments__outlet_id=u.outlet_id)).distinct()
         else:
             sp = u.staff_profile
-            qs = qs.filter(Q(consultant=sp) | Q(appointments__therapist=sp) | Q(appointments__performer=sp)).distinct()
+            own = Q(consultant=sp) | Q(appointments__therapist=sp) | Q(appointments__performer=sp)
+            q = (self.request.query_params.get("q") or "").strip()
+            if len(q) >= 2 and (u.has_cap("invoices.create") or u.has_cap("sales.pos")):
+                # Invoicing: find clients of her outlet by name, and anyone by exact mobile / client code
+                from core.api import normalise_phone
+                exact = Q(code__iexact=q) | Q(membership_no__iexact=q)
+                digits = "".join(ch for ch in q if ch.isdigit())
+                if len(digits) >= 8:
+                    phone = normalise_phone(q)
+                    exact |= Q(user__phone=phone) | Q(contact_phone=phone)
+                outlet = (Q(home_outlet_id=u.outlet_id) | Q(appointments__outlet_id=u.outlet_id)) if u.outlet_id else Q(pk=None)
+                qs = qs.filter(own | outlet | exact).distinct()
+            else:
+                qs = qs.filter(own).distinct()
         rel = self.request.query_params.get("relationship")
         if rel == "assigned":
             qs = qs.filter(consultant=getattr(u, "staff_profile", None))
@@ -264,6 +277,8 @@ class ShiftViewSet(viewsets.ModelViewSet):
             return qs
         if u.has_cap("staff.outlet"):
             return qs.filter(outlet_id=u.outlet_id)
+        if u.has_cap("roster.view") and u.outlet_id:      # read-only: the outlet's published roster
+            return qs.filter(Q(outlet_id=u.outlet_id, published=True) | Q(staff__user=u, published=True))
         return qs.filter(staff__user=u, published=True)
 
     def perform_create(self, ser):

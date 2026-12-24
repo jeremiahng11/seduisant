@@ -24,6 +24,22 @@ async function listAll(path: string) {
 }
 const hhmm = (t?: string) => (t ? t.slice(0, 5) : "");
 
+/* Who is on leave / MC in the period shown: names, type and dates only. */
+function WhoIsAway({ outlet, from, to }: { outlet: string; from: string; to: string }) {
+  const { data = [] } = useQuery({ queryKey: ["team-leave", outlet, from, to],
+    queryFn: () => api(`/team-leave?from=${from}&to=${to}${outlet ? `&outlet=${outlet}` : ""}`).catch(() => []) });
+  return (
+    <div className="card flush" style={{ marginTop: 16 }}>
+      <div className="card-head"><b>On leave / MC</b><span className="small muted">{data.length ? `${data.length} in this period` : "Nobody in this period"}</span></div>
+      {data.length > 0 && <table className="t"><thead><tr><th>Staff</th><th>Type</th><th>From</th><th>To</th></tr></thead>
+        <tbody>{data.map((r: any) => (
+          <tr key={r.id}><td><b>{r.name}</b>{r.outlet && <span className="small muted"> · {r.outlet}</span>}</td>
+            <td><Badge tone={r.code === "MC" ? "plum" : "bronze"}>{r.type}{r.half_day ? " (½ day)" : ""}</Badge></td>
+            <td className="small">{r.starts}</td><td className="small">{r.ends}</td></tr>))}</tbody></table>}
+    </div>
+  );
+}
+
 export function Roster() {
   const { me, can } = useAuth();
   const qc = useQueryClient();
@@ -74,12 +90,15 @@ export function Roster() {
     return short ? `${hhmm(sh.start).replace(":00", "")}–${hhmm(sh.end).replace(":00", "")}` : `${sh.kind === "STAND_IN" ? "Stand-in " : ""}${t}`;
   };
   const isToday = (d: Date) => isoDate(d) === isoDate(new Date());
+  const canEdit = can("staff.manage", "staff.outlet");
+  const open = (c: any) => { if (canEdit) setCell(c); };
   return (
-    <Page title="Duty roster" sub="Click any day to set working hours, a stand-in or a day off. Approved leave fills in automatically."
+    <Page title="Duty roster" sub={canEdit ? "Click any day to set working hours, a stand-in or a day off. Approved leave fills in automatically."
+      : "Who is working when at your outlet, and who is on leave or MC. Your manager plans the roster."}
       actions={<>
         {can("staff.manage", "staff.outlet") && <><button className="btn" onClick={tmpl}><Download size={15} />Download template</button>
           <button className="btn" onClick={() => setUpload(true)}><Upload size={15} />Upload roster</button></>}
-        {view === "week" && <button className="btn" onClick={copyLast}>Copy last week</button>}
+        {canEdit && view === "week" && <button className="btn" onClick={copyLast}>Copy last week</button>}
         <SelectOutlet value={outlet} onChange={setOutlet} /></>}>
       <ErrorText error={err} />
       <div className="card flush">
@@ -98,7 +117,7 @@ export function Roster() {
             const sh = shiftOf(p, range[0]);
             const startH = sh?.start ? Number(sh.start.slice(0, 2)) + Number(sh.start.slice(3, 5)) / 60 : 0;
             const endH = sh?.end ? Number(sh.end.slice(0, 2)) + Number(sh.end.slice(3, 5)) / 60 : 0;
-            return <tr key={p.id} style={{ cursor: "pointer" }} onClick={() => setCell({ staff: p, date: isoDate(range[0]), shift: sh })}>
+            return <tr key={p.id} style={{ cursor: "pointer" }} onClick={() => open({ staff: p, date: isoDate(range[0]), shift: sh })}>
               <td style={{ width: 220 }}><div className="row"><Avatar name={p.name} size={26} /><b>{p.name}</b>{p.visiting && <span className="small muted">visiting</span>}</div></td>
               <td style={{ width: 160 }}><Badge tone={sh ? KINDS[sh.kind][1] : "grey"}>{label(sh)}</Badge></td>
               <td><div style={{ position: "relative", height: 14, background: "var(--line, #eee)", borderRadius: 7 }}>
@@ -118,7 +137,7 @@ export function Roster() {
                     const tone = sh ? KINDS[sh.kind][1] : "grey";
                     return <td key={d.toISOString()} style={{ textAlign: "center", padding: view === "month" ? 2 : 6, background: isToday(d) ? "#FBF6F2" : undefined }}>
                       <button className={`badge s-${tone}`} title={sh ? label(sh) : "Not rostered"} style={{ border: "none", cursor: "pointer", padding: view === "month" ? "5px 3px" : "7px 10px", fontSize: view === "month" ? 11 : undefined, whiteSpace: "nowrap" }}
-                        onClick={() => setCell({ staff: p, date: isoDate(d), shift: sh })}>{label(sh, view === "month")}</button></td>;
+                        onClick={() => open({ staff: p, date: isoDate(d), shift: sh })}>{label(sh, view === "month")}</button></td>;
                   })}</tr>
               ))}</tbody>
             </table>
@@ -127,6 +146,7 @@ export function Roster() {
       </div>
       <div className="row small muted" style={{ gap: 14, marginTop: 8 }}>{Object.entries(KINDS).map(([k, [l, t]]) => <span key={k} className="row" style={{ gap: 4 }}><span className={`badge s-${t}`}>{l}</span></span>)}<span>Every change is recorded in the audit trail.</span></div>
       {cell && <ShiftEditor cell={cell} outlet={outlet} onClose={() => setCell(null)} />}
+      <WhoIsAway outlet={outlet} from={isoDate(range[0])} to={isoDate(range[1])} />
       {upload && <RosterUpload outlet={outlet} onClose={() => setUpload(false)} />}
     </Page>
   );

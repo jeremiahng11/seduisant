@@ -31,5 +31,5 @@ export const useAuth = () => useContext(Ctx);
 
 export const ROLE_LABEL: Record<string, string> = {
   OWNER: "Owner", HQ_ADMIN: "HQ Admin", HR_ADMIN: "HR Admin", OUTLET_MANAGER: "Outlet Manager",
-  FRONT_DESK: "Front Desk", STAFF: "Beautician", ACCOUNTS: "Accounts",
+  FRONT_DESK: "Front Desk", STAFF: "Beautician", ACCOUNTS: "Accounts / Finance",
 };

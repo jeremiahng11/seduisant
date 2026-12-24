@@ -22,9 +22,10 @@ export function Pos() {
   const voidInv = (i: any) => { const r = prompt(`Cancel ${i.code}? Give a reason (kept in the audit trail):`); if (r) act(() => api(`/invoices/${i.id}/void`, { body: { reason: r } })); };
   const tone = (st: string) => (st === "PAID" ? "green" : st === "NEEDS_APPROVAL" ? "amber" : st === "VOID" ? "red" : "bronze");
   return (
-    <Page title="Sales, invoices & refunds" sub="Prices are checked against each item's approved range. Invoices can be downloaded as PDF or sent to the client's app to pay."
-      actions={can("sales.pos") && <><button className="btn" onClick={() => setSale("invoice")}><FileText size={15} />New invoice</button>
-        <button className="btn p" onClick={() => setSale("sale")}><Plus size={15} />New sale</button></>}>
+    <Page title={can("bookings.all", "bookings.outlet", "reports.group") ? "Sales, invoices & refunds" : "Invoices"}
+      sub="Add any treatment, product or package. Prices are in RM and checked against each item's approved range. Download the PDF or send it to the client's app to pay."
+      actions={<>{can("invoices.create", "sales.pos") && <button className="btn" onClick={() => setSale("invoice")}><FileText size={15} />New invoice</button>}
+        {can("sales.pos") && <button className="btn p" onClick={() => setSale("sale")}><Plus size={15} />New sale</button>}</>}>
       <div className="tabs" style={{ marginBottom: 12 }}>{[["", "All"], ["UNPAID", "Awaiting payment"], ["PAID", "Paid"], ["NEEDS_APPROVAL", "Needs approval"], ["VOID", "Cancelled"]].map(([k, l]) =>
         <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{l}</button>)}</div>
       <ErrorText error={err} />
@@ -38,7 +39,7 @@ export function Pos() {
             <td><Badge tone={tone(i.status)}>{i.status === "UNPAID" ? "awaiting payment" : i.status === "VOID" ? "cancelled" : i.status.replace("_", " ").toLowerCase()}</Badge></td>
             <td><div className="row" style={{ gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
               <button className="btn sm" title="Download PDF" onClick={() => download(`/invoices/${i.id}/pdf`, `Seduisant_${i.code}.pdf`).catch(setErr)}><Download size={14} />PDF</button>
-              {i.client && ["UNPAID", "PAID"].includes(i.status) && can("sales.pos") && <button className="btn sm" onClick={() => send(i)}><Send size={14} />{i.sent_at ? "Resend" : "Send"}</button>}
+              {i.client && ["UNPAID", "PAID"].includes(i.status) && can("invoices.create", "sales.pos") && <button className="btn sm" onClick={() => send(i)}><Send size={14} />{i.sent_at ? "Resend" : "Send"}</button>}
               {i.status === "UNPAID" && can("sales.pos") && <button className="btn sm" onClick={() => takePay(i)}>Take payment</button>}
               {["UNPAID", "NEEDS_APPROVAL", "DRAFT"].includes(i.status) && can("pricing.approve", "refund.direct") && <button className="btn sm" onClick={() => voidInv(i)}>Cancel</button>}
               {i.status === "PAID" && Number(i.refunded) < Number(i.total) && can("refund.direct", "refund.with_pin") && <button className="btn sm" onClick={() => setRefund(i)}>Refund</button>}
@@ -66,18 +67,24 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
   const [pickOutlet, setPickOutlet] = useState<any>("");
   const outlet = me?.outlet || pickOutlet || outlets[0]?.id;
   const { data: found = [] } = useQuery({ queryKey: ["clients", q], enabled: q.length > 1, queryFn: () => list(`/clients?q=${encodeURIComponent(q)}&limit=6`) });
-  const { data: packages = [] } = useQuery({ queryKey: ["pkg-all", outlet], queryFn: () => list(`/packages?limit=300${outlet ? `&outlet=${outlet}` : ""}`) });
-  const { data: services = [] } = useQuery({ queryKey: ["svc-all", outlet], queryFn: () => list(`/services?limit=300${outlet ? `&outlet=${outlet}` : ""}`) });
-  const { data: products = [] } = useQuery({ queryKey: ["prd-all", outlet], queryFn: () => list(`/products?limit=300${outlet ? `&outlet=${outlet}` : ""}`) });
-  const { data: promos = [] } = useQuery({ queryKey: ["promos"], queryFn: () => list("/promos") });
+  // every treatment, product and package (searched as you type; not limited to a first page)
+  const [iq, setIq] = useState("");
+  const [kind, setKind] = useState<"" | "SERVICE" | "PRODUCT" | "PACKAGE">("");
+  const enc = encodeURIComponent(iq.trim());
+  const search = (path: string, t: string) => ({ queryKey: ["pick", t, enc], enabled: iq.trim().length >= 2 && (!kind || kind === t),
+    queryFn: () => list(`/${path}?is_active=true&limit=25&q=${enc}`).then((r: any[]) => r.map((x) => ({ ...x, t }))) });
+  const { data: services = [] } = useQuery(search("services", "SERVICE"));
+  const { data: products = [] } = useQuery(search("products", "PRODUCT"));
+  const { data: packages = [] } = useQuery(search("packages", "PACKAGE"));
+  const { data: promos = [] } = useQuery({ queryKey: ["promos"], queryFn: () => list("/promos").catch(() => []) });
   const { data: staff = [] } = useQuery({ queryKey: ["staff", outlet], queryFn: () => list(`/staff?limit=200${outlet ? `&outlet=${outlet}` : ""}`) });
-  const items = [...services.map((s: any) => ({ ...s, t: "SERVICE" })), ...packages.map((p: any) => ({ ...p, t: "PACKAGE", name: `${p.name} (package)` })),
-    ...products.map((p: any) => ({ ...p, t: "PRODUCT" }))];
+  const items = [...services, ...packages, ...products];
+  const KIND_LABEL: Record<string, string> = { SERVICE: "Treatment", PRODUCT: "Product", PACKAGE: "Package" };
   const needsClient = (isInv || lines.some((l) => l.it.t === "PACKAGE")) && !client;
   const addCustom = () => setLines([...lines, { it: { t: "CUSTOM", name: "Other charge", min_price: 0, max_price: 1e9, normal_price: 0 }, price: "", qty: 1, promo: "", staff: "", reason: "", description: "" }]);
-  const add = (key: string) => {
-    const it = items.find((x) => `${x.t}:${x.id}` === key);
-    if (it) setLines([...lines, { it, price: it.normal_price, qty: 1, promo: "", staff: me?.staff_id || "", reason: "" }]);
+  const add = (it: any) => {
+    setLines([...lines, { it: it.t === "PACKAGE" ? { ...it, name: `${it.name} (package)` } : it, price: it.normal_price, qty: 1, promo: "", staff: me?.staff_id || "", reason: "" }]);
+    setIq("");
   };
   const upd = (i: number, k: string, v: any) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
   const total = lines.reduce((s, l) => s + Number(l.price || 0) * l.qty, 0);
@@ -105,8 +112,22 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
               <div className="col" style={{ gap: 4 }}>{found.map((c: any) => <button key={c.id} className="btn" style={{ justifyContent: "flex-start" }} onClick={() => { setClient(c); setQ(""); }}>{c.name} <span className="muted small">{c.code} · {c.phone}</span></button>)}</div>
             </Field>
           )}
-          <Field label="Add item"><select className="input" value="" onChange={(e) => add(e.target.value)}>
-            <option value="">Choose service or product…</option>{items.map((x) => <option key={`${x.t}:${x.id}`} value={`${x.t}:${x.id}`}>{x.name} · {rm(x.min_price)}–{rm(x.max_price)}</option>)}</select></Field>
+          <Field label="Add a treatment, product or package">
+            <div className="row" style={{ gap: 6 }}>
+              <input className="input grow" placeholder="Type a name or code, e.g. facial, FC-034" value={iq} onChange={(e) => setIq(e.target.value)} />
+              <select className="input" style={{ width: 130 }} value={kind} onChange={(e) => setKind(e.target.value as any)}>
+                <option value="">Everything</option><option value="SERVICE">Treatments</option><option value="PRODUCT">Products</option><option value="PACKAGE">Packages</option></select>
+            </div>
+            {iq.trim().length >= 2 && (
+              <div className="card flush" style={{ maxHeight: 260, overflowY: "auto", marginTop: 6 }}>
+                {items.map((x) => (
+                  <button key={`${x.t}:${x.id}`} type="button" className="btn" style={{ width: "100%", justifyContent: "space-between", border: "none", borderRadius: 0, borderBottom: "1px solid var(--line)" }} onClick={() => add(x)}>
+                    <span style={{ textAlign: "left" }}><b>{x.name}</b> <span className="small muted">{KIND_LABEL[x.t]} · {x.sku}{x.t === "PACKAGE" && x.sessions ? ` · ${x.sessions} sessions` : ""}</span></span>
+                    <span className="small">{rm(x.normal_price)}{Number(x.min_price) !== Number(x.max_price) && <span className="muted"> ({rm(x.min_price)}–{rm(x.max_price)})</span>}</span>
+                  </button>))}
+                {!items.length && <div className="small muted" style={{ padding: 10 }}>Nothing matches “{iq}”.</div>}
+              </div>)}
+          </Field>
           {isInv && can("pricing.approve") && <button className="btn sm" style={{ alignSelf: "flex-start" }} onClick={addCustom}><Plus size={14} />Other charge</button>}
           {lines.map((l, i) => {
             if (l.it.t === "CUSTOM") return (
@@ -151,7 +172,7 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
               {inv.client && <button className="btn" disabled={sent} onClick={async () => { setErr(null); try { await api(`/invoices/${inv.id}/send`, { body: {} }); setSent(true); } catch (e) { setErr(e); } }}>
                 <Send size={15} />{sent ? "Sent to the client's app" : "Send to client's app"}</button>}
               <button className="btn" onClick={() => download(`/invoices/${inv.id}/pdf`, `Seduisant_${inv.code}.pdf`).catch(setErr)}><Download size={15} />Download PDF</button>
-              <button className={isInv ? "btn" : "btn p"} onClick={pay}>Take payment now {rm(inv.total)}</button>
+              {can("sales.pos") && <button className={isInv ? "btn" : "btn p"} onClick={pay}>Take payment now {rm(inv.total)}</button>}
               {isInv && <button className="btn p" onClick={onClose}>Done</button>}
             </>}
           <ErrorText error={err} />

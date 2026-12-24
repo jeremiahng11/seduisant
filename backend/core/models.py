@@ -14,7 +14,7 @@ class Role(models.TextChoices):
     OUTLET_MANAGER = "OUTLET_MANAGER", "Outlet Manager"
     FRONT_DESK = "FRONT_DESK", "Front Desk"
     STAFF = "STAFF", "Staff / Beautician"
-    ACCOUNTS = "ACCOUNTS", "Accounts"
+    ACCOUNTS = "ACCOUNTS", "Accounts / Finance"
     CLIENT = "CLIENT", "Client"
 
 
@@ -243,4 +243,32 @@ class SystemSetting(models.Model):
 
     key = models.CharField(max_length=60, unique=True)
     value = models.JSONField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class AccessGroup(models.Model):
+    """A user group (e.g. 'Finance', 'Sub admin', 'Senior beauticians'): the features it grants are added to the
+    members' own role. Payroll features can only be put in a group by the Owner."""
+
+    name = models.CharField(max_length=60, unique=True)
+    description = models.CharField(max_length=200, blank=True)
+    caps = models.JSONField(default=list, blank=True)
+    members = models.ManyToManyField("core.User", blank=True, related_name="access_groups")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class RoleSetting(models.Model):
+    """HQ's changes to a role's default features (added / removed on top of the built-in defaults)."""
+
+    role = models.CharField(max_length=20, unique=True)
+    added = models.JSONField(default=list, blank=True)
+    removed = models.JSONField(default=list, blank=True)
+    updated_by = models.ForeignKey("core.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     updated_at = models.DateTimeField(auto_now=True)
