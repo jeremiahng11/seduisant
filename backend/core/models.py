@@ -272,3 +272,15 @@ class RoleSetting(models.Model):
     removed = models.JSONField(default=list, blank=True)
     updated_by = models.ForeignKey("core.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     updated_at = models.DateTimeField(auto_now=True)
+
+
+class PhoneHistory(models.Model):
+    """Mobile numbers someone used to sign in with before. Kept so the old number is still shown and searchable."""
+
+    user = models.ForeignKey("core.User", on_delete=models.CASCADE, related_name="phone_history")
+    phone = models.CharField(max_length=20, db_index=True)
+    used_until = models.DateTimeField(auto_now_add=True)
+    changed_by = models.ForeignKey("core.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        ordering = ["-used_until"]

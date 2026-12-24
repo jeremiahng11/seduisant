@@ -475,6 +475,13 @@ export function Clients() {
     try { setTempPw(await api(`/clients/${c.id}/set-password`, { body: {} })); qc.invalidateQueries({ queryKey: ["client", c.id] }); }
     catch (e) { setErr(e); }
   };
+  const changePhone = async (c: any) => {
+    const p = prompt(`New mobile number for ${c.name}. She'll sign in with it from now on (same password). Her old number stays on record.`, "");
+    if (!p) return;
+    setErr(null);
+    try { await api(`/clients/${c.id}/change-phone`, { body: { phone: p } }); qc.invalidateQueries({ queryKey: ["client", c.id] }); qc.invalidateQueries({ queryKey: ["clients"] }); }
+    catch (e) { setErr(e); }
+  };
   const tabs: [string, string][] = [["", "All clients"], ["owed", "Products waiting"], ["outstanding", "Owes money"]];
   return (
     <Page title="Clients" actions={<input className="input" style={{ width: 260 }} placeholder="Search name, phone, code, membership" value={q} onChange={(e) => setQ(e.target.value)} />}>
@@ -491,10 +498,13 @@ export function Clients() {
         <Drawer title={sel.name} onClose={() => { setSelId(null); setTempPw(null); }}>
           <div className="small muted">{sel.code}{sel.membership_no && sel.membership_no !== sel.code && ` · ${sel.membership_no}`}{sel.legacy_code && ` · ${sel.legacy_code}`} · {sel.phone || "no number"} · {sel.tier}{sel.gender && ` · ${sel.gender}`}</div>
           {(Number(sel.legacy_total_sales) > 0 || sel.legacy_last_visit) && <div className="small muted">Previous system: spent {rm(sel.legacy_total_sales)}, paid {rm(sel.legacy_total_paid)}{sel.legacy_last_visit && ` · last visit ${fmtDateTime(sel.legacy_last_visit)}`}</div>}
-          {!sel.has_app_login && <div className="note small">This client shares a phone number with another client, so she can't sign in to the app until she has her own number. Update it in Users &amp; roles.</div>}
-          {sel.has_app_login && can("bookings.outlet", "bookings.all") && <div className="card row" style={{ marginTop: 8 }}>
-            <div className="grow small"><b>App login</b> · username {sel.phone}<div className="muted">{sel.has_password ? "Has a password" : "No password yet"}</div></div>
-            <button className="btn sm" onClick={() => setPw(sel)}>{sel.has_password ? "Reset password" : "Set password"}</button></div>}
+          {!sel.has_app_login && <div className="note small">This client shares a phone number with another client, so she can't sign in to the app until she has her own number.
+            {can("bookings.outlet", "bookings.all") && <> Use <b>Change mobile</b> to give her own number.</>}</div>}
+          {can("bookings.outlet", "bookings.all") && <div className="card row" style={{ marginTop: 8 }}>
+            <div className="grow small"><b>App login</b> · username {sel.has_app_login ? sel.phone : "none yet"}<div className="muted">{sel.has_app_login ? (sel.has_password ? "Has a password" : "No password yet") : "Needs her own mobile number"}</div></div>
+            <button className="btn sm" onClick={() => changePhone(sel)}>Change mobile</button>
+            {sel.has_app_login && <button className="btn sm" onClick={() => setPw(sel)}>{sel.has_password ? "Reset password" : "Set password"}</button>}</div>}
+          {sel.previous_phones?.length > 0 && <div className="small muted"><b>Numbers used before:</b> {sel.previous_phones.map((p: any) => `${p.phone} (until ${fmtDateTime(p.used_until)}${p.changed_by ? `, changed by ${p.changed_by}` : ""})`).join("; ")}</div>}
           {tempPw && <div className="note small">Temporary password for {tempPw.phone}: <b style={{ fontSize: 16, letterSpacing: 1 }}>{tempPw.temporary_password}</b><br />
             Give it to the client now; it isn't shown again. She'll choose her own password when she signs in.</div>}
           {Number(sel.outstanding) > 0 && <div className="note small"><b>Owes {rm(sel.outstanding)}</b> from the previous system.</div>}
