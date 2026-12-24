@@ -53,6 +53,7 @@ api = [
     path("auth/otp/request", core.otp_request),
     path("auth/otp/verify", core.otp_verify),
     path("auth/mfa/confirm", core.mfa_confirm),
+    path("auth/staff/new-password", core.staff_new_password),
     path("auth/member/login", core.member_login),
     path("auth/member/register", core.member_register),
     path("auth/password", core.change_password),

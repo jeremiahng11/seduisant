@@ -356,9 +356,21 @@ def set_entitlements(staff, year, items, by=None):
     return changes
 
 
+def ensure_future_year(staff, year):
+    """Leave applied for next year before 1 January: give next year the same allowance as this year now.
+    Unused days are added as carry-forward when the year rolls over."""
+    if year <= timezone.localdate().year or LeaveEntitlement.objects.filter(staff=staff, year=year).exists():
+        return
+    for e in LeaveEntitlement.objects.filter(staff=staff, year=year - 1):
+        LeaveEntitlement.objects.get_or_create(staff=staff, leave_type_id=e.leave_type_id, year=year,
+                                               defaults={"days": e.days})
+    ensure_entitlements(staff, year)
+
+
 def check_balance(staff, leave_type, days, starts):
     if not leave_type.paid:
         return
+    ensure_future_year(staff, starts.year)
     b = next(x for x in leave_balances(staff, starts.year) if x["leave_type"] == leave_type.pk)
     available = b["entitled"] - b["taken"] - b["pending"]
     if days > available:
@@ -379,8 +391,11 @@ def roll_over_entitlements(year=None):
         for lt_id, e in last.items():
             left = bal[lt_id]["balance"] or Decimal("0")
             carry = min(max(left, Decimal("0")), e.leave_type.carry_forward_days)
-            _, made = LeaveEntitlement.objects.get_or_create(staff=sp, leave_type_id=lt_id, year=year,
-                                                             defaults={"days": e.days, "carried": carry})
+            ent, made = LeaveEntitlement.objects.get_or_create(staff=sp, leave_type_id=lt_id, year=year,
+                                                               defaults={"days": e.days, "carried": carry})
+            if not made and ent.carried != carry:     # made early (leave applied in advance): add the carry now
+                ent.carried = carry
+                ent.save(update_fields=["carried"])
             n += made
         ensure_entitlements(sp, year)
     return n

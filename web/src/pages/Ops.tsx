@@ -212,6 +212,61 @@ function HoursEditor({ o, onClose }: { o: any; onClose: () => void }) {
   );
 }
 
+/* ---------------- One starting password for staff who haven't signed in yet ---------------- */
+function StartingPassword({ onClose }: { onClose: () => void }) {
+  const { data: people = [], isLoading } = useQuery({ queryKey: ["starting-password"], queryFn: () => api("/users/starting-password") });
+  const [skip, setSkip] = useState<Set<number>>(new Set());
+  const [pw, setPw] = useState("");
+  const [show, setShow] = useState(false);
+  const [done, setDone] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const chosen = people.filter((p: any) => !skip.has(p.id));
+  const generate = () => {
+    const words = ["Rose", "Lotus", "Jade", "Pearl", "Silk", "Orchid", "Amber", "Coral"];
+    const w = words[crypto.getRandomValues(new Uint32Array(1))[0] % words.length];
+    setPw(`${w}${1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000)}!`); setShow(true);
+  };
+  const go = async () => {
+    setErr(null); setBusy(true);
+    try { setDone(await api("/users/starting-password", { body: { password: pw, user_ids: chosen.map((p: any) => p.id) } })); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const toggle = (id: number) => { const n = new Set(skip); n.has(id) ? n.delete(id) : n.add(id); setSkip(n); };
+  return (
+    <Modal title="Starting password for new staff" onClose={onClose}>
+      {done ? (<>
+        <div className="note small">Done: <b>{done.updated}</b> staff can now sign in with <b style={{ fontFamily: "monospace" }}>{pw}</b> until <b>{fmtDateTime(done.expires_at)}</b>.
+          At first sign-in each person chooses their own password, then sets up an authenticator app on her phone.</div>
+        <div className="note warn small">Share it privately (in person or a direct message), not in a group chat or poster: until each person signs in, anyone with the password and her mobile number could take over her account.</div>
+        <button className="btn p" onClick={onClose}>Close</button>
+      </>) : (<>
+        <div className="small muted">Only staff who have <b>never signed in</b> are listed. Anyone already using the console, and the Owner, are never changed.</div>
+        {isLoading ? <div className="muted small">Loading…</div> : !people.length ? <div className="note small">Everyone has already signed in. Nothing to do.</div> : (
+          <div className="card flush" style={{ maxHeight: 280, overflowY: "auto" }}><table className="t">
+            <thead><tr><th style={{ width: 28 }}><input type="checkbox" checked={!skip.size} onChange={() => setSkip(skip.size ? new Set() : new Set(people.map((p: any) => p.id)))} /></th><th>Staff</th><th>Outlet</th><th>Now</th></tr></thead>
+            <tbody>{people.map((p: any) => (
+              <tr key={p.id} onClick={() => toggle(p.id)} style={{ cursor: "pointer" }}>
+                <td><input type="checkbox" checked={!skip.has(p.id)} readOnly /></td>
+                <td><b>{p.name}</b><div className="small muted">{p.staff_code} · {p.phone}</div></td>
+                <td className="small">{p.outlet || "HQ"}</td>
+                <td className="small">{p.expired ? <span style={{ color: "#A4452C" }}>Expired</span> : p.starting_password ? "Temporary password" : "—"}</td></tr>))}
+            </tbody></table></div>)}
+        <Field label="Starting password (at least 8 characters)">
+          <div className="row" style={{ gap: 8 }}>
+            <input className="input grow" type={show ? "text" : "password"} value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" />
+            <button type="button" className="btn sm" onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</button>
+            <button type="button" className="btn sm" onClick={generate}>Suggest one</button>
+          </div>
+        </Field>
+        <div className="small muted">It must be changed at first sign-in, and stops working after 7 days if unused.</div>
+        <ErrorText error={err} />
+        <button className="btn p" disabled={busy || !chosen.length || pw.length < 8} onClick={go}>Give {chosen.length} staff this starting password</button>
+      </>)}
+    </Modal>
+  );
+}
+
 /* ---------------- Users & roles ---------------- */
 export function Users() {
   const { me } = useAuth();
@@ -220,6 +275,7 @@ export function Users() {
   const { data: meta } = useQuery({ queryKey: ["roles"], queryFn: () => api("/users/roles") });
   const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
   const [form, setForm] = useState<any>(null);
+  const [starting, setStarting] = useState(false);
   const [err, setErr] = useState<any>(null);
   const save = async () => {
     setErr(null);
@@ -233,21 +289,27 @@ export function Users() {
   };
   return (
     <Page title="Users & roles" sub="HQ adds internal users and sets what each can see. Salary data is Owner-only and can never be given to Accounts."
-      actions={<button className="btn p" onClick={() => setForm({ name: "", phone: "", role: "STAFF", outlet: "", is_beautician: true, extra_caps: [] })}>Add user</button>}>
+      actions={<>
+        {(me?.role === "OWNER" || me?.role === "HQ_ADMIN") && <button className="btn" onClick={() => setStarting(true)}>Starting password</button>}
+        <button className="btn p" onClick={() => setForm({ name: "", phone: "", role: "STAFF", outlet: "", is_beautician: true, extra_caps: [] })}>Add user</button></>}>
+      {starting && <StartingPassword onClose={() => { setStarting(false); qc.invalidateQueries({ queryKey: ["users"] }); }} />}
       <div className="card flush"><table className="t">
         <thead><tr><th>User</th><th>Type</th><th>Outlet</th><th>Beautician</th><th>Pay data</th><th>Status</th><th /></tr></thead>
         <tbody>{data.map((u: any) => (
           <tr key={u.id}><td><div className="row"><Avatar name={u.name} /><div><b>{u.name}</b><div className="small muted">{u.phone}</div></div></div></td>
             <td><Badge tone="bronze">{ROLE_LABEL[u.role]}</Badge></td><td className="small">{outlets.find((o: any) => o.id === u.outlet)?.name || "All / HQ"}</td>
             <td>{u.is_beautician ? "✓" : ""}</td><td className="small">{u.caps.includes("payroll.view") ? <b>All staff</b> : <span className="muted">Own only</span>}</td>
-            <td><Badge tone={u.is_active ? "green" : "grey"}>{u.is_active ? "Active" : "Disabled"}</Badge></td>
+            <td>{!u.is_active ? <Badge tone="grey">Disabled</Badge> : u.mfa_enabled ? <Badge tone="green">Active</Badge>
+              : <Badge tone="bronze">Not signed in yet</Badge>}</td>
             <td><button className="btn sm" onClick={() => setForm({ ...u, outlet: u.outlet || "" })}>Edit</button></td></tr>
         ))}</tbody></table></div>
       {form && (
         <Drawer title={form.id ? "Edit user" : "Add internal user"} onClose={() => setForm(null)}>
           <Field label="Full name"><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
           <Field label="Mobile (login + OTP)"><input className="input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} disabled={!!form.id} /></Field>
-          {!form.id && <Field label="Initial password"><input className="input" type="password" onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field>}
+          <Field label={form.id ? "Set a new temporary password (optional)" : "Starting password"}>
+            <input className="input" type="password" autoComplete="new-password" value={form.password || ""} onChange={(e) => setForm({ ...form, password: e.target.value || undefined })} /></Field>
+          <div className="small muted" style={{ marginTop: -8 }}>They must choose their own at the next sign-in. It stops working after 7 days if unused.</div>
           <Field label="User type">
             <select className="input" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
               {meta?.roles.filter((r: any) => r.value !== "OWNER" || me?.role === "OWNER").map((r: any) => <option key={r.value} value={r.value}>{r.label}</option>)}
