@@ -109,6 +109,8 @@ def calculator(request):
 
 class SalarySerializer(serializers.ModelSerializer):
     staff_name = serializers.CharField(source="staff.user.name", read_only=True)
+    staff_code = serializers.CharField(source="staff.user.staff_code", read_only=True)
+    outlet = serializers.CharField(source="staff.user.outlet.code", read_only=True, default="")
 
     class Meta:
         model = SalaryProfile
@@ -126,12 +128,23 @@ class SalaryViewSet(viewsets.ModelViewSet):
         cap = "payroll.view" if self.action in ("list", "retrieve") else "payroll.manage"
         return [HasCap.of(cap)()]
 
+    @action(detail=False, methods=["get"])
+    def missing(self, request):
+        """Active staff with no salary set up yet."""
+        from core.models import Role
+        qs = StaffProfile.objects.select_related("user__outlet").filter(user__is_active=True, salary__isnull=True) \
+            .exclude(user__role__in=[Role.CLIENT, Role.OWNER]).order_by("user__name")
+        return Response([{"id": sp.pk, "name": sp.user.name, "staff_code": sp.user.staff_code,
+                          "outlet": getattr(sp.user.outlet, "code", "")} for sp in qs])
+
     def perform_create(self, ser):
         s = ser.save()
-        audit.log("salary.set", entity="SalaryProfile", entity_id=s.pk)
+        audit.log("salary.set", entity="SalaryProfile", entity_id=s.pk, outlet=s.staff.user.outlet_id,
+                  after={"staff": s.staff.user.name})
 
     def perform_update(self, ser):
-        fields = ("basic_salary", "fixed_allowance", "effective_from")
+        fields = ("basic_salary", "fixed_allowance", "effective_from", "residency", "date_of_birth", "pcb_monthly",
+                  "socso_first_insured_55_plus", "skbbk_opted_out", "eis_exempt", "epf_no", "socso_no", "tax_no")
         before = {f: getattr(ser.instance, f, None) for f in fields}
         s = ser.save()
         audit.log("salary.change", entity="SalaryProfile", entity_id=s.pk, outlet=s.staff.user.outlet_id,
@@ -140,6 +153,7 @@ class SalaryViewSet(viewsets.ModelViewSet):
 
 class PayslipSerializer(serializers.ModelSerializer):
     staff_name = serializers.CharField(source="staff.user.name", read_only=True)
+    staff_code = serializers.CharField(source="staff.user.staff_code", read_only=True)
 
     class Meta:
         model = Payslip
@@ -157,6 +171,17 @@ class PayslipViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
             return qs
         return qs.filter(staff__user=u, published_at__isnull=False)
 
+    @action(detail=True, methods=["get"])
+    def pdf(self, request, pk=None):
+        from django.http import HttpResponse
+        from compensation.payslip_pdf import render
+        p = self.get_object()
+        audit.log("payslip.pdf_download", entity="Payslip", entity_id=p.pk, after={"staff": p.staff.user.name,
+                                                                                 "month": f"{p.year}-{p.month:02d}"})
+        resp = HttpResponse(render(p), content_type="application/pdf")
+        resp["Content-Disposition"] = f'attachment; filename="Payslip_{p.year}-{p.month:02d}_{p.staff.user.staff_code or p.pk}.pdf"'
+        return resp
+
 
 class PayItemViewSet(viewsets.ModelViewSet):
     class _S(serializers.ModelSerializer):
@@ -165,7 +190,81 @@ class PayItemViewSet(viewsets.ModelViewSet):
             fields = "__all__"
 
     serializer_class = _S
-    queryset = PayItem.objects.all()
+    queryset = PayItem.objects.select_related("staff__user").order_by("-year", "-month", "staff__user__name")
+    filterset_fields = ["year", "month", "staff"]
 
     def get_permissions(self):
         return [HasCap.of("payroll.view" if self.action in ("list", "retrieve") else "payroll.manage")()]
+
+    def _check_open(self, staff, year, month):
+        if Payslip.objects.filter(staff=staff, year=year, month=month, published_at__isnull=False).exists():
+            raise BusinessError("published", "That month's payslip is already published. Add it to next month.")
+
+    def perform_create(self, ser):
+        d = ser.validated_data
+        self._check_open(d["staff"], d["year"], d["month"])
+        it = ser.save(created_by=self.request.user)
+        audit.log("payitem.add", entity="PayItem", entity_id=it.pk, outlet=it.staff.user.outlet_id,
+                  after={"staff": it.staff.user.name, "kind": it.kind, "label": it.label, "amount": str(it.amount),
+                         "month": f"{it.year}-{it.month:02d}"})
+
+    def perform_destroy(self, it):
+        self._check_open(it.staff, it.year, it.month)
+        audit.log("payitem.remove", entity="PayItem", entity_id=it.pk, outlet=it.staff.user.outlet_id,
+                  before={"staff": it.staff.user.name, "kind": it.kind, "label": it.label, "amount": str(it.amount)})
+        it.delete()
+
+
+def _ym(request):
+    try:
+        y, m = int(request.data.get("year") or request.query_params.get("year")), \
+            int(request.data.get("month") or request.query_params.get("month"))
+        assert 1 <= m <= 12 and 2020 <= y <= 2100
+        return y, m
+    except (TypeError, ValueError, AssertionError):
+        raise BusinessError("bad_month", "Choose the month and year.")
+
+
+@api_view(["POST"])
+@permission_classes([HasCap.of("payroll.manage")])
+def payroll_run(request):
+    """Create / refresh this month's draft payslips (EPF, SOCSO, EIS, PCB worked out)."""
+    from compensation import payroll
+    y, m = _ym(request)
+    made = payroll.run(y, m, request.user)
+    return Response({"payslips": made, **payroll.summary(y, m)})
+
+
+@api_view(["POST"])
+@permission_classes([HasCap.of("payroll.manage")])
+def payroll_publish(request):
+    from compensation import payroll
+    y, m = _ym(request)
+    return Response({"published": payroll.publish(y, m, request.user)})
+
+
+@api_view(["GET"])
+@permission_classes([HasCap.of("payroll.view")])
+def payroll_summary(request):
+    """Totals to pay EPF, PERKESO, LHDN and staff. ?format=csv for a spreadsheet."""
+    from compensation import payroll
+    y, m = _ym(request)
+    data = payroll.summary(y, m)
+    if request.query_params.get("export") == "csv":
+        import csv
+        import io
+        from django.http import HttpResponse
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        cols = ["staff_code", "name", "gross", "epf_employee", "epf_employer", "socso_employee", "skbbk_employee",
+                "socso_employer", "eis_employee", "eis_employer", "pcb", "hrd_levy", "deductions", "net",
+                "employer_cost"]
+        w.writerow(cols)
+        for r in data["rows"]:
+            w.writerow([r.get(c, "") for c in cols])
+        w.writerow(["", "TOTAL"] + [data["totals"].get(c, "") for c in cols[2:]])
+        audit.log("payroll.export", entity="Payroll", entity_id=f"{y}-{m:02d}")
+        resp = HttpResponse("\ufeff" + buf.getvalue(), content_type="text/csv")
+        resp["Content-Disposition"] = f'attachment; filename="Payroll_{y}-{m:02d}.csv"'
+        return resp
+    return Response(data)

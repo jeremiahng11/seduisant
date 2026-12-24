@@ -2,7 +2,7 @@ import { ComingUp } from "./Extra";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, CheckCircle2, MapPin, QrCode, XCircle } from "lucide-react";
-import { api, fmtDateTime, fmtTime, isoDate, list, rm } from "../api";
+import { api, download, fmtDateTime, fmtTime, isoDate, list, rm } from "../api";
 import { useAuth } from "../auth";
 import { Avatar, Badge, ErrorText, Field, Kpi, Page, Status } from "../components/ui";
 import { ClaimTable } from "./People";
@@ -250,7 +250,10 @@ export function MyPayslips() {
   return (
     <Page title="My payslips" sub="Published by HQ every month. Private to you.">
       <div className="card flush"><table className="t"><tbody>
-        {data.map((p: any) => <tr key={p.id}><td className="b">{p.month}/{p.year}</td><td className="num">Gross {rm(p.gross)}</td><td className="num">Deductions {rm(p.deductions)}</td><td className="num b">Net {rm(p.net)}</td></tr>)}
+        {data.map((p: any) => <tr key={p.id}><td className="b">{p.month}/{p.year}</td><td className="num">Gross {rm(p.gross)}</td>
+          <td className="num small">EPF {rm(p.statutory?.epf_employee)} · SOCSO {rm(Number(p.statutory?.socso_employee || 0) + Number(p.statutory?.skbbk_employee || 0))} · EIS {rm(p.statutory?.eis_employee)} · PCB {rm(p.statutory?.pcb)}</td>
+          <td className="num">Deductions {rm(p.deductions)}</td><td className="num b">Net {rm(p.net)}</td>
+          <td><button className="btn sm" onClick={() => download(`/payroll/payslips/${p.id}/pdf`, `Payslip_${p.year}-${p.month}.pdf`)}>PDF</button></td></tr>)}
         {!data.length && <tr><td className="empty">No payslips published yet</td></tr>}
       </tbody></table></div>
     </Page>
