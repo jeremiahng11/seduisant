@@ -171,7 +171,8 @@ def convert_to_pay(staff, hours, by, year, month):
     if not perm.hourly_rate:
         raise BusinessError("no_rate", "Set an hourly rate for this employee first")
     TimeCreditEntry.objects.create(staff=staff, kind=TimeCreditEntry.Kind.CONVERTED_PAY, hours=-hours, by=by)
-    item = PayItem.objects.create(staff=staff, year=year, month=month, label=f"Extra hours paid ({hours} h)",
+    item = PayItem.objects.create(staff=staff, year=year, month=month, kind=PayItem.Kind.OVERTIME,
+                                  label=f"Extra hours paid ({hours} h)",
                                   amount=(hours * perm.hourly_rate).quantize(Decimal("0.01")), created_by=by)
     audit.log("extra_hours.convert_pay", actor=by, outlet=staff.user.outlet_id, entity="StaffProfile",
               entity_id=staff.pk, after={"hours": hours})

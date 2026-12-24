@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CURRENCY, api, list, rm } from "../api";
+import { Download } from "lucide-react";
+import { CURRENCY, api, download, isoDate, list, rm } from "../api";
 import { useAuth } from "../auth";
-import { Badge, ErrorText, Field, Page } from "../components/ui";
+import { Badge, Drawer, ErrorText, Field, Modal, Page } from "../components/ui";
 
 const now = new Date();
 
@@ -88,38 +89,180 @@ function Calculator() {
 }
 
 /* ---------------- Payroll & salary (Owner) ---------------- */
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const KINDS: [string, string][] = [["ALLOWANCE", "Allowance / incentive"], ["COMMISSION", "Commission"], ["BONUS", "Bonus"],
+  ["OVERTIME", "Overtime / extra hours"], ["REIMBURSEMENT", "Claim / reimbursement"], ["UNPAID_LEAVE", "Unpaid leave"], ["DEDUCTION", "Other deduction"]];
+const RESIDENCY: Record<string, string> = { MY: "Malaysian", PR: "Permanent resident", FOREIGN: "Foreign worker" };
+
 export function Payroll() {
   const { can } = useAuth();
+  const manage = can("payroll.manage");
   const qc = useQueryClient();
   const [y, setY] = useState(now.getFullYear());
   const [m, setM] = useState(now.getMonth() + 1);
-  const { data: salaries = [] } = useQuery({ queryKey: ["salaries"], queryFn: () => list("/payroll/salaries?limit=500") });
-  const { data: st = [] } = useQuery({ queryKey: ["statements", y, m], queryFn: () => list(`/commission/statements?year=${y}&month=${m}&limit=500`) });
   const [err, setErr] = useState<any>(null);
-  const compute = async () => { setErr(null); try { await api("/commission/statements/compute", { body: { year: y, month: m } }); qc.invalidateQueries({ queryKey: ["statements"] }); } catch (e) { setErr(e); } };
-  const saveSalary = async (s: any, v: string) => { await api(`/payroll/salaries/${s.id}`, { method: "PATCH", body: { basic_salary: v } }); qc.invalidateQueries({ queryKey: ["salaries"] }); };
+  const [busy, setBusy] = useState("");
+  const [slip, setSlip] = useState<any>(null);
+  const [editSal, setEditSal] = useState<any>(null);
+  const [item, setItem] = useState<any>(null);
+  const { data: summary } = useQuery({ queryKey: ["pay-summary", y, m], queryFn: () => api(`/payroll/summary?year=${y}&month=${m}`) });
+  const { data: salaries = [] } = useQuery({ queryKey: ["salaries"], queryFn: () => list("/payroll/salaries?limit=500") });
+  const { data: missing = [] } = useQuery({ queryKey: ["salaries-missing"], queryFn: () => api("/payroll/salaries/missing").catch(() => []) });
+  const { data: items = [] } = useQuery({ queryKey: ["pay-items", y, m], queryFn: () => list(`/payroll/items?year=${y}&month=${m}&limit=500`) });
+  const { data: st = [] } = useQuery({ queryKey: ["statements", y, m], queryFn: () => list(`/commission/statements?year=${y}&month=${m}&limit=500`) });
+  const refresh = () => ["pay-summary", "salaries", "salaries-missing", "pay-items", "statements", "payslip"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+  const go = async (label: string, fn: () => Promise<any>) => { setErr(null); setBusy(label); try { await fn(); refresh(); } catch (e) { setErr(e); } finally { setBusy(""); } };
+  const rows = summary?.rows || [];
+  const published = rows.length > 0 && rows.every((r: any) => r.published);
+  const openSlip = async (r: any) => { try { setSlip(await api(`/payroll/payslips/${r.id}`)); } catch (e) { setErr(e); } };
+  const salName = (id: number) => salaries.find((s: any) => s.staff === id)?.staff_name || "";
   return (
-    <Page title="Payroll & salary" sub="Confidential. Visible only to the Owner (never to Accounts or outlet managers)."
+    <Page title="Payroll & salary" sub="Confidential: the Owner and the Payroll group only. EPF, SOCSO, LINDUNG 24 Jam and EIS are worked out from the official KWSP and PERKESO tables."
       actions={<>
-        <Field label="Month"><select className="input" value={m} onChange={(e) => setM(Number(e.target.value))}>{Array.from({ length: 12 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}</select></Field>
+        <Field label="Month"><select className="input" value={m} onChange={(e) => setM(Number(e.target.value))}>{MONTHS.map((x, i) => <option key={i} value={i + 1}>{x}</option>)}</select></Field>
         <Field label="Year"><input className="input" style={{ width: 90 }} value={y} onChange={(e) => setY(Number(e.target.value))} /></Field>
-        {can("payroll.manage") && <button className="btn p" onClick={compute}>Compute commission</button>}
       </>}>
       <ErrorText error={err} />
-      <div className="card flush"><div className="card-head"><h3>Commission & service point statements</h3></div>
+      {manage && <div className="card row" style={{ gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
+        <span className="small muted grow">Each month: 1. compute commission, 2. add any bonus, overtime, claims or deductions, 3. run payroll and check, 4. publish the payslips to staff.</span>
+        <button className="btn" disabled={!!busy || published} onClick={() => go("c", () => api("/commission/statements/compute", { body: { year: y, month: m } }))}>1. Compute commission</button>
+        <button className="btn" disabled={published} onClick={() => setItem({ year: y, month: m, kind: "ALLOWANCE", label: "", amount: "", staff: "" })}>2. Add pay item</button>
+        <button className="btn p" disabled={!!busy || published} onClick={() => go("r", () => api("/payroll/run", { body: { year: y, month: m } }))}>{busy === "r" ? "Working…" : rows.length ? "3. Run payroll again" : "3. Run payroll"}</button>
+        <button className="btn p" disabled={!!busy || !rows.length || published}
+          onClick={() => confirm(`Publish ${rows.length} payslips for ${MONTHS[m - 1]} ${y}? Staff will be notified and the month is locked.`) && go("p", () => api("/payroll/publish", { body: { year: y, month: m } }))}>4. Publish payslips</button>
+      </div>}
+      {summary && rows.length > 0 && <>
+        <div className="grid g3" style={{ marginBottom: 16 }}>
+          {Object.entries(summary.to_pay).map(([k, v]: any) => <div key={k} className="card"><div className="small muted">{k}</div><b style={{ fontSize: 20 }}>{rm(v)}</b></div>)}
+        </div>
+        <div className="card flush">
+          <div className="card-head"><h3>Payslips · {MONTHS[m - 1]} {y} {published ? <Badge tone="green">Published</Badge> : <Badge tone="amber">Draft</Badge>}</h3>
+            <button className="btn sm" onClick={() => download(`/payroll/summary?year=${y}&month=${m}&export=csv`, `Payroll_${y}-${String(m).padStart(2, "0")}.csv`).catch(setErr)}><Download size={14} />Download CSV</button></div>
+          <table className="t"><thead><tr><th>Staff</th><th className="num">Gross</th><th className="num">EPF<div className="small muted">staff / employer</div></th>
+            <th className="num">SOCSO<div className="small muted">staff / employer</div></th><th className="num">LINDUNG 24J</th><th className="num">EIS<div className="small muted">staff / employer</div></th>
+            <th className="num">PCB</th><th className="num">Net pay</th><th /></tr></thead>
+            <tbody>{rows.map((r: any) => (
+              <tr key={r.id} onClick={() => openSlip(r)} style={{ cursor: "pointer" }}>
+                <td className="b">{r.name}<div className="small muted">{r.staff_code}{r.notes?.length > 0 && <span style={{ color: "#A4452C" }}> · {r.notes.join(" ")}</span>}</div></td>
+                <td className="num">{rm(r.gross)}</td><td className="num">{rm(r.epf_employee)}<div className="small muted">{rm(r.epf_employer)}</div></td>
+                <td className="num">{rm(r.socso_employee)}<div className="small muted">{rm(r.socso_employer)}</div></td><td className="num">{rm(r.skbbk_employee)}</td>
+                <td className="num">{rm(r.eis_employee)}<div className="small muted">{rm(r.eis_employer)}</div></td><td className="num">{rm(r.pcb)}</td>
+                <td className="num b">{rm(r.net)}</td><td><button className="btn sm">View</button></td></tr>))}
+              <tr style={{ background: "var(--blush)" }}><td className="b">Total</td><td className="num b">{rm(summary.totals.gross)}</td>
+                <td className="num">{rm(summary.totals.epf_employee)}<div className="small muted">{rm(summary.totals.epf_employer)}</div></td>
+                <td className="num">{rm(summary.totals.socso_employee)}<div className="small muted">{rm(summary.totals.socso_employer)}</div></td>
+                <td className="num">{rm(summary.totals.skbbk_employee)}</td><td className="num">{rm(summary.totals.eis_employee)}<div className="small muted">{rm(summary.totals.eis_employer)}</div></td>
+                <td className="num">{rm(summary.totals.pcb)}</td><td className="num b">{rm(summary.totals.net)}</td><td /></tr>
+            </tbody></table></div>
+      </>}
+      {summary && !rows.length && <div className="card muted">No payroll for {MONTHS[m - 1]} {y} yet.{manage && " Set up each person's salary below, then run payroll."}</div>}
+
+      <div className="card flush" style={{ marginTop: 16 }}><div className="card-head"><h3>Pay items · {MONTHS[m - 1]} {y}</h3><span className="small muted">Bonus, overtime, claims, unpaid leave and deductions for this month</span></div>
+        <table className="t"><thead><tr><th>Staff</th><th>Type</th><th>Description</th><th className="num">Amount</th><th /></tr></thead>
+          <tbody>{items.map((it: any) => (
+            <tr key={it.id}><td className="b">{salName(it.staff) || it.staff}</td><td className="small">{KINDS.find(([k]) => k === it.kind)?.[1]}</td><td className="small">{it.label}</td>
+              <td className="num">{rm(it.amount)}</td><td>{manage && !published && <button className="btn sm" onClick={() => go("d", () => api(`/payroll/items/${it.id}`, { method: "DELETE" }))}>Remove</button>}</td></tr>))}
+            {!items.length && <tr><td className="empty" colSpan={5}>None this month</td></tr>}</tbody></table></div>
+
+      <div className="card flush" style={{ marginTop: 16 }}><div className="card-head"><h3>Staff pay settings</h3><span className="small muted">Salary, residency and age decide the EPF / SOCSO / EIS rates</span></div>
+        <table className="t"><thead><tr><th>Staff</th><th className="num">Basic</th><th className="num">Allowance</th><th>Residency</th><th>Date of birth</th><th className="num">PCB / month</th><th>EPF no.</th><th /></tr></thead>
+          <tbody>{salaries.map((s: any) => (
+            <tr key={s.id}><td className="b">{s.staff_name}<div className="small muted">{s.staff_code} {s.outlet && `· ${s.outlet}`}</div></td>
+              <td className="num">{rm(s.basic_salary)}</td><td className="num">{rm(s.fixed_allowance)}</td><td className="small">{RESIDENCY[s.residency]}</td>
+              <td className="small">{s.date_of_birth || <span style={{ color: "#A4452C" }}>missing</span>}</td><td className="num">{rm(s.pcb_monthly)}</td><td className="small">{s.epf_no || "—"}</td>
+              <td>{manage && <button className="btn sm" onClick={() => setEditSal(s)}>Edit</button>}</td></tr>))}
+            {missing.map((p: any) => (
+              <tr key={`m${p.id}`}><td className="b">{p.name}<div className="small muted">{p.staff_code} {p.outlet && `· ${p.outlet}`}</div></td>
+                <td colSpan={6} className="small muted">No salary set up yet: not included in payroll</td>
+                <td>{manage && <button className="btn sm p" onClick={() => setEditSal({ staff: p.id, staff_name: p.name, basic_salary: "", fixed_allowance: "0", residency: "MY", pcb_monthly: "0", effective_from: `${y}-${String(m).padStart(2, "0")}-01` })}>Set up</button>}</td></tr>))}
+          </tbody></table></div>
+
+      <div className="card flush" style={{ marginTop: 16 }}><div className="card-head"><h3>Commission & service points · {MONTHS[m - 1]} {y}</h3></div>
         <table className="t"><thead><tr><th>Staff</th><th className="num">Sales</th><th className="num">Target</th><th>Rate</th><th className="num">Days</th><th className="num">Normal</th><th className="num">Commission</th><th className="num">SP</th><th className="num">TL override</th></tr></thead>
           <tbody>{st.map((s: any) => (
             <tr key={s.id}><td className="b">{s.staff_name}</td><td className="num">{rm(s.monthly_sales)}</td><td className="num">{s.target ? rm(s.target) : "—"}</td>
               <td><Badge tone={s.target_achieved ? "green" : "amber"}>{s.target_achieved ? "100%" : "50%"}</Badge></td>
               <td className="num">{s.actual_days}/{s.total_days}</td><td className="num">{rm(s.normal_commission)}</td><td className="num b">{rm(s.commission)}</td>
               <td className="num">{s.service_points} <span className="muted small">/ {s.normal_service_points}</span></td><td className="num">{rm(s.tl_override)}</td></tr>
-          ))}{!st.length && <tr><td className="empty">Not computed yet for this month</td></tr>}</tbody></table></div>
-      <div className="card flush" style={{ marginTop: 16 }}><div className="card-head"><h3>Basic salary</h3></div>
-        <table className="t"><thead><tr><th>Staff</th><th className="num">Basic</th><th className="num">Allowance</th><th>Bank</th></tr></thead>
-          <tbody>{salaries.map((s: any) => (
-            <tr key={s.id}><td className="b">{s.staff_name}</td><td className="num">{can("payroll.manage") ? <input className="input" style={{ width: 120, textAlign: "right" }} defaultValue={s.basic_salary} onBlur={(e) => e.target.value !== s.basic_salary && saveSalary(s, e.target.value)} /> : rm(s.basic_salary)}</td>
-              <td className="num">{rm(s.fixed_allowance)}</td><td className="small">{s.bank_name} {s.bank_account_last4 && `••${s.bank_account_last4}`}</td></tr>
-          ))}</tbody></table></div>
+          ))}{!st.length && <tr><td className="empty" colSpan={9}>Not computed yet for this month</td></tr>}</tbody></table></div>
+
+      {slip && <PayslipDrawer slip={slip} onClose={() => setSlip(null)} />}
+      {editSal && <SalaryForm s={editSal} onClose={(saved) => { setEditSal(null); if (saved) refresh(); }} />}
+      {item && <PayItemForm it={item} salaries={salaries} onClose={(saved) => { setItem(null); if (saved) refresh(); }} />}
     </Page>
+  );
+}
+
+function PayslipDrawer({ slip, onClose }: { slip: any; onClose: () => void }) {
+  const [err, setErr] = useState<any>(null);
+  const part = (t: string) => (slip.lines || []).filter((l: any) => l.type === t);
+  return (
+    <Drawer title={`${slip.staff_name} · ${MONTHS[slip.month - 1]} ${slip.year}`} onClose={onClose}>
+      {(slip.statutory?.notes || []).map((n: string) => <div key={n} className="note warn small">{n}</div>)}
+      {[["Earnings", "earning"], ["Deductions", "deduction"], ["Paid by the employer", "employer"]].map(([t, k]) => part(k).length > 0 && (
+        <div key={k} className="card flush"><div className="card-head"><b>{t}</b></div>
+          <table className="t"><tbody>{part(k).map((l: any, i: number) => <tr key={i}><td className="small">{l.label}</td><td className="num">{rm(l.amount)}</td></tr>)}</tbody></table></div>))}
+      <div className="row"><span className="grow">Gross {rm(slip.gross)} · Deductions {rm(slip.deductions)}</span><b style={{ fontSize: 18 }}>Net {rm(slip.net)}</b></div>
+      <div className="small muted">SOCSO category {slip.statutory?.socso_category}{slip.statutory?.age != null && ` · age ${slip.statutory.age}`} · {RESIDENCY[slip.statutory?.residency] || ""}</div>
+      <ErrorText error={err} />
+      <button className="btn" onClick={() => download(`/payroll/payslips/${slip.id}/pdf`, `Payslip_${slip.year}-${slip.month}_${slip.staff_code || slip.id}.pdf`).catch(setErr)}><Download size={15} />Download PDF</button>
+    </Drawer>
+  );
+}
+
+function SalaryForm({ s, onClose }: { s: any; onClose: (saved: boolean) => void }) {
+  const [d, setD] = useState<any>({ ...s });
+  const [err, setErr] = useState<any>(null);
+  const f = (k: string) => (e: any) => setD({ ...d, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
+  const save = async () => {
+    setErr(null);
+    const body = { staff: d.staff, basic_salary: d.basic_salary, fixed_allowance: d.fixed_allowance || 0, residency: d.residency,
+      date_of_birth: d.date_of_birth || null, pcb_monthly: d.pcb_monthly || 0, epf_no: d.epf_no || "", socso_no: d.socso_no || "", tax_no: d.tax_no || "",
+      bank_name: d.bank_name || "", bank_account_last4: d.bank_account_last4 || "", socso_first_insured_55_plus: !!d.socso_first_insured_55_plus,
+      skbbk_opted_out: !!d.skbbk_opted_out, eis_exempt: !!d.eis_exempt, effective_from: d.effective_from || isoDate(new Date()) };
+    try { if (s.id) await api(`/payroll/salaries/${s.id}`, { method: "PATCH", body }); else await api("/payroll/salaries", { body }); onClose(true); }
+    catch (e) { setErr(e); }
+  };
+  return (
+    <Drawer title={`Pay settings · ${s.staff_name}`} onClose={() => onClose(false)}>
+      <div className="grid g2"><Field label={`Basic salary (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={d.basic_salary} onChange={f("basic_salary")} /></Field>
+        <Field label={`Fixed allowance (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={d.fixed_allowance} onChange={f("fixed_allowance")} /></Field></div>
+      <div className="grid g2"><Field label="Residency"><select className="input" value={d.residency} onChange={f("residency")}>{Object.entries(RESIDENCY).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
+        <Field label="Date of birth"><input className="input" type="date" value={d.date_of_birth || ""} onChange={f("date_of_birth")} /></Field></div>
+      <Field label={`PCB / MTD per month (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={d.pcb_monthly} onChange={f("pcb_monthly")} /></Field>
+      <div className="small muted" style={{ marginTop: -8 }}>Use LHDN's PCB calculator (e-PCB Plus) for each person, then enter the monthly amount here.</div>
+      <div className="grid g3"><Field label="EPF no."><input className="input" value={d.epf_no || ""} onChange={f("epf_no")} /></Field>
+        <Field label="SOCSO no."><input className="input" value={d.socso_no || ""} onChange={f("socso_no")} /></Field>
+        <Field label="Tax no."><input className="input" value={d.tax_no || ""} onChange={f("tax_no")} /></Field></div>
+      <div className="grid g2"><Field label="Bank"><input className="input" value={d.bank_name || ""} onChange={f("bank_name")} /></Field>
+        <Field label="Account (last 4 digits)"><input className="input" maxLength={4} value={d.bank_account_last4 || ""} onChange={f("bank_account_last4")} /></Field></div>
+      <label className="row small"><input type="checkbox" checked={!!d.socso_first_insured_55_plus} onChange={f("socso_first_insured_55_plus")} />First insured with SOCSO at 55 or older (Second Category)</label>
+      <label className="row small"><input type="checkbox" checked={!!d.skbbk_opted_out} onChange={f("skbbk_opted_out")} />Opted out of LINDUNG 24 Jam (Malaysians only)</label>
+      <label className="row small"><input type="checkbox" checked={!!d.eis_exempt} onChange={f("eis_exempt")} />Not covered by EIS (e.g. 57+ and never contributed)</label>
+      <div className="small muted">From age 60 the EPF and SOCSO rates change and EIS stops, using the date of birth. Foreign workers pay EPF at 2% + 2% and no EIS.</div>
+      <ErrorText error={err} />
+      <button className="btn p" onClick={save} disabled={!d.basic_salary}>Save</button>
+    </Drawer>
+  );
+}
+
+function PayItemForm({ it, salaries, onClose }: { it: any; salaries: any[]; onClose: (saved: boolean) => void }) {
+  const [d, setD] = useState<any>({ ...it });
+  const [err, setErr] = useState<any>(null);
+  const save = async () => { setErr(null); try { await api("/payroll/items", { body: d }); onClose(true); } catch (e) { setErr(e); } };
+  return (
+    <Modal title={`Pay item · ${MONTHS[it.month - 1]} ${it.year}`} onClose={() => onClose(false)}>
+      <div className="col">
+        <Field label="Staff"><select className="input" value={d.staff} onChange={(e) => setD({ ...d, staff: Number(e.target.value) })}>
+          <option value="">Choose…</option>{salaries.map((s: any) => <option key={s.staff} value={s.staff}>{s.staff_name}</option>)}</select></Field>
+        <Field label="Type"><select className="input" value={d.kind} onChange={(e) => setD({ ...d, kind: e.target.value })}>{KINDS.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
+        <div className="small muted">{({ BONUS: "EPF applies; no SOCSO or EIS.", OVERTIME: "SOCSO and EIS apply; no EPF.", REIMBURSEMENT: "Paid back as it is; no contributions.",
+          UNPAID_LEAVE: "Enter the amount to take off; it lowers EPF, SOCSO and EIS too.", DEDUCTION: "Taken from net pay, e.g. a salary advance." } as any)[d.kind] || "EPF, SOCSO and EIS apply."}</div>
+        <Field label="Description"><input className="input" value={d.label} onChange={(e) => setD({ ...d, label: e.target.value })} placeholder="e.g. Year-end bonus" /></Field>
+        <Field label={`Amount (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={d.amount} onChange={(e) => setD({ ...d, amount: e.target.value })} /></Field>
+        <ErrorText error={err} />
+        <button className="btn p" disabled={!d.staff || !d.label || !(Number(d.amount) > 0)} onClick={save}>Add</button>
+      </div>
+    </Modal>
   );
 }

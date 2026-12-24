@@ -82,6 +82,20 @@ class SalaryProfile(models.Model):
     tax_no = models.CharField(max_length=30, blank=True)
     bank_name = models.CharField(max_length=60, blank=True)
     bank_account_last4 = models.CharField(max_length=4, blank=True)
+    # statutory contributions (see compensation/statutory.py)
+    class Residency(models.TextChoices):
+        MY = "MY", "Malaysian"
+        PR = "PR", "Permanent resident"
+        FOREIGN = "FOREIGN", "Foreign worker"
+
+    residency = models.CharField(max_length=8, choices=Residency.choices, default=Residency.MY)
+    date_of_birth = models.DateField(null=True, blank=True, help_text="Sets the EPF / SOCSO rates from age 60")
+    socso_first_insured_55_plus = models.BooleanField(
+        default=False, help_text="First insured at 55 or older: SOCSO Second Category (employer only)")
+    skbbk_opted_out = models.BooleanField(default=False, help_text="Opted out of LINDUNG 24 Jam (SKBBK)")
+    eis_exempt = models.BooleanField(default=False, help_text="e.g. aged 57+ and never contributed to EIS before 57")
+    pcb_monthly = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
+                                      help_text="Monthly tax deduction (PCB / MTD) from LHDN's calculator")
     effective_from = models.DateField()
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -92,6 +106,16 @@ class PayItem(models.Model):
     staff = models.ForeignKey("people.StaffProfile", on_delete=models.CASCADE, related_name="pay_items")
     year = models.PositiveSmallIntegerField()
     month = models.PositiveSmallIntegerField()
+    class Kind(models.TextChoices):
+        ALLOWANCE = "ALLOWANCE", "Allowance / incentive"     # EPF, SOCSO, EIS
+        BONUS = "BONUS", "Bonus"                             # EPF only
+        COMMISSION = "COMMISSION", "Commission"              # EPF, SOCSO, EIS
+        OVERTIME = "OVERTIME", "Overtime / extra hours"      # SOCSO, EIS (not EPF)
+        REIMBURSEMENT = "REIMBURSEMENT", "Claim / reimbursement"   # no contributions
+        UNPAID_LEAVE = "UNPAID_LEAVE", "Unpaid leave"        # reduces wages (enter as a positive amount)
+        DEDUCTION = "DEDUCTION", "Other deduction"           # taken from net pay (advance, loan...)
+
+    kind = models.CharField(max_length=14, choices=Kind.choices, default=Kind.ALLOWANCE)
     label = models.CharField(max_length=120)
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     created_by = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")
@@ -106,6 +130,9 @@ class Payslip(models.Model):
     gross = models.DecimalField(max_digits=12, decimal_places=2)
     deductions = models.DecimalField(max_digits=12, decimal_places=2)
     net = models.DecimalField(max_digits=12, decimal_places=2)
+    statutory = models.JSONField(default=dict, blank=True, help_text="EPF / SOCSO / SKBBK / EIS / PCB / HRD amounts")
+    employer_cost = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
+    generated_at = models.DateTimeField(null=True, blank=True)
     published_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:

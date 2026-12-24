@@ -69,7 +69,7 @@ table.t { width: 100%; border-collapse: collapse; }
 table.t th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); text-align: left; font-weight: 600; padding: 10px 12px; border-bottom: 1px solid var(--line); background: #fcfbfa; }
 table.t td { padding: 10px 12px; border-bottom: 1px solid #f3efec; vertical-align: middle; }
 table.t tr:last-child td { border-bottom: none; }
-table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 99px; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .s-green { background: var(--greenL); color: var(--green); }
