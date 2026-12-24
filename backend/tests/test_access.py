@@ -11,9 +11,8 @@ def test_accounts_has_no_salary_access(api, accounts, path):
     assert api(accounts).get(path).status_code == 403
 
 
-def test_accounts_cannot_be_granted_payroll_even_explicitly(accounts):
-    accounts.extra_caps = ["payroll.view", "payroll.manage"]
-    accounts.save()
+def test_accounts_have_no_payroll_unless_the_owner_grants_it(accounts):
+    # Finance by default: sales reports, not salaries. The Owner can add chosen Finance people to the Payroll group.
     assert "payroll.view" not in caps_for(accounts) and "payroll.manage" not in caps_for(accounts)
 
 

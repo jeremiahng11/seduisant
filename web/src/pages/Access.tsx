@@ -60,7 +60,7 @@ function Roles({ data, onSaved }: { data: any; onSaved: () => void }) {
                 {data.roles.map((r: any) => {
                   const on = capsOf(r).includes(f.cap);
                   const changed = on !== r.defaults.includes(f.cap);
-                  const locked = !r.editable || (f.owner_only && !data.is_owner) || (f.never_accounts && r.role === "ACCOUNTS");
+                  const locked = !r.editable || (f.owner_only && !data.is_owner);
                   return <td key={r.role} style={{ textAlign: "center", position: "relative" }}>
                     <input type="checkbox" checked={on} disabled={locked} onChange={() => toggle(r, f.cap)} aria-label={`${f.label}: ${r.label}`} />
                     {changed && <span title="Changed from the standard setup" style={{ position: "absolute", top: 8, marginLeft: 3, width: 6, height: 6, borderRadius: 3, background: "var(--bronze, #A4452C)", display: "inline-block" }} />}

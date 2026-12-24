@@ -2,8 +2,8 @@
 
 A person's features = their role's defaults (as adjusted by HQ in Access control) + the features of every user
 group they belong to + features given to them personally − features removed from them personally.
-Salary and payroll features belong to the Owner only by default, and only the Owner can hand them out.
-Accounts can never get them.
+Salary and payroll features belong to the Owner only by default, and only the Owner can hand them out —
+usually through the preset "Payroll" group, so only chosen Finance people see salaries.
 """
 import time
 
@@ -81,7 +81,8 @@ ROLE_CAPS = {
     Role.FRONT_DESK: EVERYONE | {"bookings.outlet", "refund.with_pin", "roster.view"},
     # Staff: her own work (bookings, leave, payslip) plus the outlet roster and who's on leave.
     Role.STAFF: EVERYONE | {"bookings.own", "roster.view"},
-    # Accounts (Finance): sales reports and invoicing — never salary, payroll or commission payout data.
+    # Accounts / Finance: sales reports, audit trail and invoicing. Salaries & payroll only for the people the Owner
+    # puts in the "Payroll" group — not every Finance user.
     Role.ACCOUNTS: EVERYONE | {"reports.group", "audit.all"},
     Role.CLIENT: set(),
 }
@@ -128,8 +129,7 @@ def role_caps(role):
     added, removed = _role_settings().get(role, (set(), set()))
     return (base | added) - removed
 
-# Capabilities that can never be granted to Accounts, whatever extra_caps says.
-ACCOUNTS_FORBIDDEN = {"payroll.view", "payroll.manage"}
+PAYROLL_GROUP = "Payroll"     # preset group (Owner-only) for the Finance people who run payroll
 
 
 def caps_for(user):
@@ -142,8 +142,6 @@ def caps_for(user):
             caps |= set(group_caps or [])
     caps |= set(user.extra_caps or [])
     caps -= set(user.revoked_caps or [])
-    if user.role == Role.ACCOUNTS:
-        caps -= ACCOUNTS_FORBIDDEN
     if getattr(user, "staff_profile", None) is not None and user.role != Role.CLIENT:
         if user.staff_profile.is_beautician:
             caps.add("bookings.own")
@@ -173,8 +171,6 @@ def explain(user):
                 why.append("given to this person")
             if cap in (user.revoked_caps or []):
                 why.append("removed from this person")
-            if user.role == Role.ACCOUNTS and cap in ACCOUNTS_FORBIDDEN:
-                why.append("never allowed for Accounts")
             if not user.is_active:
                 why.append("account disabled")
             out.append({"cap": cap, "label": CAPS[cap], "area": area, "allowed": cap in have, "why": why})
