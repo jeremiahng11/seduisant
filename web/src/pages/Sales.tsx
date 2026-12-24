@@ -18,7 +18,8 @@ export function Pos() {
   const refresh = () => qc.invalidateQueries({ queryKey: ["invoices"] });
   const act = async (fn: () => Promise<any>) => { setErr(null); try { await fn(); refresh(); } catch (e) { setErr(e); } };
   const send = (i: any) => act(async () => { await api(`/invoices/${i.id}/send`, { body: {} }); alert(`Sent to ${i.client_name}'s app. She'll get a notification and can view, download and pay it under Me → Invoices.`); });
-  const takePay = (i: any) => { const m = prompt(`Record payment of ${rm(i.total)} for ${i.code}. Method: CARD, CASH, DUITNOW, EWALLET or WALLET`, "CARD"); if (m) act(() => api(`/invoices/${i.id}/pay`, { body: { method: m.toUpperCase(), amount: i.total } })); };
+  const [paying, setPaying] = useState<any>(null);
+  const takePay = (i: any) => setPaying(i);
   const voidInv = (i: any) => { const r = prompt(`Cancel ${i.code}? Give a reason (kept in the audit trail):`); if (r) act(() => api(`/invoices/${i.id}/void`, { body: { reason: r } })); };
   const tone = (st: string) => (st === "PAID" ? "green" : st === "NEEDS_APPROVAL" ? "amber" : st === "VOID" ? "red" : "bronze");
   return (
@@ -46,6 +47,7 @@ export function Pos() {
             </div></td></tr>
         ))}{!data.length && <tr><td className="empty" colSpan={7}>Nothing here yet</td></tr>}</tbody></table></div>
       {sale && <NewSale mode={sale} onClose={() => { setSale(""); refresh(); }} />}
+      {paying && <PayModal inv={paying} onClose={() => { setPaying(null); refresh(); }} />}
       {refund && <RefundDrawer inv={refund} onClose={() => { setRefund(null); refresh(); }} />}
     </Page>
   );
@@ -535,5 +537,31 @@ export function Clients() {
         </Drawer>
       )}
     </Page>
+  );
+}
+
+/* Record a payment at the counter: pick how the client paid. */
+const METHODS: [string, string][] = [["CASH", "Cash"], ["CARD", "Card"], ["DUITNOW", "DuitNow / transfer"], ["EWALLET", "E-wallet"], ["WALLET", "Client's Séduisant wallet"]];
+function PayModal({ inv, onClose }: { inv: any; onClose: () => void }) {
+  const [method, setMethod] = useState("CARD");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const pay = async () => {
+    setErr(null); setBusy(true);
+    try { await api(`/invoices/${inv.id}/pay`, { body: { method, amount: inv.total } }); onClose(); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`Take payment · ${inv.code}`} onClose={onClose}>
+      <div className="muted small">{inv.client_name || "Walk-in"} · amount due</div>
+      <div style={{ fontSize: 28, fontWeight: 600 }}>{rm(inv.total)}</div>
+      <Field label="How did the client pay?">
+        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+          {METHODS.map(([k, l]) => <button key={k} type="button" className={method === k ? "btn p" : "btn"} onClick={() => setMethod(k)}>{l}</button>)}
+        </div>
+      </Field>
+      <ErrorText error={err} />
+      <button className="btn p" style={{ justifyContent: "center" }} disabled={busy} onClick={pay}>Record {rm(inv.total)} paid</button>
+    </Modal>
   );
 }
