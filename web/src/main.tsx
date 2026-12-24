@@ -12,6 +12,7 @@ import { DataImport, Settings, Transactions } from "./pages/Extra";
 import Appointments from "./pages/Appointments";
 import { Audit, Outlets, Pins, Reports, Reviews, Users } from "./pages/Ops";
 import { Clients, Pos, Pricing } from "./pages/Sales";
+import Access from "./pages/Access";
 import { Approvals, Attendance, HrSettings, Kiosk, Roster } from "./pages/People";
 import { Commission, Payroll } from "./pages/Money";
 import { Clock, ExtraHours, MyClients, MyCommission, MyDay, MyLeave, MyPayslips } from "./pages/Mine";
@@ -49,21 +50,22 @@ loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).re
               <Route index element={<Home />} />
               <Route path="appointments" element={<Need caps={["bookings.all", "bookings.outlet"]}><Appointments /></Need>} />
               <Route path="reviews" element={<Need caps={["confirmations.review"]}><Reviews /></Need>} />
-              <Route path="pos" element={<Need caps={["sales.pos", "reports.group"]}><Pos /></Need>} />
+              <Route path="pos" element={<Need caps={["sales.pos", "reports.group", "invoices.create"]}><Pos /></Need>} />
               <Route path="clients" element={<Need caps={["bookings.all", "bookings.outlet", "reports.group"]}><Clients /></Need>} />
               <Route path="pricing" element={<Need caps={["catalog.manage", "pricing.approve"]}><Pricing /></Need>} />
-              <Route path="roster" element={<Need caps={["staff.manage", "staff.outlet"]}><Roster /></Need>} />
+              <Route path="roster" element={<Need caps={["staff.manage", "staff.outlet", "roster.view"]}><Roster /></Need>} />
               <Route path="attendance" element={<Need caps={["attendance.all", "attendance.outlet"]}><Attendance /></Need>} />
               <Route path="approvals" element={<Need caps={["hr.approve_all", "hr.approve_outlet"]}><Approvals /></Need>} />
               <Route path="hr" element={<Need caps={["hr.manage"]}><HrSettings /></Need>} />
               <Route path="commission" element={<Need caps={["commission.rules"]}><Commission /></Need>} />
               <Route path="payroll" element={<Need caps={["payroll.view"]}><Payroll /></Need>} />
               <Route path="pins" element={<Need caps={["pins.hold", "pins.request"]}><Pins /></Need>} />
-              <Route path="outlets" element={<Need caps={["outlets.manage"]}><Outlets /></Need>} />
+              <Route path="outlets" element={<Need caps={["outlets.manage", "outlet.settings"]}><Outlets /></Need>} />
               <Route path="users" element={<Need caps={["users.manage"]}><Users /></Need>} />
+              <Route path="access" element={<Need caps={["users.manage"]}><Access /></Need>} />
               <Route path="reports" element={<Need caps={["reports.group", "reports.outlet"]}><Reports /></Need>} />
               <Route path="audit" element={<Need caps={["audit.all", "audit.outlet"]}><Audit /></Need>} />
-              <Route path="transactions" element={<Need caps={["sales.pos", "bookings.all", "bookings.outlet", "reports.group"]}><Transactions /></Need>} />
+              <Route path="transactions" element={<Need caps={["bookings.all", "bookings.outlet", "reports.group"]}><Transactions /></Need>} />
               <Route path="import" element={<Need caps={["settings.manage"]}><DataImport /></Need>} />
               <Route path="settings" element={<Need caps={["settings.manage"]}><Settings /></Need>} />
               <Route path="me/day" element={<MyDay />} />

@@ -21,6 +21,8 @@ def _settings(settings):
     settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     from django.core.cache import cache
     cache.clear()
+    from core.permissions import reset_role_cache
+    reset_role_cache()
 
 
 def user(phone):

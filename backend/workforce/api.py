@@ -380,3 +380,33 @@ class ExtraHoursPermissionViewSet(viewsets.ModelViewSet):
         item = services.convert_to_pay(StaffProfile.objects.get(pk=request.data["staff"]), request.data["hours"],
                                        request.user, today.year, today.month)
         return Response({"pay_item": item.pk, "amount": item.amount if request.user.has_cap("payroll.view") else None})
+
+
+@api_view(["GET"])
+@permission_classes([HasCap.of("roster.view", "staff.outlet", "staff.manage", "hr.approve_outlet", "hr.approve_all")])
+def team_leave(request):
+    """Who is on leave / MC: approved leave overlapping ?from=YYYY-MM-DD&to=YYYY-MM-DD (default: next 30 days).
+    Outlet staff see their own outlet; HQ sees all (or ?outlet=). Names, type and dates only: never the reason
+    or the medical certificate."""
+    from datetime import timedelta
+    u = request.user
+    try:
+        start = date.fromisoformat(request.query_params.get("from") or timezone.localdate().isoformat())
+        end = date.fromisoformat(request.query_params.get("to") or (start + timedelta(days=30)).isoformat())
+    except ValueError:
+        raise BusinessError("bad_date", "Dates must be YYYY-MM-DD")
+    if (end - start).days > 92:
+        raise BusinessError("bad_range", "Choose up to three months at a time.")
+    qs = LeaveRequest.objects.filter(status=LeaveRequest.Status.APPROVED, starts__lte=end, ends__gte=start) \
+        .select_related("staff__user__outlet", "leave_type").order_by("starts", "staff__user__name")
+    if u.has_cap("staff.manage") or u.has_cap("hr.approve_all"):
+        if request.query_params.get("outlet"):
+            qs = qs.filter(staff__user__outlet_id=request.query_params["outlet"])
+    elif u.outlet_id:
+        qs = qs.filter(staff__user__outlet_id=u.outlet_id)
+    else:
+        qs = qs.filter(staff__user=u)
+    return Response([{"id": r.pk, "staff": r.staff_id, "name": r.staff.user.name,
+                      "outlet": getattr(r.staff.user.outlet, "code", ""), "type": r.leave_type.name,
+                      "code": r.leave_type.code, "starts": r.starts, "ends": r.ends, "half_day": r.half_day,
+                      "days": r.days} for r in qs[:500]])

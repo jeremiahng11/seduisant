@@ -164,12 +164,15 @@ export function Audit() {
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 export function Outlets() {
   const qc = useQueryClient();
+  const { can } = useAuth();
+  const hq = can("outlets.manage");
   const { data = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
   const [edit, setEdit] = useState<any>(null);
   const [form, setForm] = useState<any>(null);
   return (
-    <Page title="Outlets" sub="Only HQ can add or change outlets. Each outlet has its own address, hours, rooms, staff, menu, stock and daily PIN."
-      actions={<button className="btn p" onClick={() => setForm({})}>Add outlet</button>}>
+    <Page title={hq ? "Outlets" : "My outlet"} sub={hq ? "Each outlet has its own address, hours, rooms, staff, menu, stock and daily PIN."
+      : "Update your outlet's contact details and opening hours. HQ handles the outlet's name, clock-in settings and app listing."}
+      actions={hq && <button className="btn p" onClick={() => setForm({})}>Add outlet</button>}>
       <div className="grid g2">
         {data.map((o: any) => (
           <div key={o.id} className="card col">
@@ -181,7 +184,7 @@ export function Outlets() {
         ))}
       </div>
       {edit && <HoursEditor o={edit} onClose={() => { setEdit(null); qc.invalidateQueries({ queryKey: ["outlets"] }); }} />}
-      {form && <OutletForm o={form} onClose={() => { setForm(null); qc.invalidateQueries({ queryKey: ["outlets"] }); }} />}
+      {form && <OutletForm o={form} hq={hq} onClose={() => { setForm(null); qc.invalidateQueries({ queryKey: ["outlets"] }); }} />}
     </Page>
   );
 }
@@ -276,6 +279,7 @@ export function Users() {
   const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
   const [form, setForm] = useState<any>(null);
   const [starting, setStarting] = useState(false);
+  const { data: groups = [] } = useQuery({ queryKey: ["access-groups"], queryFn: () => api("/access/groups").catch(() => []) });
   const [err, setErr] = useState<any>(null);
   const save = async () => {
     setErr(null);
@@ -315,6 +319,12 @@ export function Users() {
               {meta?.roles.filter((r: any) => r.value !== "OWNER" || me?.role === "OWNER").map((r: any) => <option key={r.value} value={r.value}>{r.label}</option>)}
             </select>
           </Field>
+          {groups.length > 0 && form.role !== "OWNER" && <Field label="Extra groups (optional)">
+            <div className="col" style={{ gap: 2 }}>{groups.map((g: any) => (
+              <label key={g.id} className="row small" style={{ gap: 6 }}>
+                <input type="checkbox" checked={(form.access_groups || []).includes(g.id)}
+                  onChange={() => setForm({ ...form, access_groups: (form.access_groups || []).includes(g.id) ? form.access_groups.filter((x: number) => x !== g.id) : [...(form.access_groups || []), g.id] })} />
+                {g.name}{g.description && <span className="muted"> · {g.description}</span>}</label>))}</div></Field>}
           <Field label="Outlet"><select className="input" value={form.outlet} onChange={(e) => setForm({ ...form, outlet: e.target.value })}>
             <option value="">HQ / all outlets</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>
           <label className="row note"><Toggle on={!!form.is_beautician} onChange={(v) => setForm({ ...form, is_beautician: v })} /><span><b>Also performs treatments</b><br /><span className="small muted">Gets her own schedule, clients and commission — sees only her own figures.</span></span></label>
@@ -399,26 +409,28 @@ export function Reports() {
   );
 }
 
-function OutletForm({ o, onClose }: { o: any; onClose: () => void }) {
+function OutletForm({ o, onClose, hq = true }: { o: any; onClose: () => void; hq?: boolean }) {
   const [d, setD] = useState<any>({ code: "", name: "", address: "", phone: "", latitude: "", longitude: "", geofence_m: 60, is_active: true, visible_in_app: true, ...o, network_ips: (o.network_ips || []).join(", ") });
   const [err, setErr] = useState<any>(null);
   const f = (k: string) => (e: any) => setD({ ...d, [k]: e.target.value });
   const save = async () => {
     setErr(null);
-    const body = { code: d.code, name: d.name, address: d.address, phone: d.phone, latitude: d.latitude || null, longitude: d.longitude || null,
-      geofence_m: Number(d.geofence_m) || 60, network_ips: String(d.network_ips).split(",").map((x) => x.trim()).filter(Boolean), is_active: d.is_active, visible_in_app: d.visible_in_app };
+    const body = hq ? { code: d.code, name: d.name, address: d.address, phone: d.phone, latitude: d.latitude || null, longitude: d.longitude || null,
+      geofence_m: Number(d.geofence_m) || 60, network_ips: String(d.network_ips).split(",").map((x) => x.trim()).filter(Boolean), is_active: d.is_active, visible_in_app: d.visible_in_app }
+      : { address: d.address, phone: d.phone, latitude: d.latitude || null, longitude: d.longitude || null };
     try { if (o.id) await api(`/outlets/${o.id}`, { method: "PATCH", body }); else await api("/outlets", { body }); onClose(); } catch (e) { setErr(e); }
   };
   return (
     <Modal title={o.id ? `Edit ${o.name}` : "Add outlet"} onClose={onClose}>
       <div className="col">
-        <div className="grid g2"><Field label="Code"><input className="input" value={d.code} onChange={f("code")} placeholder="JB" /></Field><Field label="Phone"><input className="input" value={d.phone} onChange={f("phone")} /></Field></div>
-        <Field label="Name"><input className="input" value={d.name} onChange={f("name")} /></Field>
+        <div className="grid g2"><Field label="Code"><input className="input" value={d.code} onChange={f("code")} placeholder="JB" disabled={!hq} /></Field><Field label="Phone"><input className="input" value={d.phone} onChange={f("phone")} /></Field></div>
+        <Field label="Name"><input className="input" value={d.name} onChange={f("name")} disabled={!hq} /></Field>
         <Field label="Address"><textarea className="input" rows={2} value={d.address} onChange={f("address")} /></Field>
-        <div className="grid g3"><Field label="Latitude"><input className="input" value={d.latitude ?? ""} onChange={f("latitude")} /></Field><Field label="Longitude"><input className="input" value={d.longitude ?? ""} onChange={f("longitude")} /></Field><Field label="Clock-in radius (m)"><input className="input" type="number" value={d.geofence_m} onChange={f("geofence_m")} /></Field></div>
-        <Field label="Outlet Wi-Fi public IPs (comma separated)"><input className="input" value={d.network_ips} onChange={f("network_ips")} /></Field>
-        <label className="row small b"><Toggle on={d.is_active} onChange={(v) => setD({ ...d, is_active: v })} />Open (inactive outlets take no bookings)</label>
-        <label className="row small b"><Toggle on={d.visible_in_app} onChange={(v) => setD({ ...d, visible_in_app: v })} />Shown in the client app</label>
+        <div className="grid g3"><Field label="Latitude"><input className="input" value={d.latitude ?? ""} onChange={f("latitude")} /></Field><Field label="Longitude"><input className="input" value={d.longitude ?? ""} onChange={f("longitude")} /></Field>
+          {hq && <Field label="Clock-in radius (m)"><input className="input" type="number" value={d.geofence_m} onChange={f("geofence_m")} /></Field>}</div>
+        {hq && <><Field label="Outlet Wi-Fi public IPs (comma separated)"><input className="input" value={d.network_ips} onChange={f("network_ips")} /></Field>
+          <label className="row small b"><Toggle on={d.is_active} onChange={(v) => setD({ ...d, is_active: v })} />Open (inactive outlets take no bookings)</label>
+          <label className="row small b"><Toggle on={d.visible_in_app} onChange={(v) => setD({ ...d, visible_in_app: v })} />Shown in the client app</label></>}
         <ErrorText error={err} />
         <button className="btn p" onClick={save} style={{ justifyContent: "center" }}>Save outlet</button>
         <p className="small muted">Changes are recorded in the audit trail.</p>

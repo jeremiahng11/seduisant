@@ -19,7 +19,7 @@ from core import audit, currency, mfa, pins
 from core.notify import notify
 from core.cache import PublicCacheMixin, bump
 from core.errors import BusinessError
-from core.models import (AuditLog, Closure, DailyPin, Notification, OperatingHours, OtpCode, Outlet, PinRequest,
+from core.models import (AccessGroup, AuditLog, Closure, DailyPin, Notification, OperatingHours, OtpCode, Outlet, PinRequest,
                          Role, Room, SystemSetting, User)
 from core.permissions import CAPS, HasCap, IsInternal, ROLE_CAPS, caps_for
 
@@ -378,10 +378,27 @@ class OutletViewSet(PublicCacheMixin, viewsets.ModelViewSet):
         u = self.request.user
         return OutletSerializer if u.is_authenticated and u.is_internal else OutletPublicSerializer
 
+    # What an outlet manager may change at her own outlet. Not: code, name, app visibility, active, and the
+    # clock-in controls (GPS radius, outlet network), which stay with HQ.
+    MANAGER_FIELDS = {"address", "phone", "latitude", "longitude", "slot_minutes", "buffer_minutes",
+                      "max_app_bookings_per_day"}
+
     def get_permissions(self):
         if self.action in ("list", "retrieve"):
             return [AllowAny()]
+        if self.action in ("update", "partial_update", "set_hours"):
+            return [HasCap.of("outlets.manage", "outlet.settings")()]
         return [HasCap.of("outlets.manage")()]
+
+    def _own_outlet_only(self, outlet, fields=()):
+        u = self.request.user
+        if u.has_cap("outlets.manage"):
+            return
+        if outlet.pk != u.outlet_id:
+            raise BusinessError("forbidden", "You can only change your own outlet.", 403)
+        blocked = set(fields) - self.MANAGER_FIELDS
+        if blocked:
+            raise BusinessError("forbidden", "Only HQ can change: " + ", ".join(sorted(blocked)), 403)
 
     def perform_create(self, serializer):
         super().perform_create(serializer)
@@ -389,6 +406,7 @@ class OutletViewSet(PublicCacheMixin, viewsets.ModelViewSet):
                   after=serializer.data)
 
     def perform_update(self, serializer):
+        self._own_outlet_only(serializer.instance, serializer.validated_data.keys())
         before = OutletSerializer(serializer.instance).data
         super().perform_update(serializer)
         audit.log("outlet.update", outlet=serializer.instance, entity="Outlet", entity_id=serializer.instance.pk,
@@ -401,6 +419,7 @@ class OutletViewSet(PublicCacheMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["put"], url_path="hours")
     def set_hours(self, request, pk=None):
         outlet = self.get_object()
+        self._own_outlet_only(outlet)
         for row in request.data:
             OperatingHours.objects.update_or_create(outlet=outlet, weekday=row["weekday"], defaults={
                 k: row.get(k) for k in ("is_open", "opens", "closes", "break_start", "break_end",
@@ -418,12 +437,14 @@ class UserSerializer(serializers.ModelSerializer):
     is_beautician = serializers.BooleanField(source="staff_profile.is_beautician", required=False)
     password = serializers.CharField(write_only=True, required=False, min_length=8)
     staff_id = serializers.IntegerField(source="staff_profile.id", read_only=True, default=None)
+    access_groups = serializers.PrimaryKeyRelatedField(many=True, required=False,
+                                                       queryset=AccessGroup.objects.all())
     leave_entitlements = serializers.ListField(child=serializers.DictField(), write_only=True, required=False)
 
     class Meta:
         model = User
         fields = ["id", "name", "phone", "email", "staff_code", "role", "outlet", "is_active", "extra_caps",
-                  "revoked_caps", "caps", "is_beautician", "password", "staff_id", "leave_entitlements", "mfa_enabled"]
+                  "revoked_caps", "caps", "is_beautician", "password", "staff_id", "leave_entitlements", "mfa_enabled", "access_groups"]
         read_only_fields = ["mfa_enabled"]
 
     def get_caps(self, u):
@@ -438,6 +459,15 @@ class UserSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Only the Owner can grant payroll access")
         return v
 
+    def validate_access_groups(self, groups):
+        from core.permissions import OWNER_ONLY_GRANT
+        old = set(self.instance.access_groups.all()) if self.instance else set()
+        changed = set(groups) ^ old
+        if any(set(g.caps or []) & OWNER_ONLY_GRANT for g in changed) and self.context["request"].user.role != Role.OWNER:
+            raise serializers.ValidationError("Only the Owner can add people to (or remove them from) a group with "
+                                              "salary / payroll access")
+        return groups
+
     def validate(self, data):
         if data.get("role") == Role.ACCOUNTS and {"payroll.view", "payroll.manage"} & set(data.get("extra_caps", [])):
             raise serializers.ValidationError("Accounts can never be given salary or payroll access")
@@ -451,7 +481,10 @@ class UserSerializer(serializers.ModelSerializer):
         data["phone"] = normalise_phone(data["phone"])
         password = data.pop("password", None)
         ents = data.pop("leave_entitlements", None)
+        groups = data.pop("access_groups", None)
         user = User.objects.create_user(data.pop("phone"), password, **data)
+        if groups:
+            user.access_groups.set(groups)
         if password and user.is_internal:
             set_starting_password(user, password)          # they choose their own at first sign-in
             user.save()
@@ -463,7 +496,7 @@ class UserSerializer(serializers.ModelSerializer):
                 wf.set_entitlements(sp, timezone.localdate().year, ents, by=self.context["request"].user)
         audit.log("user.create", entity="User", entity_id=user.pk,
                   after={"name": user.name, "phone": user.phone, "role": user.role, "outlet": user.outlet_id,
-                         "password_set": bool(password)})
+                         "password_set": bool(password), "groups": [g.name for g in groups or []]})
         return user
 
     def update(self, user, data):
@@ -476,7 +509,8 @@ class UserSerializer(serializers.ModelSerializer):
         if pw_changed:
             set_starting_password(user, data.pop("password"))    # they choose their own at next sign-in
         before = {"name": user.name, "phone": user.phone, "role": user.role, "outlet": user.outlet_id,
-                  "extra": user.extra_caps, "revoked": user.revoked_caps, "active": user.is_active}
+                  "extra": user.extra_caps, "revoked": user.revoked_caps, "active": user.is_active,
+                  "groups": sorted(user.access_groups.values_list("name", flat=True))}
         user = super().update(user, data)
         if sp is not None and hasattr(user, "staff_profile"):
             user.staff_profile.is_beautician = sp.get("is_beautician", user.staff_profile.is_beautician)
@@ -484,6 +518,7 @@ class UserSerializer(serializers.ModelSerializer):
         audit.log("user.update", entity="User", entity_id=user.pk, before=before,
                   after={"name": user.name, "phone": user.phone, "role": user.role, "outlet": user.outlet_id,
                          "extra": user.extra_caps, "revoked": user.revoked_caps, "active": user.is_active,
+                         "groups": sorted(user.access_groups.values_list("name", flat=True)),
                          "password_changed": pw_changed})
         if pw_changed:
             audit.log("auth.password_reset_by_admin", entity="User", entity_id=user.pk, after={"user": user.name})

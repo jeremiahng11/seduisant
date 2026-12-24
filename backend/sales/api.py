@@ -58,16 +58,28 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
                 _Q(status=Invoice.Status.PAID) | _Q(status__in=[Invoice.Status.UNPAID, Invoice.Status.VOID], sent_at__isnull=False))
         if u.has_cap("bookings.all") or u.has_cap("reports.group"):
             return qs
-        if u.has_cap("sales.pos"):
+        if u.has_cap("bookings.outlet") and u.outlet_id:
             return qs.filter(outlet_id=u.outlet_id)
+        if u.has_cap("sales.pos") or u.has_cap("invoices.create"):
+            # beauticians and HQ staff without outlet access: the invoices they made, and their own clients'
+            from django.db.models import Q as _Q
+            sp = getattr(u, "staff_profile", None)
+            mine = _Q(created_by=u)
+            if sp is not None:
+                mine |= _Q(client__consultant=sp) | _Q(lines__credits__staff=sp)
+            return qs.filter(mine).distinct()
         raise BusinessError("forbidden", "No access", 403)
 
     def create(self, request):
-        """POS sale. Prices are checked against each item's approved range."""
-        request.user.require("sales.pos")
+        """New invoice (or desk sale). Prices are checked against each item's approved range."""
+        if not (request.user.has_cap("invoices.create") or request.user.has_cap("sales.pos")):
+            raise BusinessError("forbidden", "You don't have access to invoicing. Ask HQ (Access control).", 403)
         d = request.data
-        outlet = Outlet.objects.get(pk=d.get("outlet") or request.user.outlet_id)
-        if not request.user.has_cap("bookings.all") and outlet.pk != request.user.outlet_id:
+        outlet = Outlet.objects.filter(pk=d.get("outlet") or request.user.outlet_id).first()
+        if outlet is None:
+            raise BusinessError("outlet_required", "Choose the outlet this invoice is from.")
+        # outlet staff invoice for their own outlet; HQ staff (no outlet) for any outlet
+        if request.user.outlet_id and not request.user.has_cap("bookings.all") and outlet.pk != request.user.outlet_id:
             raise BusinessError("forbidden", "Not your outlet", 403)
         client = Client.objects.filter(pk=d.get("client")).first()
         due = None
@@ -90,7 +102,7 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
         resp["Content-Disposition"] = f'attachment; filename="Seduisant_{inv.code}.pdf"'
         return resp
 
-    @action(detail=True, methods=["post"], permission_classes=[HasCap.of("sales.pos")])
+    @action(detail=True, methods=["post"], permission_classes=[HasCap.of("invoices.create", "sales.pos")])
     def send(self, request, pk=None):
         """Put the invoice in the client's app and notify her."""
         from django.utils import timezone

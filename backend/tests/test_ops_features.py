@@ -165,8 +165,16 @@ def test_staff_cannot_delete_roster_shift_but_manager_can(api, manager, cindy):
     assert api(manager).delete(f"/api/shifts/{s.pk}").status_code == 204
 
 
-def test_only_hq_manages_outlets(api, manager, hq, jb):
-    assert api(manager).patch(f"/api/outlets/{jb.pk}", {"phone": "1"}, format="json").status_code == 403
+def test_manager_edits_own_outlet_details_only(api, manager, hq, jb):
+    from core.models import Outlet
+    own = Outlet.objects.get(pk=manager.outlet_id)
+    other = Outlet.objects.exclude(pk=own.pk).first()
+    assert api(manager).patch(f"/api/outlets/{own.pk}", {"phone": "+6071111111"}, format="json").status_code == 200
+    assert api(manager).put(f"/api/outlets/{own.pk}/hours", [{"weekday": 6, "is_open": False}], format="json").status_code == 200
+    for field, value in (("code", "ZZ"), ("geofence_m", 5000), ("visible_in_app", False), ("is_active", False)):
+        assert api(manager).patch(f"/api/outlets/{own.pk}", {field: value}, format="json").status_code == 403, field
+    assert api(manager).patch(f"/api/outlets/{other.pk}", {"phone": "1"}, format="json").status_code in (403, 404)
+    assert api(manager).post("/api/outlets", {"code": "NEW", "name": "x", "address": "y"}, format="json").status_code == 403
     assert api(hq).patch(f"/api/outlets/{jb.pk}", {"phone": "+6071234567"}, format="json").status_code == 200
 
 

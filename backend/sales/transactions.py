@@ -51,7 +51,7 @@ def _scope(user):
         return Q(invoice__client__user=user)
     if user.has_cap("reports.group") or user.has_cap("bookings.all"):
         return Q()
-    if (user.has_cap("sales.pos") or user.has_cap("bookings.outlet")) and user.outlet_id:
+    if user.has_cap("bookings.outlet") and user.outlet_id:      # outlet desk / manager; not every staff member
         return Q(invoice__outlet_id=user.outlet_id)
     raise BusinessError("forbidden", "You don't have access to transactions", 403)
 

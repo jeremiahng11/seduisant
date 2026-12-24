@@ -10,6 +10,7 @@ from bookings import api as bookings
 from catalog import api as catalog
 from compensation import api as comp
 from core import api as core
+from core import access_api as access
 from people import api as people
 from sales import api as sales
 from workforce import api as wf
@@ -17,6 +18,7 @@ from workforce import api as wf
 r = DefaultRouter(trailing_slash=False)
 r.register("outlets", core.OutletViewSet, basename="outlet")
 r.register("users", core.UserViewSet, basename="user")
+r.register("access/groups", access.GroupViewSet, basename="access-group")
 r.register("pin-requests", core.PinRequestViewSet, basename="pinrequest")
 r.register("notifications", core.NotificationViewSet, basename="notification")
 r.register("audit", core.AuditViewSet, basename="audit")
@@ -61,6 +63,11 @@ api = [
     path("me", core.me),
     path("me/client", people.my_profile),
     path("legacy-bookings", people.legacy_bookings),
+    path("team-leave", wf.team_leave),
+    path("access/features", access.features),
+    path("access/roles/<str:role>", access.set_role),
+    path("access/users/<int:user_id>", access.check_user),
+    path("access/who", access.who_has),
     path("me/transactions", tx.my_transactions),
     path("transactions", tx.transactions),
     path("dashboard", core.dashboard),
