@@ -19,7 +19,7 @@ from core import audit, currency, mfa, pins
 from core.notify import notify
 from core.cache import PublicCacheMixin, bump
 from core.errors import BusinessError
-from core.models import (AccessGroup, AuditLog, Closure, DailyPin, Notification, OperatingHours, OtpCode, Outlet, PinRequest,
+from core.models import (AccessGroup, AuditLog, PhoneHistory, Closure, DailyPin, Notification, OperatingHours, OtpCode, Outlet, PinRequest,
                          Role, Room, SystemSetting, User)
 from core.permissions import CAPS, HasCap, IsInternal, ROLE_CAPS, caps_for
 
@@ -158,6 +158,46 @@ def otp_verify(request):
 
 MIN_PASSWORD = 8
 LOCK_AFTER, LOCK_FOR = 5, timedelta(minutes=15)
+
+
+def change_login_phone(user, raw, by):
+    """Change the mobile number someone signs in with (staff or client). Their password and authenticator stay the
+    same; the old number stops working. If a client was using the number, she keeps it only as a contact number
+    (staff) or the change is refused (client). Audited, and the person is told in the app."""
+    from core.notify import notify
+    new = normalise_phone(raw or "")
+    if not 10 <= len(new) <= 16:
+        raise BusinessError("bad_phone", "Enter a valid mobile number, e.g. 012-345 6789.")
+    if new == user.phone:
+        raise BusinessError("same_phone", "That's already their number.")
+    if user.role == Role.OWNER and by.role != Role.OWNER:
+        raise BusinessError("owner_only", "Only the Owner can change the Owner's number.", 403)
+    clash = User.objects.filter(phone=new).exclude(pk=user.pk).first()
+    if clash and (clash.is_internal or not user.is_internal):
+        who = f"{clash.name}" + (f" (client {clash.client.code})" if hasattr(clash, "client") else "")
+        raise BusinessError("phone_taken", f"{new} is already used to sign in by {who}.")
+    note = ""
+    if clash:      # a client registered with this staff member's new number: she keeps it as a contact number
+        from people.models import Client
+        clash.phone = f"~{clash.client.code}"[:20] if hasattr(clash, "client") else f"~c{clash.pk}"
+        clash.save(update_fields=["phone"])
+        if hasattr(clash, "client") and not clash.client.contact_phone:
+            Client.objects.filter(pk=clash.client.pk).update(contact_phone=new)
+        note = f"{clash.name} (client) also used this number; she keeps it as a contact number."
+    old = user.phone
+    user.phone = new
+    user.save(update_fields=["phone"])
+    if not old.startswith("~"):
+        PhoneHistory.objects.create(user=user, phone=old, changed_by=by)
+    if not user.is_internal and hasattr(user, "client") and user.client.contact_phone in (new, old):
+        from people.models import Client
+        Client.objects.filter(pk=user.client.pk).update(contact_phone="")
+    audit.log("user.phone_change" if user.is_internal else "client.phone_change", actor=by, entity="User",
+              entity_id=user.pk, outlet=getattr(user, "outlet_id", None), before={"phone": old},
+              after={"phone": new, "user": user.name, "note": note})
+    notify(user, "account", "Your sign-in number changed",
+           f"From now on, sign in with {new}. Your password stays the same. If you didn't ask for this, tell HQ.")
+    return note
 
 
 STARTING_PASSWORD_DAYS = 7
@@ -441,11 +481,18 @@ class UserSerializer(serializers.ModelSerializer):
                                                        queryset=AccessGroup.objects.all())
     leave_entitlements = serializers.ListField(child=serializers.DictField(), write_only=True, required=False)
 
+    previous_phones = serializers.SerializerMethodField()
+
+    def get_previous_phones(self, u):
+        return [{"phone": h.phone, "used_until": h.used_until, "changed_by": getattr(h.changed_by, "name", "")}
+                for h in u.phone_history.select_related("changed_by")]
+
     class Meta:
         model = User
         fields = ["id", "name", "phone", "email", "staff_code", "role", "outlet", "is_active", "extra_caps",
-                  "revoked_caps", "caps", "is_beautician", "password", "staff_id", "leave_entitlements", "mfa_enabled", "access_groups"]
+                  "revoked_caps", "caps", "is_beautician", "password", "staff_id", "leave_entitlements", "mfa_enabled", "access_groups", "previous_phones"]
         read_only_fields = ["mfa_enabled"]
+        extra_kwargs = {"phone": {"validators": []}}     # checked (after tidying the number) in validate / change
 
     def get_caps(self, u):
         return sorted(caps_for(u))
@@ -469,6 +516,10 @@ class UserSerializer(serializers.ModelSerializer):
         return groups
 
     def validate(self, data):
+        if self.instance is None and data.get("phone"):
+            p = normalise_phone(data["phone"])
+            if User.objects.filter(phone=p).exists():
+                raise serializers.ValidationError({"phone": f"{p} is already used to sign in by someone else."})
         if data.get("role") == Role.OWNER and self.context["request"].user.role != Role.OWNER:
             raise serializers.ValidationError("Only the Owner can create another Owner")
         return data
@@ -509,6 +560,10 @@ class UserSerializer(serializers.ModelSerializer):
         before = {"name": user.name, "phone": user.phone, "role": user.role, "outlet": user.outlet_id,
                   "extra": user.extra_caps, "revoked": user.revoked_caps, "active": user.is_active,
                   "groups": sorted(user.access_groups.values_list("name", flat=True))}
+        if "phone" in data:
+            new_phone = data.pop("phone")
+            if normalise_phone(new_phone or "") != user.phone:
+                change_login_phone(user, new_phone, self.context["request"].user)
         user = super().update(user, data)
         if sp is not None and hasattr(user, "staff_profile"):
             user.staff_profile.is_beautician = sp.get("is_beautician", user.staff_profile.is_beautician)

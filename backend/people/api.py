@@ -62,6 +62,7 @@ class StaffViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upda
 class ClientSerializer(serializers.ModelSerializer):
     name = serializers.CharField(source="user.name")
     phone = serializers.SerializerMethodField()
+    previous_phones = serializers.SerializerMethodField()
     consultant_name = serializers.CharField(source="consultant.user.name", default=None, read_only=True)
     relationship = serializers.SerializerMethodField()
     has_app_login = serializers.SerializerMethodField()
@@ -70,12 +71,16 @@ class ClientSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Client
-        fields = ["id", "code", "name", "phone", "has_app_login", "has_password", "tier", "home_outlet", "consultant", "consultant_name",
+        fields = ["id", "code", "name", "phone", "previous_phones", "has_app_login", "has_password", "tier", "home_outlet", "consultant", "consultant_name",
                   "wallet_balance", "points", "skin_notes", "marketing_consent", "relationship", "membership_no",
                   "date_of_birth", "source", "first_visit", "legacy_consultant", "outstanding", "products_owed",
                   "legacy_code", "gender", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid"]
         read_only_fields = ["wallet_balance", "points", "outstanding", "legacy_consultant", "membership_no",
                             "legacy_code", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid"]
+
+    def get_previous_phones(self, c):
+        return [{"phone": h.phone, "used_until": h.used_until, "changed_by": getattr(h.changed_by, "name", "")}
+                for h in c.user.phone_history.all()]
 
     def get_phone(self, c):
         u = self.context["request"].user
@@ -111,7 +116,10 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
 
     def get_queryset(self):
         u = self.request.user
-        qs = Client.objects.select_related("user", "consultant__user").prefetch_related("products_owed")
+        from django.db.models import Prefetch
+        from core.models import PhoneHistory
+        qs = Client.objects.select_related("user", "consultant__user").prefetch_related(
+            "products_owed", Prefetch("user__phone_history", queryset=PhoneHistory.objects.select_related("changed_by")))
         if u.has_cap("bookings.all") or u.has_cap("reports.group"):
             pass
         elif u.has_cap("bookings.outlet"):
@@ -127,7 +135,7 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
                 digits = "".join(ch for ch in q if ch.isdigit())
                 if len(digits) >= 8:
                     phone = normalise_phone(q)
-                    exact |= Q(user__phone=phone) | Q(contact_phone=phone)
+                    exact |= Q(user__phone=phone) | Q(contact_phone=phone) | Q(user__phone_history__phone=phone)
                 outlet = (Q(home_outlet_id=u.outlet_id) | Q(appointments__outlet_id=u.outlet_id)) if u.outlet_id else Q(pk=None)
                 qs = qs.filter(own | outlet | exact).distinct()
             else:
@@ -141,7 +149,8 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         q = self.request.query_params.get("q")
         if q:
             qs = qs.filter(Q(user__name__icontains=q) | Q(user__phone__icontains=q) | Q(contact_phone__icontains=q)
-                           | Q(code__iexact=q) | Q(membership_no__iexact=q) | Q(legacy_code__icontains=q))
+                           | Q(user__phone_history__phone__icontains=q)
+                           | Q(code__iexact=q) | Q(membership_no__iexact=q) | Q(legacy_code__icontains=q)).distinct()
         if self.request.query_params.get("has") == "owed":
             qs = qs.filter(products_owed__status="ACTIVE").distinct()
         elif self.request.query_params.get("has") == "outstanding":
@@ -174,6 +183,16 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         rows = list(qs.order_by("-at", "-id")[(page - 1) * 50: page * 50 + 1])
         return Response({"counts": counts, "labels": dict(LegacyRecord.Kind.choices), "page": page,
                          "has_more": len(rows) > 50, "results": LegacyRecordSerializer(rows[:50], many=True).data})
+
+    @action(detail=True, methods=["post"], url_path="change-phone",
+            permission_classes=[HasCap.of("bookings.outlet", "bookings.all")])
+    def change_phone(self, request, pk=None):
+        """The client has a new mobile number: she signs in with it from now on (same password)."""
+        from core.api import change_login_phone
+        c = self.get_object()
+        change_login_phone(c.user, request.data.get("phone"), request.user)
+        c.refresh_from_db()
+        return Response(ClientSerializer(c, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="set-password",
             permission_classes=[HasCap.of("bookings.outlet", "bookings.all")])

@@ -310,7 +310,11 @@ export function Users() {
       {form && (
         <Drawer title={form.id ? "Edit user" : "Add internal user"} onClose={() => setForm(null)}>
           <Field label="Full name"><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
-          <Field label="Mobile (login + OTP)"><input className="input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} disabled={!!form.id} /></Field>
+          <Field label="Mobile number (used to sign in)"><input className="input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })}
+            disabled={form.role === "OWNER" && me?.role !== "OWNER"} /></Field>
+          {form.id && <div className="small muted" style={{ marginTop: -8 }}>Changing it changes the number they sign in with. Their password and authenticator stay the same, and they get a notice in the app.</div>}
+          {form.previous_phones?.length > 0 && <div className="note small"><b>Numbers used before</b>{form.previous_phones.map((p: any, i: number) => (
+            <div key={i}>{p.phone} <span className="muted">· until {fmtDateTime(p.used_until)}{p.changed_by && ` · changed by ${p.changed_by}`}</span></div>))}</div>}
           <Field label={form.id ? "Set a new temporary password (optional)" : "Starting password"}>
             <input className="input" type="password" autoComplete="new-password" value={form.password || ""} onChange={(e) => setForm({ ...form, password: e.target.value || undefined })} /></Field>
           <div className="small muted" style={{ marginTop: -8 }}>They must choose their own at the next sign-in. It stops working after 7 days if unused.</div>
