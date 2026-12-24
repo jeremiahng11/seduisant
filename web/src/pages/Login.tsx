@@ -13,7 +13,10 @@ export default function Login() {
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
-  const [step, setStep] = useState<"phone" | "code" | "setup">("phone");
+  const [step, setStep] = useState<"phone" | "code" | "newpw" | "setup">("phone");
+  const [change, setChange] = useState<any>(null);
+  const [newPw, setNewPw] = useState("");
+  const [newPw2, setNewPw2] = useState("");
   const [method, setMethod] = useState<Method>("sms");
   const [devCode, setDevCode] = useState<string | null>(null);
   const [setup, setSetup] = useState<any>(null);
@@ -42,13 +45,26 @@ export default function Login() {
     setErr(null); setBusy(true);
     try {
       const r = await api("/auth/otp/verify", { body: { phone, code, password, console: true } });
-      if (r.mfa_setup_required) {
-        setSetup(r); setCode(""); setStep("setup");
-        setQr(await QRCode.toDataURL(r.otpauth, { margin: 1, width: 220 }));
-        return;
-      }
-      finish(r);
+      await next(r);
     } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  // after each step: choose your own password, then set up the authenticator, then you're in
+  const next = async (r: any) => {
+    if (r.password_change_required) { setChange(r); setNewPw(""); setNewPw2(""); setStep("newpw"); return; }
+    if (r.mfa_setup_required) {
+      setSetup(r); setCode(""); setStep("setup");
+      setQr(await QRCode.toDataURL(r.otpauth, { margin: 1, width: 220 }));
+      return;
+    }
+    finish(r);
+  };
+  const choose = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(null);
+    if (newPw !== newPw2) { setErr(new Error("The two passwords don't match.")); return; }
+    setBusy(true);
+    try { await next(await api("/auth/staff/new-password", { body: { change_token: change.change_token, new_password: newPw } })); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
   };
   const confirm = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,7 +72,7 @@ export default function Login() {
     try { finish(await api("/auth/mfa/confirm", { body: { setup_token: setup.setup_token, code } })); }
     catch (e) { setErr(e); } finally { setBusy(false); }
   };
-  const submit = step === "phone" ? send : step === "code" ? verify : confirm;
+  const submit = step === "phone" ? send : step === "code" ? verify : step === "newpw" ? choose : confirm;
 
   return (
     <div className="login">
@@ -71,7 +87,21 @@ export default function Login() {
       </div>
       <div className="form">
         <form className="card" style={{ width: 420, padding: 32, display: "flex", flexDirection: "column", gap: 16 }} onSubmit={submit}>
-          {step === "setup" ? (
+          {step === "newpw" ? (
+            <>
+              <div>
+                <h2 style={{ fontSize: 24 }}>Choose your own password</h2>
+                <p className="muted" style={{ marginTop: 4 }}>Welcome{change?.name ? `, ${change.name}` : ""}. The password you were given only works once. Choose one only you know: at least 8 characters, letters and numbers.</p>
+              </div>
+              <Field label="New password">
+                <input className="input" type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} autoComplete="new-password" minLength={8} required autoFocus />
+              </Field>
+              <Field label="Type it again">
+                <input className="input" type="password" value={newPw2} onChange={(e) => setNewPw2(e.target.value)} autoComplete="new-password" minLength={8} required />
+              </Field>
+              <div className="small muted">Next you'll set up an authenticator app on your phone.</div>
+            </>
+          ) : step === "setup" ? (
             <>
               <div>
                 <h2 style={{ fontSize: 24 }}>Set up your authenticator</h2>
@@ -114,7 +144,7 @@ export default function Login() {
           )}
           <ErrorText error={err} />
           <button className="btn p" style={{ justifyContent: "center", padding: 12 }} disabled={busy}>
-            {step === "phone" ? "Continue" : step === "setup" ? "Turn on & sign in" : "Sign in securely"}
+            {step === "phone" ? "Continue" : step === "setup" ? "Turn on & sign in" : step === "newpw" ? "Save password" : "Sign in securely"}
           </button>
           {step !== "phone" && <button type="button" className="btn" style={{ justifyContent: "center" }} onClick={() => { setStep("phone"); setErr(null); }}>Use a different number</button>}
         </form>

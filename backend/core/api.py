@@ -4,6 +4,7 @@ import secrets
 from datetime import timedelta
 
 from django.conf import settings
+from django.core import signing
 from django.core.cache import cache
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
@@ -106,14 +107,34 @@ def otp_verify(request):
             raise BusinessError("no_staff_account", "No staff account uses this number. Ask HQ to add you in Users & roles.", 403)
         if not user.is_active:
             raise BusinessError("inactive", "This account is disabled", 403)
+        now = timezone.now()
+        if user.locked_until and user.locked_until > now:
+            mins = max(1, int((user.locked_until - now).total_seconds() // 60) + 1)
+            raise BusinessError("locked", f"Too many wrong passwords. Try again in {mins} minutes, or ask HQ to reset it.", 429)
         if not user.has_usable_password() or not user.check_password(request.data.get("password", "")):
+            if user.has_usable_password():
+                user.failed_logins += 1
+                if user.failed_logins >= LOCK_AFTER:
+                    user.failed_logins, user.locked_until = 0, now + LOCK_FOR
+                    audit.log("auth.locked", actor=user, entity="User", entity_id=user.pk)
+                user.save(update_fields=["failed_logins", "locked_until"])
             raise BusinessError("password_wrong", "Wrong password", 401)
+        if user.failed_logins or user.locked_until:
+            user.failed_logins, user.locked_until = 0, None
+            user.save(update_fields=["failed_logins", "locked_until"])
+        if user.must_change_password and user.password_expires_at and user.password_expires_at < now:
+            audit.log("auth.starting_password_expired", actor=user, entity="User", entity_id=user.pk)
+            raise BusinessError("password_expired", "Your starting password has expired. Ask HQ to give you a new one.", 401)
         if user.mfa_enabled:
             if not mfa.verify(user, code):
                 raise BusinessError("mfa_wrong", "That authenticator code didn't match. Use the newest 6-digit code.", 401)
+            if user.must_change_password:
+                return _new_password_required(user, mfa_ok=True)
             return _tokens(user)
         if mfa.sms_available():
             _check_sms_code(phone, code)
+        if user.must_change_password:
+            return _new_password_required(user, mfa_ok=False)
         if mfa.required_for(user):
             audit.log("mfa.setup_started", actor=user, outlet=user.outlet_id, entity="User", entity_id=user.pk)
             return Response(mfa.start_setup(user))
@@ -137,6 +158,27 @@ def otp_verify(request):
 
 MIN_PASSWORD = 8
 LOCK_AFTER, LOCK_FOR = 5, timedelta(minutes=15)
+
+
+STARTING_PASSWORD_DAYS = 7
+NEW_PW_SALT, NEW_PW_MAX_AGE = "staff-new-password", 900
+
+
+def set_starting_password(user, raw=None, hashed=None, days=STARTING_PASSWORD_DAYS):
+    """A password HQ gives someone: it must be changed at first sign-in and stops working after `days`."""
+    if hashed:
+        user.password = hashed
+    else:
+        user.set_password(raw)
+    user.must_change_password = True
+    user.password_expires_at = timezone.now() + timedelta(days=days)
+    user.failed_logins, user.locked_until = 0, None
+
+
+def _new_password_required(user, mfa_ok):
+    """Sign-in step: the person must choose their own password before going further."""
+    token = signing.dumps({"u": user.pk, "m": mfa_ok, "p": user.password[-16:]}, salt=NEW_PW_SALT)
+    return Response({"password_change_required": True, "change_token": token, "name": user.name})
 
 
 def check_new_password(pw, user=None):
@@ -215,10 +257,36 @@ def change_password(request):
     if u.has_usable_password() and u.check_password(pw):
         raise BusinessError("same_password", "Choose a password different from the current one.")
     u.set_password(pw)
-    u.must_change_password = False
-    u.save(update_fields=["password", "must_change_password"])
+    u.must_change_password, u.password_expires_at = False, None
+    u.save(update_fields=["password", "must_change_password", "password_expires_at"])
     audit.log("auth.password_change", actor=u, entity="User", entity_id=u.pk)
     return Response(MeSerializer(u).data)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([OtpThrottle])
+def staff_new_password(request):
+    """Staff first sign-in (or after HQ set a password): choose your own password, then set up the authenticator."""
+    try:
+        data = signing.loads(request.data.get("change_token", ""), salt=NEW_PW_SALT, max_age=NEW_PW_MAX_AGE)
+    except signing.BadSignature:
+        raise BusinessError("token_expired", "This step timed out. Sign in again.", 401)
+    user = User.objects.filter(pk=data.get("u"), is_active=True).first()
+    if user is None or not user.must_change_password or user.password[-16:] != data.get("p"):
+        raise BusinessError("token_expired", "This step timed out. Sign in again.", 401)
+    pw = check_new_password(request.data.get("new_password"), user)
+    if user.check_password(pw):
+        raise BusinessError("same_password", "Choose a password different from the starting one.")
+    user.set_password(pw)
+    user.must_change_password, user.password_expires_at = False, None
+    user.save(update_fields=["password", "must_change_password", "password_expires_at"])
+    audit.log("auth.password_change", actor=user, outlet=user.outlet_id, entity="User", entity_id=user.pk,
+              after={"via": "first sign-in"})
+    if not data.get("m") and mfa.required_for(user):
+        audit.log("mfa.setup_started", actor=user, outlet=user.outlet_id, entity="User", entity_id=user.pk)
+        return Response(mfa.start_setup(user))
+    return _tokens(user)
 
 
 @api_view(["POST"])
@@ -384,6 +452,9 @@ class UserSerializer(serializers.ModelSerializer):
         password = data.pop("password", None)
         ents = data.pop("leave_entitlements", None)
         user = User.objects.create_user(data.pop("phone"), password, **data)
+        if password and user.is_internal:
+            set_starting_password(user, password)          # they choose their own at first sign-in
+            user.save()
         if user.role != Role.CLIENT:
             from workforce import services as wf
             sp = StaffProfile.objects.create(user=user, is_beautician=beautician)
@@ -403,7 +474,7 @@ class UserSerializer(serializers.ModelSerializer):
             wf.set_entitlements(user.staff_profile, timezone.localdate().year, ents, by=self.context["request"].user)
         pw_changed = bool(data.get("password"))
         if pw_changed:
-            user.set_password(data.pop("password"))
+            set_starting_password(user, data.pop("password"))    # they choose their own at next sign-in
         before = {"name": user.name, "phone": user.phone, "role": user.role, "outlet": user.outlet_id,
                   "extra": user.extra_caps, "revoked": user.revoked_caps, "active": user.is_active}
         user = super().update(user, data)
@@ -427,6 +498,39 @@ class UserViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         return User.objects.exclude(role=Role.CLIENT).select_related("staff_profile", "outlet").order_by("name")
+
+    @action(detail=False, methods=["get", "post"], url_path="starting-password")
+    def starting_password(self, request):
+        """Staff who haven't activated their account yet (never set up the authenticator). Active users, the Owner
+        and the person doing this are never touched. GET lists them; POST {password, user_ids?} gives them all (or
+        the chosen ones) one starting password: changed at first sign-in, then the authenticator is set up; it stops
+        working after 7 days. Owner and HQ Admin only."""
+        if request.user.role not in (Role.OWNER, Role.HQ_ADMIN):
+            raise BusinessError("forbidden", "Only the Owner or HQ Admin can set starting passwords.", 403)
+        qs = User.objects.filter(is_active=True, mfa_enabled=False).exclude(role__in=[Role.CLIENT, Role.OWNER]) \
+            .exclude(pk=request.user.pk).select_related("outlet").order_by("outlet__code", "name")
+        if request.method == "GET":
+            now = timezone.now()
+            return Response([{"id": u.pk, "name": u.name, "phone": u.phone, "role": u.role,
+                              "outlet": getattr(u.outlet, "code", ""), "staff_code": u.staff_code,
+                              "starting_password": u.must_change_password, "expires_at": u.password_expires_at,
+                              "expired": bool(u.password_expires_at and u.password_expires_at < now)} for u in qs])
+        ids = request.data.get("user_ids")
+        if ids:
+            qs = qs.filter(pk__in=ids)
+        users = list(qs)
+        if not users:
+            raise BusinessError("nobody", "Everyone selected has already activated their account.")
+        from django.contrib.auth.hashers import make_password
+        hashed = make_password(check_new_password(request.data.get("password")))   # hashed once: quick for everyone
+        for u in users:
+            set_starting_password(u, hashed=hashed)
+        User.objects.bulk_update(users, ["password", "must_change_password", "password_expires_at", "failed_logins",
+                                         "locked_until"])
+        audit.log("auth.starting_password_set", entity="User", entity_id="many",
+                  after={"count": len(users), "days": STARTING_PASSWORD_DAYS,
+                         "users": [f"{u.staff_code or u.pk} {u.name}" for u in users]})
+        return Response({"updated": len(users), "expires_at": users[0].password_expires_at})
 
     @action(detail=True, methods=["post"], url_path="reset-mfa")
     def reset_mfa(self, request, pk=None):

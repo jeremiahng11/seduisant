@@ -108,7 +108,8 @@ def build(old_names=()):
          "name and details on the same row, so those clients are linked to her automatically.", False),
         ("5. Salaries are imported only when the Owner uploads the file; they are kept away from everyone else.", False),
         ("6. Upload the file in the console under Import Data (left menu). You'll see a preview before anything is saved.", False),
-        ("7. Each new staff member gets a temporary password shown once after the import. At first sign-in they set "
+        ("7. Each new staff member gets a temporary password shown once after the import (or HQ sets one starting "
+         "password for everyone in Users & roles). At first sign-in they choose their own password, then set "
          "up an authenticator app (Google/Microsoft Authenticator).", False),
         ("", False),
         ("Roles: HQ Admin (all outlets) · HR Admin (leave, entitlements, extra hours) · Outlet Manager (own outlet) · "
@@ -227,6 +228,9 @@ def import_staff(raw, by, report):
             else:
                 temp = secrets.token_urlsafe(9)
                 user = User.objects.create_user(phone, temp, staff_code=code, **{k: val for k, val in fields.items() if k != "phone"})
+                from core.api import set_starting_password
+                set_starting_password(user, temp)
+                user.save(update_fields=["password", "must_change_password", "password_expires_at"])
                 passwords.append({"name": name, "phone": phone, "temporary_password": temp})
                 from core import audit
                 audit.log("user.create", actor=by, entity="User", entity_id=user.pk,
@@ -282,4 +286,6 @@ def import_staff(raw, by, report):
                                "Ask the Owner to upload the same file, or enter them in Payroll.")
     if passwords:
         report["notes"].append("New staff get a temporary password (listed below, shown only once). At first sign-in "
-                               "each person sets up an authenticator app.")
+                               "each person chooses their own password, then sets up an authenticator app. Temporary "
+                               "passwords stop working after 7 days. To give everyone the same starting password "
+                               "instead, use Users & roles → Starting password.")

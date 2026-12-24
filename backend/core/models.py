@@ -49,6 +49,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     mfa_last_step = models.BigIntegerField(default=0)
     # Member (client) password sign-in: temporary passwords must be changed; repeated failures lock briefly.
     must_change_password = models.BooleanField(default=False)
+    password_expires_at = models.DateTimeField(
+        null=True, blank=True, help_text="A starting/temporary password stops working after this if it wasn't changed")
     failed_logins = models.PositiveSmallIntegerField(default=0)
     locked_until = models.DateTimeField(null=True, blank=True)
     staff_code = models.CharField(max_length=20, unique=True, null=True, blank=True)
