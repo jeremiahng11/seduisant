@@ -98,3 +98,12 @@ def test_hq_puts_products_and_outlets_in_the_app(api, owner, tess, jb, cindy):
     assert shown and not Product.objects.filter(pk__in=[p["id"] for p in shown], is_backbar=True).exists()
     assert api(owner).patch(f"/api/outlets/{jb.pk}", {"visible_in_app": True}, format="json").status_code == 200
     assert jb.pk in [o["id"] for o in _rows(api(tess).get("/api/outlets"))]
+
+
+def test_products_without_a_price_never_show_in_the_app(api, tess, jb):
+    from catalog.models import Product
+    p = Product.objects.filter(is_backbar=False, outlets=jb).first()
+    Product.objects.filter(pk=p.pk).update(sold_in_eshop=True, normal_price=0, min_price=0, max_price=0, is_active=True)
+    assert p.pk not in [x["id"] for x in _rows(api(tess).get("/api/products"))]
+    r = api(tess).post("/api/shop/checkout", {"outlet": jb.pk, "items": [{"item_type": "PRODUCT", "item_id": p.pk}]}, format="json")
+    assert r.status_code == 400

@@ -191,7 +191,7 @@ class ProductViewSet(CatalogViewSet):
         qs = super().get_queryset()
         u = self.request.user
         if not (u.is_authenticated and u.is_internal):
-            qs = qs.filter(sold_in_eshop=True, is_backbar=False)
+            qs = qs.filter(sold_in_eshop=True, is_backbar=False, normal_price__gt=0)   # only priced products
         return qs
 
     @action(detail=False, methods=["post"], url_path="app-shop", permission_classes=[HasCap.of("catalog.manage")])
