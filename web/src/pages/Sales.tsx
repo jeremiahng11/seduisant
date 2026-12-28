@@ -288,18 +288,26 @@ function PriceTable({ kind }: { kind: string }) {
           <option value="">All categories</option>{cats.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}
         <label className="small row" style={{ gap: 6 }}><input type="checkbox" checked={showOff} onChange={(e) => setShowOff(e.target.checked)} />Show switched-off ({off})</label>
         <span className="grow small muted">{isLoading ? "Loading…" : `${rows.length} of ${data.length}`}</span>
+        {kind === "products" && <button className="btn" onClick={async () => {
+          const n = data.filter((r: any) => r.is_active && !r.is_backbar && !r.sold_in_eshop && Number(r.normal_price) > 0).length;
+          if (!n) { alert("Every active retail product is already in the app shop."); return; }
+          if (!confirm(`Show ${n} retail products in the client app shop? Cabin (back-bar) products and free gifts stay hidden.`)) return;
+          setErr(null);
+          try { await api("/products/app-shop", { body: { on: true, all: true } }); qc.invalidateQueries({ queryKey: ["catalog", kind] }); } catch (e) { setErr(e); }
+        }}>Show all retail in app</button>}
         <button className="btn p" onClick={() => setAdding(true)}><Plus size={15} />Add {NOUN[kind]}</button>
       </div>
+      {kind === "products" && <div className="small muted" style={{ padding: "0 12px 8px" }}>Tick <b>In app</b> to sell a product in the client app shop. Products also need the client's outlet ticked.</div>}
       <ErrorText error={err} />
       <table className="t">
-        <thead><tr><th>Item</th><th className="num">Minimum</th><th className="num">Normal</th><th className="num">Maximum</th>{kind === "services" && <th className="num">Service pts</th>}<th>Outlets</th><th>On</th><th /></tr></thead>
+        <thead><tr><th>Item</th><th className="num">Minimum</th><th className="num">Normal</th><th className="num">Maximum</th>{kind === "services" && <th className="num">Service pts</th>}<th>Outlets</th>{kind === "products" && <th>In app</th>}<th>On</th><th /></tr></thead>
         <tbody>{rows.map((r: any) => {
           const e = edit[r.id];
           const cell = (k: string) => e ? <input className="input" style={{ width: 100, textAlign: "right" }} value={e[k] ?? r[k]} onChange={(ev) => setEdit({ ...edit, [r.id]: { ...e, [k]: ev.target.value } })} /> : (k === "service_points" ? r[k] : rm(r[k]));
           const sel: number[] = e?.outlets ?? r.outlets;
           return (
             <tr key={r.id} style={{ opacity: r.is_active ? 1 : 0.55 }}>
-              <td><b>{r.name}</b><div className="small muted">{r.sku} {r.category_name || r.service_name || r.brand || ""}{kind === "services" && ` · ${r.duration_min} min`}{kind === "services" && !r.bookable_in_app && " · not in app"}</div></td>
+              <td><b>{r.name}</b><div className="small muted">{r.sku} {r.category_name || r.service_name || r.brand || ""}{kind === "services" && ` · ${r.duration_min} min`}{kind === "products" && r.is_backbar && " · cabin / back-bar"}{kind === "services" && !r.bookable_in_app && " · not in app"}</div></td>
               <td className="num">{cell("min_price")}</td><td className="num">{cell("normal_price")}</td><td className="num">{cell("max_price")}</td>
               {kind === "services" && <td className="num">{cell("service_points")}</td>}
               <td><div className="row" style={{ gap: 4 }}>{outlets.map((o: any) => (
@@ -307,12 +315,15 @@ function PriceTable({ kind }: { kind: string }) {
                   title={e ? (sel.includes(o.id) ? `Click to stop selling at ${o.code}` : `Click to sell at ${o.code}`) : sel.includes(o.id) ? `Sold at ${o.code}` : `Not sold at ${o.code}`}>
                   <Badge tone={sel.includes(o.id) ? "bronze" : "grey"}>{o.code}</Badge></span>))}</div>
                 {e && <div className="small muted" style={{ marginTop: 4 }}>Click an outlet to switch it</div>}</td>
+              {kind === "products" && <td>{r.is_backbar ? <span className="small muted">cabin</span>
+                : <input type="checkbox" checked={!!r.sold_in_eshop} title={r.sold_in_eshop ? "Shown in the client app shop" : "Not in the app shop"}
+                  onChange={(ev) => patch(r, { sold_in_eshop: ev.target.checked })} />}</td>}
               <td><input type="checkbox" checked={r.is_active} title={r.is_active ? "On: can be sold and booked" : "Off: hidden and can't be sold"}
                 onChange={(ev) => { if (ev.target.checked || confirm(`Switch off ${r.name}? It won't be sold or bookable until switched on again.`)) patch(r, { is_active: ev.target.checked }); }} /></td>
               <td>{e ? <div className="row" style={{ gap: 4 }}><button className="btn sm" onClick={() => setEdit({ ...edit, [r.id]: undefined })}>Cancel</button><button className="btn sm p" onClick={() => save(r)}>Save</button></div>
                 : <button className="btn sm" onClick={() => setEdit({ ...edit, [r.id]: {} })}>Edit</button>}</td></tr>
           );
-        })}{!isLoading && !rows.length && <tr><td className="empty" colSpan={8}>Nothing matches</td></tr>}</tbody>
+        })}{!isLoading && !rows.length && <tr><td className="empty" colSpan={9}>Nothing matches</td></tr>}</tbody>
       </table>
       {adding && <AddItem kind={kind} outlets={outlets} cats={cats} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); qc.invalidateQueries({ queryKey: ["catalog", kind] }); qc.invalidateQueries({ queryKey: ["categories"] }); }} />}
     </div>

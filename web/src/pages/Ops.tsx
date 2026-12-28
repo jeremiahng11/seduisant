@@ -177,6 +177,9 @@ export function Outlets() {
         {data.map((o: any) => (
           <div key={o.id} className="card col">
             <div className="row"><b className="grow" style={{ fontSize: 16 }}>{o.name}</b><Badge tone={o.is_active ? "green" : "grey"}>{o.is_active ? "Open" : "Inactive"}</Badge></div>
+            {hq && <label className="row small" style={{ gap: 8 }}><Toggle on={!!o.visible_in_app} onChange={async (v) => {
+              try { await api(`/outlets/${o.id}`, { method: "PATCH", body: { visible_in_app: v } }); qc.invalidateQueries({ queryKey: ["outlets"] }); } catch (e: any) { alert(e.message || e); }
+            }} />{o.visible_in_app ? "Shown in the client app" : <b style={{ color: "#A4452C" }}>Hidden from the client app</b>}</label>}
             <div className="small muted">{o.address}</div>
             <div className="small">{o.rooms.length} rooms · clock-in radius {o.geofence_m} m · {o.network_ips.length ? `${o.network_ips.length} outlet Wi-Fi IPs` : "Wi-Fi IP not set"}</div>
             <div className="row"><button className="btn sm" onClick={() => setForm(o)}>Edit details</button><button className="btn sm" onClick={() => setEdit(o)}>Operating hours</button></div>
