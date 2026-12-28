@@ -228,3 +228,15 @@ def test_access(api, lhdn, cindy, frontdesk, accounts, manager):
     r = api(accounts).put("/api/einvoice/company", {**COMPANY, "name": "Séduisant Group Sdn Bhd"}, format="json")
     assert r.status_code == 200 and r.data["supplier"]["name"] == "Séduisant Group Sdn Bhd" and r.data["supplier_missing"] == []
     assert api(accounts).post("/api/einvoice/test").data["ok"] is True
+
+
+def test_sales_above_rm10k_are_left_out_of_consolidation(api, lhdn, accounts, frontdesk, tess, jb, svc):
+    from sales import einvoice as E
+    from sales.models import Invoice
+    last = (timezone.localdate().replace(day=1) - timedelta(days=1))
+    when = timezone.make_aware(timezone.datetime(last.year, last.month, 12, 12, 0))
+    big = _paid(frontdesk, tess, jb, svc, "100.00", when)
+    Invoice.objects.filter(pk=big.pk).update(total=Decimal("12000.00"))
+    prev = api(accounts).get(f"/api/einvoice/consolidate?year={last.year}&month={last.month}").data
+    assert [x["code"] for x in prev["over_limit"]] == [big.code]
+    assert big.pk not in [i.pk for i, _ in E.consolidation_candidates(last.year, last.month)]
