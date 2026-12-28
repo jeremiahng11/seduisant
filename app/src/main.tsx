@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, NavLink, Route, Routes } from "react-router-do
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CalendarCheck, CalendarPlus, House, ShoppingBag, UserRound } from "lucide-react";
 import "./styles.css";
+import { resyncPush } from "./push";
 import { api, loadConfig } from "./api";
 import { Book, Bookings, BookingDetail, ChangePassword, ConfirmTreatment, Home, Invoices, Login, Me, Packages, Payments, Shop } from "./screens";
 
@@ -32,6 +33,7 @@ function App() {
     if (localStorage.getItem("access")) api("/me").then(setMe).catch(() => setMe(null)).finally(() => setLoading(false));
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   }, []);
+  useEffect(() => { if (me) resyncPush(); }, [me?.id]);
   if (loading) return <div className="app" />;
   return (
     <Ctx.Provider value={{ me, setMe }}>

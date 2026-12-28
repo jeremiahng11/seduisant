@@ -300,3 +300,16 @@ class Passkey(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+
+
+class PushSubscription(models.Model):
+    """A phone / browser that agreed to receive notifications (Web Push: Android, iPhone home-screen app, desktop)."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="push_subscriptions")
+    endpoint = models.URLField(max_length=1000, unique=True)
+    p256dh = models.CharField(max_length=200)
+    auth = models.CharField(max_length=100)
+    device = models.CharField(max_length=80, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_ok_at = models.DateTimeField(null=True, blank=True)
+    failures = models.PositiveSmallIntegerField(default=0)

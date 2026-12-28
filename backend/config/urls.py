@@ -17,6 +17,7 @@ from sales import einvoice_api as einv
 from sales import payments_api as pay
 from sales import shop_api as shop
 from core import passkeys
+from core import push_api
 from workforce import api as wf
 
 r = DefaultRouter(trailing_slash=False)
@@ -67,6 +68,10 @@ api = [
     path("auth/passkey/login/verify", passkeys.login_verify),
     path("auth/passkey/register/options", passkeys.register_options),
     path("auth/passkey/register/verify", passkeys.register_verify),
+    path("push/key", push_api.push_key),
+    path("me/push/subscribe", push_api.subscribe),
+    path("me/push/unsubscribe", push_api.unsubscribe),
+    path("me/push/test", push_api.test_push),
     path("me/passkeys", passkeys.my_passkeys),
     path("me/passkeys/<int:pk>", passkeys.remove_passkey),
     path("auth/password", core.change_password),
