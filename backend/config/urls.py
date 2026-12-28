@@ -15,6 +15,7 @@ from people import api as people
 from sales import api as sales
 from sales import einvoice_api as einv
 from sales import payments_api as pay
+from sales import shop_api as shop
 from workforce import api as wf
 
 r = DefaultRouter(trailing_slash=False)
@@ -67,6 +68,7 @@ api = [
     path("me/client", people.my_profile),
     path("legacy-bookings", people.legacy_bookings),
     path("team-leave", wf.team_leave),
+    path("shop/checkout", shop.shop_checkout),
     path("payments/stripe/webhook", pay.stripe_webhook),
     path("payments/stripe/return", pay.stripe_return),
     path("einvoice/status", einv.einvoice_status),

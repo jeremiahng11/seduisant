@@ -381,7 +381,7 @@ export function Packages() {
   const { data: prof } = useQuery({ queryKey: ["my-profile"], queryFn: () => api("/me/client") });
   return (
     <div className="col">
-      <div className="h1">My packages</div>
+      <div className="row"><div className="h1 grow">My packages</div><Link className="pill on" style={{ textDecoration: "none" }} to="/shop">Buy more</Link></div>
       {(prof?.packages || []).map((p: any) => (
         <div key={p.id} className="card col" style={{ gap: 8 }}>
           <div className="row"><b className="grow">{p.service_name}</b><b style={{ fontSize: 20 }}>{p.sessions_left}</b><span className="small muted">of {p.sessions_total}</span></div>
@@ -410,6 +410,9 @@ export function Me() {
   return (
     <div className="col">
       <div className="row"><span className="av" style={{ width: 56, height: 56, fontSize: 18 }}>{initials(me?.name)}</span><div><div className="h2">{me?.name}</div><div className="small muted">{prof?.code} · {prof?.tier}</div></div></div>
+      <Link to="/packages" className="card row" style={{ textDecoration: "none", color: "inherit" }}>
+        <div className="grow"><b>My packages</b><div className="small muted">Sessions you've bought, products waiting, wallet</div></div><ArrowRight size={18} />
+      </Link>
       <Link to="/invoices" className="card row" style={{ textDecoration: "none", color: "inherit" }}>
         <div className="grow"><b>Invoices</b><div className="small muted">View, download and pay invoices from the outlet</div></div><ArrowRight size={18} />
       </Link>
@@ -491,6 +494,98 @@ export function Invoices() {
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+/* ---------------- Shop: buy treatments, packages and products ---------------- */
+type CartItem = { item_type: "SERVICE" | "PACKAGE" | "PRODUCT"; item_id: number; name: string; price: number; qty: number; sub?: string };
+const CART_KEY = "sed-cart";
+const loadCart = (): { outlet: number | null; items: CartItem[] } => {
+  try { return JSON.parse(sessionStorage.getItem(CART_KEY) || "") || { outlet: null, items: [] }; } catch { return { outlet: null, items: [] }; }
+};
+const saveCart = (c: any) => { try { sessionStorage.setItem(CART_KEY, JSON.stringify(c)); } catch { /* private mode */ } };
+
+export function Shop() {
+  const nav = useNavigate();
+  const [cart, setCart] = useState(loadCart);
+  const [tab, setTab] = useState<"SERVICE" | "PACKAGE" | "PRODUCT">("SERVICE");
+  const [checkout, setCheckout] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const qc = useQueryClient();
+  const { data: prof } = useQuery({ queryKey: ["my-profile"], queryFn: () => api("/me/client") });
+  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
+  const outlet = cart.outlet || prof?.home_outlet || (outlets.length === 1 ? outlets[0].id : null);
+  const path = { SERVICE: "/services", PACKAGE: "/packages", PRODUCT: "/products" }[tab];
+  const { data: rows = [], isLoading } = useQuery({ queryKey: ["shop", tab, outlet], enabled: !!outlet, queryFn: () => list(`${path}?outlet=${outlet}&limit=300`) });
+  const update = (c: any) => { setCart(c); saveCart(c); };
+  const setOutlet = (id: number) => update({ outlet: id, items: id === outlet ? cart.items : [] });
+  const qtyOf = (t: string, id: number) => cart.items.find((i) => i.item_type === t && i.item_id === id)?.qty || 0;
+  const change = (t: CartItem["item_type"], r: any, d: number) => {
+    const items = [...cart.items];
+    const k = items.findIndex((i) => i.item_type === t && i.item_id === r.id);
+    if (k < 0 && d > 0) items.push({ item_type: t, item_id: r.id, name: r.name, price: Number(r.normal_price), qty: 1,
+      sub: t === "PACKAGE" ? `${r.sessions} sessions` : t === "SERVICE" ? `${r.duration_min} min` : r.brand });
+    else if (k >= 0) { const q = Math.min(10, items[k].qty + d); if (q <= 0) items.splice(k, 1); else items[k] = { ...items[k], qty: q }; }
+    update({ outlet, items });
+  };
+  const count = cart.items.reduce((a, i) => a + i.qty, 0);
+  const total = cart.items.reduce((a, i) => a + i.qty * i.price, 0);
+  const pay = async () => {
+    setErr(null); setBusy(true);
+    try {
+      const r: any = await startPayment("/shop/checkout", { outlet, items: cart.items.map(({ item_type, item_id, qty }) => ({ item_type, item_id, qty })) });
+      if (r?.redirected) { update({ outlet, items: [] }); return; }
+      update({ outlet, items: [] }); qc.invalidateQueries();
+      nav(`/invoices?done=1`);
+    } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const outletName = outlets.find((o: any) => o.id === outlet)?.name;
+
+  if (checkout) return (
+    <div className="col">
+      <div className="top"><button className="back" onClick={() => setCheckout(false)} aria-label="Back"><ChevronLeft size={20} /></button><div className="h2">Checkout</div></div>
+      <div className="card col" style={{ gap: 10 }}>
+        {cart.items.map((i) => <div key={i.item_type + i.item_id} className="row small"><span className="grow">{i.qty}× {i.name}{i.sub && <span className="muted"> · {i.sub}</span>}</span><b>{rm(i.qty * i.price)}</b></div>)}
+        <div className="row"><b className="grow">Total</b><b style={{ fontSize: 20 }}>{rm(total)}</b></div>
+      </div>
+      <div className="card small"><MapPin size={15} color="#8D571F" /> <b>{outletName}</b><div className="muted" style={{ marginTop: 6 }}>
+        Treatments and packages go to <b>My packages</b> once paid, ready to book. Products wait at this outlet for you to collect.</div></div>
+      <div className="card small muted">You'll pay in ringgit on Stripe's secure page: card, FPX online banking or e-wallet.</div>
+      <Err e={err} />
+      <button className="cta" disabled={busy || !count} onClick={pay}>{busy ? "Opening payment…" : `Pay ${rm(total)}`}</button>
+    </div>
+  );
+
+  return (
+    <div className="col" style={{ paddingBottom: count ? 70 : 0 }}>
+      <div className="row"><div className="h1 grow">Shop</div><Link className="pill" style={{ textDecoration: "none", color: "inherit" }} to="/packages">My packages</Link></div>
+      <div className="card row" style={{ gap: 8 }}><Store size={18} color="#8D571F" />
+        <select className="grow" style={{ border: "none", background: "transparent", fontWeight: 600, fontSize: 15 }} value={outlet || ""} onChange={(e) => setOutlet(Number(e.target.value))}>
+          <option value="" disabled>Choose your outlet</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></div>
+      <div className="row" style={{ gap: 6 }}>{([["SERVICE", "Treatments"], ["PACKAGE", "Packages"], ["PRODUCT", "Products"]] as const).map(([k, l]) =>
+        <button key={k} className={`pill ${tab === k ? "on" : ""}`} onClick={() => setTab(k)}>{l}</button>)}</div>
+      {!outlet && <div className="card small muted">Choose your outlet to see what's available there.</div>}
+      {isLoading && outlet && <div className="small muted">Loading…</div>}
+      {outlet && !isLoading && !rows.length && <div className="card small muted">Nothing here at this outlet yet.</div>}
+      {rows.map((r: any) => {
+        const q = qtyOf(tab, r.id);
+        return (
+          <div key={r.id} className="card col" style={{ gap: 6 }}>
+            <div className="row"><b className="grow">{r.name}</b><b>{rm(r.normal_price)}</b></div>
+            <div className="small muted">{tab === "SERVICE" ? `${r.duration_min} min${r.category_name ? ` · ${r.category_name}` : ""}` : tab === "PACKAGE" ? `${r.sessions} × ${r.service_name}${r.validity_days ? ` · valid ${r.validity_days} days` : ""}` : r.brand}</div>
+            {tab === "PACKAGE" && r.includes?.length > 0 && <div className="small"><Gift size={13} color="#8D571F" /> Comes with {r.includes.join(", ")}</div>}
+            {r.description && <div className="small muted">{r.description}</div>}
+            <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+              {q > 0 ? <><button className="pill" onClick={() => change(tab, r, -1)}>−</button><b>{q}</b><button className="pill" onClick={() => change(tab, r, 1)}>+</button></>
+                : <button className="pill on" onClick={() => change(tab, r, 1)}>Add</button>}
+            </div>
+          </div>
+        );
+      })}
+      {count > 0 && <div style={{ position: "fixed", left: 0, right: 0, bottom: 74, padding: "0 16px", maxWidth: 520, margin: "0 auto", zIndex: 5 }}>
+        <button className="cta" onClick={() => setCheckout(true)}>{count} item{count === 1 ? "" : "s"} · {rm(total)} · Checkout <ArrowRight size={18} /></button></div>}
     </div>
   );
 }
