@@ -602,6 +602,7 @@ export function Shop() {
         const q = qtyOf(tab, r.id);
         return (
           <div key={r.id} className="card col" style={{ gap: 6 }}>
+            {r.images?.[0] && <img src={r.images[0].url} alt={r.name} loading="lazy" style={{ width: "100%", aspectRatio: "4 / 3", objectFit: "cover", borderRadius: 12, background: "#F3ECE6" }} />}
             <div className="row"><b className="grow">{r.name}</b><b>{rm(r.normal_price)}</b></div>
             <div className="small muted">{tab === "SERVICE" ? `${r.duration_min} min${r.category_name ? ` · ${r.category_name}` : ""}` : tab === "PACKAGE" ? `${r.sessions} × ${r.service_name}${r.validity_days ? ` · valid ${r.validity_days} days` : ""}` : r.brand}</div>
             {tab === "PACKAGE" && r.includes?.length > 0 && <div className="small"><Gift size={13} color="#8D571F" /> Comes with {r.includes.join(", ")}</div>}

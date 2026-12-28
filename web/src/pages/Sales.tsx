@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, FileText, Plus, Send, Trash2 } from "lucide-react";
+import { Download, FileText, ImagePlus, Plus, Send, Trash2 } from "lucide-react";
 import { CURRENCY, api, download, fmtDateTime, isoDate, list, rm } from "../api";
 import { useAuth } from "../auth";
 import { useProtected } from "../components/Layout";
@@ -260,6 +260,7 @@ function PriceTable({ kind }: { kind: string }) {
   const [cat, setCat] = useState("");
   const [showOff, setShowOff] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [photos, setPhotos] = useState<any>(null);
   const { data = [], isLoading } = useQuery({ queryKey: ["catalog", kind], queryFn: () => listAll(`/${kind}`) });
   const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
   const { data: cats = [] } = useQuery({ queryKey: ["categories"], queryFn: () => list("/categories?limit=500"), enabled: kind === "services" });
@@ -315,7 +316,9 @@ function PriceTable({ kind }: { kind: string }) {
           const sel: number[] = e?.outlets ?? r.outlets;
           return (
             <tr key={r.id} style={{ opacity: r.is_active ? 1 : 0.55 }}>
-              <td><b>{r.name}</b><div className="small muted">{r.sku} {r.category_name || r.service_name || r.brand || ""}{kind === "services" && ` · ${r.duration_min} min`}{kind === "products" && r.is_backbar && " · cabin / back-bar"}{kind === "services" && !r.bookable_in_app && " · not in app"}</div></td>
+              <td><div className="row" style={{ gap: 10 }}>{kind === "products" && <button title="Photos" onClick={() => setPhotos(r)} style={{ border: "1px solid #E6DCD5", borderRadius: 8, width: 44, height: 44, padding: 0, background: "#FBF6F3", overflow: "hidden", flex: "none", cursor: "pointer" }}>
+                {r.images?.[0] ? <img src={r.images[0].url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <ImagePlus size={18} color="#8D571F" />}</button>}
+                <div><b>{r.name}</b><div className="small muted">{r.sku} {r.category_name || r.service_name || r.brand || ""}{kind === "services" && ` · ${r.duration_min} min`}{kind === "products" && r.is_backbar && " · cabin / back-bar"}{kind === "services" && !r.bookable_in_app && " · not in app"}</div></div></div></td>
               <td className="num">{cell("min_price")}</td><td className="num">{cell("normal_price")}</td><td className="num">{cell("max_price")}</td>
               {kind === "services" && <td className="num">{cell("service_points")}</td>}
               <td><div className="row" style={{ gap: 4 }}>{outlets.map((o: any) => (
@@ -333,6 +336,7 @@ function PriceTable({ kind }: { kind: string }) {
           );
         })}{!isLoading && !rows.length && <tr><td className="empty" colSpan={9}>Nothing matches</td></tr>}</tbody>
       </table>
+      {photos && <ProductPhotos product={data.find((x: any) => x.id === photos.id) || photos} onClose={() => setPhotos(null)} onChanged={() => qc.invalidateQueries({ queryKey: ["catalog", kind] })} />}
       {adding && <AddItem kind={kind} outlets={outlets} cats={cats} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); qc.invalidateQueries({ queryKey: ["catalog", kind] }); qc.invalidateQueries({ queryKey: ["categories"] }); }} />}
     </div>
   );
@@ -641,6 +645,41 @@ function AddClient({ onClose, onOpen }: { onClose: () => void; onOpen: (id: numb
       <label className="row small"><input type="checkbox" checked={f.marketing_consent} onChange={(e) => set("marketing_consent", e.target.checked)} /> She agrees to receive promotions (PDPA)</label>
       <ErrorText error={err} />
       <button className="btn p" disabled={busy} onClick={save}>{busy ? "Adding…" : "Add client"}</button>
+    </Modal>
+  );
+}
+
+/* Product photos: shown in the client app shop. Kept in the database, so deploys never lose them. */
+function ProductPhotos({ product, onClose, onChanged }: { product: any; onClose: () => void; onChanged: () => void }) {
+  const [imgs, setImgs] = useState<any[]>(product.images || []);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const run = async (fn: () => Promise<any>) => { setErr(null); setBusy(true); try { const r = await fn(); setImgs(r.images); onChanged(); } catch (e) { setErr(e); } finally { setBusy(false); } };
+  const upload = (files: FileList | null) => {
+    if (!files?.length) return;
+    const fd = new FormData();
+    Array.from(files).forEach((f) => fd.append("image", f));
+    run(() => api(`/products/${product.id}/images`, { method: "POST", form: fd }));
+  };
+  return (
+    <Modal title={`Photos · ${product.name}`} onClose={onClose}>
+      <div className="small muted">Up to 6 photos. The first one is the main photo in the client app. Phone photos are resized automatically.</div>
+      <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
+        {imgs.map((im: any, k: number) => (
+          <div key={im.id} style={{ width: 120 }}>
+            <img src={im.url} alt="" style={{ width: 120, height: 120, objectFit: "cover", borderRadius: 10, border: k === 0 ? "2px solid #8D571F" : "1px solid #E6DCD5" }} />
+            <div className="row" style={{ gap: 4, marginTop: 4 }}>
+              {k === 0 ? <span className="small b">Main</span> : <button className="btn sm" disabled={busy} onClick={() => run(() => api(`/products/${product.id}/images/first`, { body: { image: im.id } }))}>Make main</button>}
+              <button className="btn sm" disabled={busy} aria-label="Remove" onClick={() => { if (confirm("Remove this photo?")) run(() => api(`/products/${product.id}/images/${im.id}`, { method: "DELETE" })); }}><Trash2 size={13} /></button>
+            </div>
+          </div>
+        ))}
+        {imgs.length < 6 && <label style={{ width: 120, height: 120, border: "2px dashed #D8C3B0", borderRadius: 10, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", cursor: "pointer", color: "#8D571F" }}>
+          <ImagePlus size={24} /><span className="small">{busy ? "Uploading…" : "Add photos"}</span>
+          <input type="file" accept="image/*" multiple hidden disabled={busy} onChange={(e) => { upload(e.target.files); e.target.value = ""; }} /></label>}
+      </div>
+      <ErrorText error={err} />
+      <button className="btn p" onClick={onClose}>Done</button>
     </Modal>
   );
 }

@@ -115,7 +115,9 @@ USE_TZ = True
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STORAGES = {
-    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    # Files go in the database unless an S3 bucket is configured: never on the server's disk, which Render wipes
+    # on every deploy. (Tests and local development use the same database storage.)
+    "default": {"BACKEND": "core.storage.DatabaseStorage"},
     "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
 }
 # Uploaded files (selfies, MC documents). Render disks are not shared between instances, so production

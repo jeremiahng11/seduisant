@@ -334,3 +334,14 @@ class ApiRequestLog(models.Model):
     class Meta:
         ordering = ["-at"]
         indexes = [models.Index(fields=["user", "-at"]), models.Index(fields=["status", "-at"])]
+
+
+class StoredFile(models.Model):
+    """Uploaded files kept inside the database (product photos, selfies, MC documents) when no S3 bucket is set,
+    so they survive every deploy and are shared by all server instances — and are included in database backups."""
+
+    name = models.CharField(max_length=255, unique=True)
+    data = models.BinaryField()
+    size = models.PositiveIntegerField(default=0)
+    content_type = models.CharField(max_length=100, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
