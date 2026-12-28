@@ -42,7 +42,12 @@ class InvoiceSerializer(serializers.ModelSerializer):
         model = Invoice
         fields = ["id", "code", "outlet", "outlet_name", "client", "client_name", "client_code", "appointment", "channel",
                   "status", "currency", "total", "refunded", "created_at", "paid_at", "due_date", "notes", "sent_at",
-                  "payment_method", "lines", "einvoice"]
+                  "payment_method", "lines", "einvoice", "paid_online"]
+
+    paid_online = serializers.SerializerMethodField()
+
+    def get_paid_online(self, inv):
+        return any(p.provider_ref.startswith("pi_") for p in inv.payments.all())
 
     def get_einvoice(self, inv):
         d = inv.einvoice
@@ -60,7 +65,7 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
     def get_queryset(self):
         u = self.request.user
         qs = Invoice.objects.select_related("client__user", "outlet", "einvoice").prefetch_related(
-            "lines__credits__staff__user", "lines__service", "lines__package", "lines__product")
+            "lines__credits__staff__user", "lines__service", "lines__package", "lines__product", "payments")
         if u.role == Role.CLIENT:
             from django.db.models import Q as _Q
             return qs.filter(client__user=u).filter(

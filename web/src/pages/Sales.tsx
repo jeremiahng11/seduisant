@@ -212,6 +212,7 @@ function RefundDrawer({ inv, onClose }: { inv: any; onClose: () => void }) {
           <input className="input" style={{ width: 120 }} type="number" step="0.01" placeholder={CURRENCY.symbol} value={amounts[l.id] || ""} onChange={(e) => setAmounts({ ...amounts, [l.id]: e.target.value })} /></div>
       ))}
       <Field label="Refund to"><select className="input" value={method} onChange={(e) => setMethod(e.target.value)}><option value="WALLET">Client wallet (instant)</option><option value="ORIGINAL">Original payment method</option></select></Field>
+      {method === "ORIGINAL" && <div className="small muted">{inv.paid_online ? "Paid online: the money goes back to her card, bank or e-wallet through Stripe automatically (usually 5–10 working days)." : "Paid at the outlet: hand the money back the same way it was paid (cash, card terminal or transfer)."}</div>}
       <Field label="Reason (required)"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
       <div className="note small">Commission on refunded amounts is reversed automatically in the commission statement.</div>
       <ErrorText error={err} />

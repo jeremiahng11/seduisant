@@ -55,6 +55,22 @@ Staff sign in on the console with **mobile number + password + a 6-digit code fr
 - **`STAFF_MFA`** (on seduisant-api): `required` (the default), `optional` or `off`.
 - With MFA, staff no longer need SMS codes, so keep `OTP_DEV_ECHO` at `0`. Members sign in to the app with their mobile number and a password (no SMS). Imported clients get their first password from the front desk: **Clients → (client) → Set password** shows a temporary password once, and the client chooses her own at first sign-in. New members can sign up in the app; numbers already on file can't be claimed there. 5 wrong passwords lock the account for 15 minutes; a front-desk reset unlocks it.
 
+## Online payments (Stripe, MYR)
+
+Clients pay bookings and invoices in the app on Stripe Checkout, in ringgit. Stripe's page offers whatever is switched
+on in the Stripe dashboard (Settings → Payment methods): cards, FPX online banking, GrabPay.
+1. Stripe dashboard (Malaysian account) → **Developers → API keys**: copy the secret key (`sk_test_…` to test).
+2. **Developers → Webhooks → Add endpoint**: `https://seduisant-api.onrender.com/api/payments/stripe/webhook`, events
+   `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`,
+   `checkout.session.expired`. Copy its signing secret (`whsec_…`).
+3. Render → seduisant-api → Environment: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`. Environment group
+   seduisant-shared: `PAYMENT_PROVIDER=stripe` (and `CLIENT_APP_URL` if the client app has its own domain).
+4. Test with card 4242 4242 4242 4242 (any future date, any CVC) or FPX test banks, then switch to the live key and a
+   live webhook (live mode has its own signing secret).
+
+Refunds to "Original payment method" on an online payment go back through Stripe automatically. A payment that
+arrives for a booking that was already released (or the wrong amount) is refunded automatically and the client told.
+
 ## LHDN e-Invoice (MyInvois)
 
 Paid sales are reported to LHDN: an e-Invoice for a sale when the client asks (Sales & Invoices → **e-Invoice**),

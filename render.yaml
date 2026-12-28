@@ -19,6 +19,10 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.13.5
+      - key: STRIPE_SECRET_KEY        # sk_test_… while testing, sk_live_… for real payments — dashboard only
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET    # whsec_… from Stripe → Developers → Webhooks
+        sync: false
       - key: MYINVOIS_CLIENT_ID      # LHDN MyInvois ERP credentials — set in the dashboard, never in git
         sync: false
       - key: MYINVOIS_CLIENT_SECRET
@@ -208,6 +212,8 @@ envVarGroups:
       - key: OTP_DEV_ECHO
         value: "0"
       - key: PAYMENT_PROVIDER
-        value: mock                # switch when gateway credentials arrive
+        value: mock                # set to "stripe" once STRIPE_SECRET_KEY + STRIPE_WEBHOOK_SECRET are in seduisant-api
+      - key: CLIENT_APP_URL
+        value: https://seduisant-app.onrender.com   # where Stripe sends clients back after paying
       - key: MYINVOIS_ENV
         value: sandbox             # LHDN e-Invoice: sandbox (preprod) until go-live, then production
