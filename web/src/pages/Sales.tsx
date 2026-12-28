@@ -299,6 +299,14 @@ function PriceTable({ kind }: { kind: string }) {
       </div>
       {kind === "products" && <div className="small muted" style={{ padding: "0 12px 8px" }}>Tick <b>In app</b> to sell a product in the client app shop. Products also need the client's outlet ticked.</div>}
       <ErrorText error={err} />
+      {!isLoading && !showOff && off > 0 && !data.some((r: any) => r.is_active) && <div className="note" style={{ margin: "0 12px 12px" }}>
+        All {off} {kind} are switched off, so the list is empty and nothing can be sold.
+        <button className="btn sm p" style={{ marginLeft: 8 }} onClick={async () => {
+          if (!confirm(`Switch on all ${off} ${kind}? You can switch single ones off again afterwards.`)) return;
+          setErr(null);
+          try { await api(`/${kind}/switch`, { body: { on: true, all_off: true } }); qc.invalidateQueries({ queryKey: ["catalog", kind] }); } catch (e) { setErr(e); }
+        }}>Switch them all on</button>
+        <button className="btn sm" style={{ marginLeft: 6 }} onClick={() => setShowOff(true)}>Show them</button></div>}
       <table className="t">
         <thead><tr><th>Item</th><th className="num">Minimum</th><th className="num">Normal</th><th className="num">Maximum</th>{kind === "services" && <th className="num">Service pts</th>}<th>Outlets</th>{kind === "products" && <th>In app</th>}<th>On</th><th /></tr></thead>
         <tbody>{rows.map((r: any) => {

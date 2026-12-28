@@ -59,11 +59,15 @@ class HealthCheckMiddleware:
 # ---------------------------------------------------------------------------
 import json  # noqa: E402
 import re  # noqa: E402
+import time  # noqa: E402
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 SENSITIVE_READS = ("/api/payroll/", "/api/commission/statements", "/api/hr/", "/api/pins/", "/api/audit",
-                   "/api/payroll", "/admin/compensation/")
-CLIENT_RECORD = re.compile(r"^/api/clients/\d+")   # opening one client's record (not list searches)
+                   "/api/payroll", "/admin/compensation/", "/api/payslips", "/api/salaries", "/api/me/payslips",
+                   "/api/access/", "/api/users", "/api/einvoice", "/api/legacy-bookings", "/api/imports",
+                   "/api/transactions", "/api/reports")
+CLIENT_RECORD = re.compile(r"^/api/(clients|staff)/\d+")   # opening one person's record (not list searches)
+DOWNLOAD = re.compile(r"/(pdf|csv|export|template)/?$")     # any file download
 SKIP = ("/api/health", "/api/auth/refresh", "/api/notifications/")   # marking alerts as read is not an action
 REDACT = re.compile(r"pass|otp|^code$|pin$|^pin|token|access|refresh|secret|key|card|cvv|account_no", re.I)
 _NUM = re.compile(r"^\d+$")
@@ -98,10 +102,16 @@ class AuditTrailMiddleware:
 
     def __call__(self, request):
         path = request.path
-        if not (path.startswith("/api/") or path.startswith("/admin/")) or path.startswith(SKIP):
+        if not (path.startswith("/api/") or path.startswith("/admin/")):
             return self.get_response(request)
+        started = time.monotonic()
+        if path.startswith(SKIP):
+            response = self.get_response(request)
+            _api_log(request, response, started)
+            return response
         write = request.method in WRITE_METHODS
-        sensitive = request.method == "GET" and (path.startswith(SENSITIVE_READS) or bool(CLIENT_RECORD.match(path)))
+        sensitive = request.method == "GET" and (path.startswith(SENSITIVE_READS) or bool(CLIENT_RECORD.match(path))
+                                                 or bool(DOWNLOAD.search(path)) or "export" in request.GET)
         body = None
         if write and request.content_type == "application/json":
             try:
@@ -111,6 +121,7 @@ class AuditTrailMiddleware:
         elif write and request.content_type and request.content_type.startswith("multipart"):
             body = "[form upload]"
         response = self.get_response(request)
+        _api_log(request, response, started)
         if not (write or sensitive):
             return response
         try:
@@ -151,3 +162,33 @@ class AuditTrailMiddleware:
             after["data"] = body
         audit.log(f"request.{verb}{outcome}", actor=actor, outlet=getattr(actor, "outlet_id", None),
                   entity=entity, entity_id=ident, after=after)
+
+
+def _api_log(request, response, started):
+    """One row per API / admin call — every method, every user, signed in or not, whatever the outcome."""
+    try:
+        from core.models import ApiRequestLog
+        if request.path == "/api/health":
+            return
+        user = getattr(request, "user", None)
+        u = user if user is not None and user.is_authenticated else None
+        q = _clean(request.GET.dict()) if request.GET else None
+        ApiRequestLog.objects.create(
+            user=u, role=getattr(u, "role", "") or "", outlet_id=getattr(u, "outlet_id", None),
+            method=request.method[:8], path=request.path[:300], query=q, status=getattr(response, "status_code", 0),
+            ms=int((time.monotonic() - started) * 1000), ip=client_ip(request),
+            user_agent=request.META.get("HTTP_USER_AGENT", "")[:200])
+    except Exception:  # the log must never break the user's request
+        import logging
+        logging.getLogger("audit").exception("api request log failed")
+
+
+def log_job(name, status, ms, detail=None):
+    """Background jobs (reminders, releasing unpaid bookings, PIN rotation, e-Invoice checks…) go in the same log."""
+    try:
+        from core.models import ApiRequestLog
+        ApiRequestLog.objects.create(method="JOB", path=name[:300], status=status, ms=ms,
+                                     query=_clean(detail) if detail else None, role="system")
+    except Exception:
+        import logging
+        logging.getLogger("audit").exception("job log failed")
