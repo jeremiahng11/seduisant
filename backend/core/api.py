@@ -795,6 +795,61 @@ class AuditViewSet(viewsets.ReadOnlyModelViewSet):
         return r
 
     @action(detail=False, methods=["get"])
+    def requests(self, request):
+        """Every API call (reads included), newest first. Filters: q (path), user, method, status (ok/denied/error), from, to."""
+        from core.models import ApiRequestLog
+        u = request.user
+        qs = ApiRequestLog.objects.select_related("user")
+        if not u.has_cap("audit.all"):
+            qs = qs.filter(outlet_id=u.outlet_id)
+        if not u.has_cap("payroll.view"):
+            qs = qs.exclude(path__startswith="/api/payroll").exclude(path__startswith="/api/salaries") \
+                   .exclude(path__startswith="/api/payslips").exclude(path__startswith="/api/commission/statements")
+        p = request.query_params
+        if p.get("from"):
+            qs = qs.filter(at__date__gte=p["from"])
+        if p.get("to"):
+            qs = qs.filter(at__date__lte=p["to"])
+        if p.get("q"):
+            qs = qs.filter(Q(path__icontains=p["q"]) | Q(user__name__icontains=p["q"]) | Q(user__phone__icontains=p["q"]))
+        if p.get("user"):
+            qs = qs.filter(user_id=p["user"])
+        if p.get("method"):
+            qs = qs.filter(method=p["method"].upper())
+        st = p.get("status")
+        if st == "ok":
+            qs = qs.filter(status__lt=400)
+        elif st == "denied":
+            qs = qs.filter(status__in=[401, 403, 429])
+        elif st == "error":
+            qs = qs.filter(status__gte=400).exclude(status__in=[401, 403, 429])
+        if p.get("export") == "csv":
+            import csv
+            from django.http import StreamingHttpResponse
+
+            class Echo:
+                def write(self, v):
+                    return v
+            w = csv.writer(Echo())
+            audit.log("audit.export_requests", after={k: v for k, v in p.items()})
+
+            def gen():
+                yield "\ufeff" + w.writerow(["When", "User", "Role", "Method", "Path", "Query", "Status", "ms", "IP", "Device"])
+                for e in qs[:200000].iterator():
+                    yield w.writerow([timezone.localtime(e.at).strftime("%Y-%m-%d %H:%M:%S"),
+                                      e.user.name if e.user else ("System job" if e.method == "JOB" else "Not signed in"),
+                                      e.role, e.method, e.path, json.dumps(e.query) if e.query else "", e.status, e.ms,
+                                      e.ip or "", e.user_agent])
+            r = StreamingHttpResponse(gen(), content_type="text/csv; charset=utf-8")
+            r["Content-Disposition"] = f'attachment; filename="api-calls-{timezone.localdate():%Y%m%d}.csv"'
+            return r
+        page = self.paginate_queryset(qs)
+        rows = [{"id": e.id, "at": e.at, "user": e.user_id, "user_name": e.user.name if e.user else None, "role": e.role,
+                 "method": e.method, "path": e.path, "query": e.query, "status": e.status, "ms": e.ms, "ip": e.ip,
+                 "device": e.user_agent} for e in page]
+        return self.get_paginated_response(rows)
+
+    @action(detail=False, methods=["get"])
     def verify(self, request):
         """Re-computes the hash chain: proves nothing was edited or removed."""
         if not request.user.has_cap("audit.all"):

@@ -115,6 +115,22 @@ class CatalogViewSet(PublicCacheMixin, viewsets.ModelViewSet):
             return [AllowAny()]
         return [HasCap.of("catalog.manage")()]
 
+    @action(detail=False, methods=["post"], url_path="switch", permission_classes=[HasCap.of("catalog.manage")])
+    def switch(self, request):
+        """Switch many items on or off at once. ids: [...] (or all_off=true to switch on everything switched off)."""
+        on = bool(request.data.get("on", True))
+        qs = self.queryset.model.objects.all()
+        if request.data.get("all_off") and on:
+            qs = qs.filter(is_active=False)
+        else:
+            qs = qs.filter(pk__in=[int(i) for i in (request.data.get("ids") or [])])
+        ids = list(qs.exclude(is_active=on).values_list("pk", flat=True))
+        n = self.queryset.model.objects.filter(pk__in=ids).update(is_active=on)
+        bump(self.cache_ns)
+        audit.log("catalog.switch", actor=request.user, entity=self.queryset.model.__name__,
+                  after={"on": on, "changed": n, "ids": ids[:500]})
+        return Response({"changed": n})
+
     def get_serializer_class(self):
         u = self.request.user
         if self.public_serializer and not (u.is_authenticated and u.is_internal):

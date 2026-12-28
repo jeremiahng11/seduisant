@@ -313,3 +313,24 @@ class PushSubscription(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     last_ok_at = models.DateTimeField(null=True, blank=True)
     failures = models.PositiveSmallIntegerField(default=0)
+
+
+class ApiRequestLog(models.Model):
+    """Every API / admin call, by anyone (signed in or not), including reads, refusals and background jobs.
+    Rows can't be edited; they can only be removed by the retention job after API_LOG_DAYS (DB trigger)."""
+
+    at = models.DateTimeField(default=timezone.now, db_index=True)
+    user = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    role = models.CharField(max_length=20, blank=True)
+    outlet_id = models.IntegerField(null=True, blank=True, db_index=True)
+    method = models.CharField(max_length=8)
+    path = models.CharField(max_length=300, db_index=True)
+    query = models.JSONField(null=True, blank=True)
+    status = models.PositiveSmallIntegerField(default=0)
+    ms = models.PositiveIntegerField(default=0)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ["-at"]
+        indexes = [models.Index(fields=["user", "-at"]), models.Index(fields=["status", "-at"])]

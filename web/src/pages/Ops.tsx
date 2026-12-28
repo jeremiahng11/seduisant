@@ -119,12 +119,32 @@ function PinRequestPage() {
 }
 
 /* ---------------- Audit ---------------- */
-const KIND_TABS = [["", "Everything"], ["business", "Business events"], ["security", "Sign-ins & security"], ["requests", "All requests"]];
+const KIND_TABS = [["", "Everything"], ["business", "Business events"], ["security", "Sign-ins & security"], ["requests", "Changes & sensitive views"], ["calls", "Every API call"]];
+/* Every API call: who, what, when, from where, result and time taken. */
+function ApiCalls({ rows }: { rows: any[] }) {
+  const tone = (st: number) => st >= 500 ? "red" : [401, 403, 429].includes(st) ? "red" : st >= 400 ? "amber" : "green";
+  return (
+    <div className="card flush">
+      <table className="t">
+        <thead><tr><th>Time</th><th>User</th><th>Call</th><th>Result</th><th className="num">ms</th><th>Device / IP</th></tr></thead>
+        <tbody>{rows.map((e: any) => (
+          <tr key={e.id}><td className="small">{fmtDateTime(e.at)}</td>
+            <td><b>{e.user_name || (e.method === "JOB" ? "System job" : "Not signed in")}</b><div className="small muted">{ROLE_LABEL[e.role] || ""}</div></td>
+            <td className="small" style={{ maxWidth: 460, wordBreak: "break-word" }}><b>{e.method}</b> {e.path}{e.query && <span className="muted"> {JSON.stringify(e.query)}</span>}</td>
+            <td><Badge tone={tone(e.status)}>{e.status}</Badge></td><td className="num small">{e.ms}</td>
+            <td className="small muted" style={{ maxWidth: 220 }}>{e.ip}<br />{(e.device || "").slice(0, 60)}</td></tr>
+        ))}{!rows.length && <tr><td className="empty" colSpan={6}>No calls</td></tr>}</tbody>
+      </table>
+    </div>
+  );
+}
+
 export function Audit() {
-  const [f, setF] = useState({ kind: "", q: "", from: "", to: "", pin_used: "" });
+  const [f, setF] = useState<any>({ kind: "", q: "", from: "", to: "", pin_used: "", status: "" });
   const [page, setPage] = useState(0);
   const query = Object.entries({ ...f, limit: 100, offset: page * 100 }).filter(([, v]) => v !== "").map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
-  const { data } = useQuery({ queryKey: ["audit", query], queryFn: () => api(`/audit?${query}`), placeholderData: (p) => p });
+  const calls = f.kind === "calls";
+  const { data } = useQuery({ queryKey: ["audit", query], queryFn: () => api(calls ? `/audit/requests?${query.replace(/(^|&)kind=calls/, "")}` : `/audit?${query}`), placeholderData: (p) => p });
   const rows = data?.results || [];
   const set = (k: string, v: string) => { setF({ ...f, [k]: v }); setPage(0); };
   const tone = (a: string) => a.includes("denied") || a.includes("fail") || a.includes("block") ? "red" : a.startsWith("pin") ? "bronze" : a.startsWith("auth") ? "blue" : a.startsWith("request.") ? "grey" : "green";
@@ -137,10 +157,12 @@ export function Audit() {
           <Field label="From"><input className="input" type="date" value={f.from} onChange={(e) => set("from", e.target.value)} /></Field>
           <Field label="To"><input className="input" type="date" value={f.to} onChange={(e) => set("to", e.target.value)} /></Field>
           <Field label="Search"><input className="input" placeholder="User, action, record or ID" value={f.q} onChange={(e) => set("q", e.target.value)} style={{ minWidth: 220 }} /></Field>
-          <label className="row small b"><Toggle on={f.pin_used === "true"} onChange={(v) => set("pin_used", v ? "true" : "")} />PIN used</label>
+          {!calls && <label className="row small b"><Toggle on={f.pin_used === "true"} onChange={(v) => set("pin_used", v ? "true" : "")} />PIN used</label>}
+          {calls && <Field label="Result"><select className="input" value={(f as any).status || ""} onChange={(e) => set("status", e.target.value)}>
+            <option value="">All</option><option value="ok">Succeeded</option><option value="denied">Refused (no access)</option><option value="error">Failed</option></select></Field>}
         </div>
       </div>
-      <div className="card flush">
+      {calls ? <ApiCalls rows={rows} /> : <div className="card flush">
         <table className="t">
           <thead><tr><th>Time</th><th>User</th><th>Outlet</th><th>Action</th><th>Details</th><th>PIN</th><th>Device / IP</th></tr></thead>
           <tbody>{rows.map((e: any) => (
@@ -149,7 +171,8 @@ export function Audit() {
               <td className="small" style={{ maxWidth: 420, wordBreak: "break-word" }}><b>{e.entity} {e.entity_id}</b>{e.before && <span className="muted"> · before {JSON.stringify(e.before)}</span>}{e.after && <span> → {JSON.stringify(e.after)}</span>}</td>
               <td>{e.pin_used ? "✓" : ""}</td><td className="small muted">{e.device?.slice(0, 8)}<br />{e.ip}</td></tr>
           ))}{!rows.length && <tr><td className="empty" colSpan={7}>No entries</td></tr>}</tbody>
-        </table>
+        </table></div>}
+      <div className="card flush" style={{ marginTop: -1 }}>
         <div className="row" style={{ justifyContent: "flex-end", padding: 12 }}>
           <span className="small muted">{data?.count ? `${page * 100 + 1}–${Math.min((page + 1) * 100, data.count)} of ${data.count}` : ""}</span>
           <button className="btn sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Newer</button>
@@ -172,7 +195,15 @@ export function Outlets() {
   return (
     <Page title={hq ? "Outlets" : "My outlet"} sub={hq ? "Each outlet has its own address, hours, rooms, staff, menu, stock and daily PIN."
       : "Update your outlet's contact details and opening hours. HQ handles the outlet's name, clock-in settings and app listing."}
-      actions={hq && <button className="btn p" onClick={() => setForm({})}>Add outlet</button>}>
+      actions={hq && <>
+        {data.some((o: any) => o.is_active && !o.visible_in_app) && <button className="btn" onClick={async () => {
+          const hidden = data.filter((o: any) => o.is_active && !o.visible_in_app);
+          if (!confirm(`Show these ${hidden.length} outlets to clients in the app?\n\n${hidden.map((o: any) => `${o.code} · ${o.name}`).join("\n")}\n\nYou can hide any of them again with its switch (e.g. the HQ office).`)) return;
+          try { for (const o of hidden) await api(`/outlets/${o.id}`, { method: "PATCH", body: { visible_in_app: true } }); }
+          catch (e: any) { alert(e.message || e); }
+          qc.invalidateQueries({ queryKey: ["outlets"] });
+        }}>Show all outlets in the client app</button>}
+        <button className="btn p" onClick={() => setForm({})}>Add outlet</button></>}>
       <div className="grid g2">
         {data.map((o: any) => (
           <div key={o.id} className="card col">

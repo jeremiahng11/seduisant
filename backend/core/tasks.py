@@ -34,3 +34,15 @@ def rotate_daily_pins():
 def send_sms(phone, text):
     """Plug in an SMS / WhatsApp provider here (e.g. Twilio, MessageBird, a local MY gateway)."""
     log.info("sms to %s: %s", phone, text.split(":")[0])
+
+
+@shared_task
+def prune_api_log():
+    """Keep the API call log for API_LOG_DAYS (default 365). The business audit trail is kept for ever."""
+    import os
+    from datetime import timedelta
+    from django.utils import timezone
+    from core.models import ApiRequestLog
+    days = max(30, int(os.environ.get("API_LOG_DAYS", "365")))
+    n, _ = ApiRequestLog.objects.filter(at__lt=timezone.now() - timedelta(days=days)).delete()
+    return n

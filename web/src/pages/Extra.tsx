@@ -251,7 +251,15 @@ export function AuditTools({ filters }: { filters: Record<string, any> }) {
   const [res, setRes] = useState<any>(null);
   const [err, setErr] = useState<any>(null);
   const verify = async () => { setErr(null); try { setRes(await api("/audit/verify")); } catch (e) { setErr(e); } };
-  const exp = async () => { setErr(null); try { await download(`/audit?${qs({ ...filters, export: "csv" })}`, `audit-trail-${isoDate(new Date())}.csv`); } catch (e) { setErr(e); } };
+  const exp = async () => {
+    setErr(null);
+    const calls = filters.kind === "calls";
+    const { kind, ...rest } = filters;
+    try {
+      if (calls) await download(`/audit/requests?${qs({ ...rest, export: "csv" })}`, `api-calls-${isoDate(new Date())}.csv`);
+      else await download(`/audit?${qs({ ...filters, export: "csv" })}`, `audit-trail-${isoDate(new Date())}.csv`);
+    } catch (e) { setErr(e); }
+  };
   return (
     <div className="row">
       {res && <Badge tone={res.ok ? "green" : "red"}>{res.ok ? `Chain intact · ${res.entries} entries` : `Broken at #${res.first_bad_id}`}</Badge>}
