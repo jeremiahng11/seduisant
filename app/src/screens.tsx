@@ -5,6 +5,25 @@ import { ArrowRight, Bell, Check, ChevronLeft, Clock, Download, FileText, Gift, 
 import { api, download, fmtDate, fmtTime, initials, isoDate, list, rm } from "./api";
 import { useMe } from "./main";
 
+/* Online payment: the gateway (Stripe) answers with a page to send the client to; the demo gateway pays at once. */
+async function startPayment(path: string, body: any = {}) {
+  const r: any = await api(path, { body: { method: "FPX", ...body } });
+  if (r && r.redirect_url) { window.location.href = r.redirect_url; return { redirected: true }; }
+  return r;
+}
+
+/* Back from Stripe: apply the payment straight away (the webhook does it too) and tidy the address bar. */
+function useStripeReturn(onDone: (r: any) => void) {
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const sid = q.get("session_id");
+    if (q.get("cancelled")) { onDone({ status: "CANCELLED" }); window.history.replaceState(null, "", window.location.pathname); return; }
+    if (!sid) return;
+    window.history.replaceState(null, "", window.location.pathname + "?done=1");
+    api("/payments/stripe/return", { body: { session_id: sid } }).then(onDone).catch(() => onDone({ status: "CHECKING" }));
+  }, []); // eslint-disable-line
+}
+
 const Back = ({ title }: { title: string }) => {
   const nav = useNavigate();
   return <div className="top"><button className="back" onClick={() => nav(-1)} aria-label="Back"><ChevronLeft size={20} /></button><div className="h2">{title}</div></div>;
@@ -183,7 +202,10 @@ export function Book() {
     try {
       const a = await api("/appointments", { body: { outlet: outlet.id, therapist: staff, start: slot.start,
         items: [{ service_id: service.id, ...(pkg && usePkg ? { package_balance_id: pkg.id } : {}) }] } });
-      if (a.status === "AWAITING_PAYMENT") await api(`/appointments/${a.id}/pay`, { body: { method: "FPX" } });
+      if (a.status === "AWAITING_PAYMENT") {
+        const r = await startPayment(`/appointments/${a.id}/pay`);
+        if (r?.redirected) return;
+      }
       qc.invalidateQueries();
       nav(`/bookings/${a.id}?done=1`);
     } catch (e) { setErr(e); } finally { setBusy(false); }
@@ -237,8 +259,7 @@ export function Book() {
         <div className="card"><b>{service.name}</b><div className="small muted">{fmtDate(slot.start)} · {slot.time} · {staffNames[String(staff)]} · {outlet.name}</div></div>
         {pkg && <label className="card row"><input type="checkbox" checked={usePkg} onChange={(e) => setUsePkg(e.target.checked)} /><div className="grow"><b>Use my package</b><div className="small muted">{pkg.sessions_left} of {pkg.sessions_total} sessions left</div></div></label>}
         <div className="card row"><span className="grow">To pay now</span><b style={{ fontSize: 20 }}>{pkg && usePkg ? rm(0) : rm(service.normal_price)}</b></div>
-        {!(pkg && usePkg) && <div className="card col" style={{ gap: 8 }}><div className="label">Pay with</div>
-          {["FPX online banking", "Card", "Touch 'n Go eWallet", "GrabPay"].map((m, i) => <label key={m} className="row"><input type="radio" name="pm" defaultChecked={i === 0} />{m}</label>)}</div>}
+        {!(pkg && usePkg) && <div className="card small muted">You'll pay in ringgit on Stripe's secure page: card, FPX online banking or e-wallet.</div>}
         <div className="note"><ShieldCheck size={16} color="#8D571F" /><span>Your slot is confirmed the moment payment succeeds.</span></div>
         <Err e={err} />
         <button className="cta" disabled={busy} onClick={book}>{pkg && usePkg ? "Confirm booking" : `Pay ${rm(service.normal_price)}`}</button>
@@ -279,12 +300,22 @@ export function BookingDetail() {
   const [err, setErr] = useState<any>(null);
   const done = new URLSearchParams(location.search).get("done");
   const { data: a, refetch } = useQuery({ queryKey: ["appt", id], queryFn: () => api(`/appointments/${id}`) });
+  const [payMsg, setPayMsg] = useState("");
+  useStripeReturn((r) => {
+    if (r.status === "CANCELLED") setPayMsg("Payment not completed. Your slot is held a little longer — tap Pay to try again.");
+    else if (r.status === "REFUNDED") setPayMsg(r.note || "We couldn't apply your payment, so it has been refunded.");
+    else if (r.status === "OPEN" || r.status === "CHECKING") setPayMsg("We're confirming your payment with the bank. This page updates in a moment.");
+    qc.invalidateQueries(); refetch();
+    if (r.status === "OPEN" || r.status === "CHECKING") setTimeout(() => refetch(), 5000);
+  });
+  const pay = async () => { setErr(null); try { const r = await startPayment(`/appointments/${id}/pay`); if (!r?.redirected) { qc.invalidateQueries(); refetch(); } } catch (e) { setErr(e); } };
   if (!a) return null;
   const act = async (path: string, body: any = {}) => { setErr(null); try { await api(`/appointments/${id}/${path}`, { body }); qc.invalidateQueries(); refetch(); } catch (e) { setErr(e); } };
   const hoursAway = (new Date(a.start).getTime() - Date.now()) / 3600000;
   return (
     <div className="col">
       <Back title="Booking" />
+      {payMsg && a.status !== "CONFIRMED" && <div className="note"><Info size={16} color="#8D571F" /><span>{payMsg}</span></div>}
       {done && a.status === "CONFIRMED" && <div className="card" style={{ textAlign: "center" }}><div style={{ width: 70, height: 70, borderRadius: "50%", background: "#E3F2EA", margin: "0 auto", display: "flex", alignItems: "center", justifyContent: "center" }}><Check size={38} color="#3E8E6A" /></div><div className="h2" style={{ marginTop: 10 }}>You're confirmed!</div></div>}
       <div className="card"><div className="row"><Badge s={a.status} /><span className="grow" /><span className="small muted">{a.code}</span></div>
         <div className="b" style={{ marginTop: 8, fontSize: 17 }}>{a.items.map((i: any) => i.service_name).join(" + ")}</div>
@@ -293,7 +324,7 @@ export function BookingDetail() {
       </div>
       {a.status === "AWAITING_PAYMENT" && <>
         <div className="note"><Clock size={16} color="#C8861C" /><span>Pay {rm(a.amount_due)}{a.payment_due_at ? ` by ${fmtDate(a.payment_due_at)} ${fmtTime(a.payment_due_at)}` : ""} to keep this slot. It's confirmed only once paid.</span></div>
-        <button className="cta" onClick={() => act("pay", { method: "FPX" })}>Pay {rm(a.amount_due)}</button>
+        <button className="cta" onClick={pay}>Pay {rm(a.amount_due)}</button>
       </>}
       {["AWAITING_PAYMENT", "CONFIRMED"].includes(a.status) && <>
         {!a.standin_requested ? <button className="cta2" onClick={() => act("standin")}>My beautician can't make it — request a stand-in</button> : <div className="note">Stand-in requested — the outlet will confirm who takes care of you.</div>}
@@ -425,12 +456,20 @@ export function Invoices() {
   const pay = async (i: any) => {
     setErr(null); setBusy(i.id);
     try {
-      const r: any = await api(`/invoices/${i.id}/checkout`, { body: { method: "FPX" } });
-      if (r.redirect_url) { location.href = r.redirect_url; return; }
+      const r: any = await startPayment(`/invoices/${i.id}/checkout`);
+      if (r?.redirected) return;
       setDone(`Paid ${rm(r.total)} for ${r.code}. Thank you!`);
       qc.invalidateQueries({ queryKey: ["my-invoices"] }); qc.invalidateQueries({ queryKey: ["my-invoices-all"] }); qc.invalidateQueries({ queryKey: ["my-profile"] });
     } catch (e) { setErr(e); } finally { setBusy(null); }
   };
+  useStripeReturn((r) => {
+    const msgs: Record<string, string> = { PAID: `Paid ${rm(r.amount)} for ${r.code}. Thank you!`, CANCELLED: "Payment not completed. You can try again any time.",
+      REFUNDED: r.note || "We couldn't apply your payment, so it has been refunded.", OPEN: "We're confirming your payment with the bank. This page updates in a moment.",
+      CHECKING: "We're confirming your payment with the bank. This page updates in a moment." };
+    setDone(msgs[r.status] || "");
+    qc.invalidateQueries({ queryKey: ["my-invoices"] }); qc.invalidateQueries({ queryKey: ["my-invoices-all"] });
+    if (r.status === "OPEN" || r.status === "CHECKING") setTimeout(() => qc.invalidateQueries({ queryKey: ["my-invoices-all"] }), 5000);
+  });
   const label: Record<string, [string, string]> = { UNPAID: ["To pay", "a"], PAID: ["Paid", "g"], VOID: ["Cancelled", "r"] };
   return (
     <div className="col">

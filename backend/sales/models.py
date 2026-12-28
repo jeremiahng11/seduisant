@@ -135,6 +135,7 @@ class Refund(models.Model):
     authorised_by = models.ForeignKey("core.User", on_delete=models.PROTECT, related_name="+")
     authorisation = models.CharField(max_length=10, help_text="direct (HQ) or pin")
     is_full = models.BooleanField(default=False)
+    provider_ref = models.CharField(max_length=80, blank=True, help_text="Gateway refund id (e.g. Stripe re_…)")
     at = models.DateTimeField(auto_now_add=True)
 
 
@@ -255,3 +256,35 @@ class EInvoice(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+
+
+class OnlinePayment(models.Model):
+    """A client paying online through the gateway (Stripe Checkout): one per checkout page opened."""
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "Waiting for the client to pay"
+        PAID = "PAID", "Paid"
+        EXPIRED = "EXPIRED", "Expired / abandoned"
+        FAILED = "FAILED", "Payment failed"
+        REFUNDED = "REFUNDED", "Paid but couldn't be applied — refunded"
+
+    provider = models.CharField(max_length=10, default="stripe")
+    session_id = models.CharField(max_length=120, unique=True)
+    kind = models.CharField(max_length=12, help_text="invoice or appointment")
+    object_id = models.PositiveIntegerField()
+    code = models.CharField(max_length=40)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    currency = models.CharField(max_length=3, default="MYR")
+    url = models.URLField(max_length=1000, blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.OPEN, db_index=True)
+    payment_intent = models.CharField(max_length=80, blank=True)
+    method = models.CharField(max_length=10, blank=True)
+    note = models.CharField(max_length=300, blank=True)
+    user = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["kind", "object_id"])]

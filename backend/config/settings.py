@@ -226,7 +226,9 @@ SEDUISANT = {
     # Set once an SMS gateway is connected in core.tasks.send_sms ("" = none yet).
     "SMS_PROVIDER": env("SMS_PROVIDER", ""),
     "CLIENT_OTP": env_bool("CLIENT_OTP", False),   # members use mobile + password; SMS codes for clients are off
-    "PAYMENT_PROVIDER": env("PAYMENT_PROVIDER", "mock"),
+    "PAYMENT_PROVIDER": env("PAYMENT_PROVIDER", "mock"),       # mock | stripe
+    # Where Stripe sends the client back after paying (the client app).
+    "CLIENT_APP_URL": env("CLIENT_APP_URL", "https://seduisant-app.onrender.com"),
     "FACE_MATCH_PROVIDER": env("FACE_MATCH_PROVIDER", "review"),
 }
 FIELD_ENCRYPTION_KEY = env("FIELD_ENCRYPTION_KEY", "")

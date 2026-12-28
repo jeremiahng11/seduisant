@@ -217,6 +217,14 @@ def refund(inv, by, *, lines, method, reason, pin=None):
     if method == Refund.Method.WALLET and inv.client_id:
         from people.models import Client
         Client.objects.filter(pk=inv.client_id).update(wallet_balance=F("wallet_balance") + total)
+    elif method == Refund.Method.ORIGINAL:
+        # Paid online through Stripe → the money goes back through Stripe automatically. Paid at the desk (cash,
+        # terminal) → staff hand it back the same way, as before.
+        online = inv.payments.filter(provider_ref__startswith="pi_").first()
+        if online:
+            from sales.payments import StripeProvider
+            rf.provider_ref = StripeProvider().refund(online, total, rf.pk)
+            rf.save(update_fields=["provider_ref"])
     audit.log("refund." + ("full" if rf.is_full else "partial"), actor=by, outlet=inv.outlet_id, entity="Invoice",
               entity_id=inv.pk, after={"amount": total, "method": method, "reason": reason}, pin_used=how == "pin")
     if inv.client_id:
