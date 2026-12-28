@@ -19,6 +19,14 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.13.5
+      - key: MYINVOIS_CLIENT_ID      # LHDN MyInvois ERP credentials — set in the dashboard, never in git
+        sync: false
+      - key: MYINVOIS_CLIENT_SECRET
+        sync: false
+      - key: MYINVOIS_CERT_P12_BASE64   # optional: digital certificate (.p12, base64) → signed v1.1 documents
+        sync: false
+      - key: MYINVOIS_CERT_PASSWORD
+        sync: false
       - key: DATABASE_URL
         fromDatabase:
           name: seduisant-db
@@ -68,6 +76,14 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.13.5
+      - key: MYINVOIS_CLIENT_ID      # LHDN MyInvois ERP credentials — set in the dashboard, never in git
+        sync: false
+      - key: MYINVOIS_CLIENT_SECRET
+        sync: false
+      - key: MYINVOIS_CERT_P12_BASE64   # optional: digital certificate (.p12, base64) → signed v1.1 documents
+        sync: false
+      - key: MYINVOIS_CERT_PASSWORD
+        sync: false
       - key: DATABASE_URL
         fromDatabase:
           name: seduisant-db
@@ -193,3 +209,5 @@ envVarGroups:
         value: "0"
       - key: PAYMENT_PROVIDER
         value: mock                # switch when gateway credentials arrive
+      - key: MYINVOIS_ENV
+        value: sandbox             # LHDN e-Invoice: sandbox (preprod) until go-live, then production

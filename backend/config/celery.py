@@ -10,6 +10,7 @@ app.config_from_object("django.conf:settings", namespace="CELERY")
 app.autodiscover_tasks()
 
 app.conf.beat_schedule = {
+    "einvoice-refresh": {"task": "sales.tasks.refresh_einvoices", "schedule": crontab(minute="*/10")},
     "rotate-pins": {"task": "core.tasks.rotate_daily_pins", "schedule": crontab(hour=0, minute=0)},
     "release-unpaid": {"task": "bookings.tasks.release_unpaid", "schedule": 60.0},
     "payment-reminders": {"task": "bookings.tasks.payment_reminders", "schedule": crontab(minute="*/15")},

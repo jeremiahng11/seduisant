@@ -55,6 +55,25 @@ Staff sign in on the console with **mobile number + password + a 6-digit code fr
 - **`STAFF_MFA`** (on seduisant-api): `required` (the default), `optional` or `off`.
 - With MFA, staff no longer need SMS codes, so keep `OTP_DEV_ECHO` at `0`. Members sign in to the app with their mobile number and a password (no SMS). Imported clients get their first password from the front desk: **Clients → (client) → Set password** shows a temporary password once, and the client chooses her own at first sign-in. New members can sign up in the app; numbers already on file can't be claimed there. 5 wrong passwords lock the account for 15 minutes; a front-desk reset unlocks it.
 
+## LHDN e-Invoice (MyInvois)
+
+Paid sales are reported to LHDN: an e-Invoice for a sale when the client asks (Sales & Invoices → **e-Invoice**),
+and every other sale in the **monthly consolidated e-Invoice** (e-Invoice (LHDN) page, send within 7 days after the
+month ends). Validated e-Invoices get LHDN's QR code on the invoice PDF.
+
+Testing first, on the sandbox (`MYINVOIS_ENV=sandbox`, the default):
+1. Register the company at https://preprod-mytax.hasil.gov.my (the testing MyTax) and open **MyInvois**.
+2. Profile menu → **View Taxpayer Profile** → **ERP** → **Register ERP**. Name it "Séduisant", secret expiry 3 years,
+   tick Primary ERP, Register. Copy the **Client ID** and **Client Secret 1** — they're shown once.
+3. Render → seduisant-api **and** seduisant-worker → Environment: set `MYINVOIS_CLIENT_ID` and `MYINVOIS_CLIENT_SECRET`.
+4. In the console: e-Invoice (LHDN) → **Edit** company details (TIN, SSM number, MSIC 96020, address) → **Test connection**.
+5. Mark a test sale paid → **e-Invoice** → enter test buyer details → check it in https://preprod.myinvois.hasil.gov.my.
+
+Go-live: repeat step 2 at https://mytax.hasil.gov.my (production has different credentials), put those in Render and set
+`MYINVOIS_ENV=production`. Documents go as version 1.0 (unsigned). For version 1.1, buy a digital certificate from an
+LHDN-approved CA and set `MYINVOIS_CERT_P12_BASE64` (`base64 -w0 cert.p12`) and `MYINVOIS_CERT_PASSWORD`.
+Tax on e-Invoices is "06 Not applicable" — if Séduisant registers for SST, tell the developer before charging it.
+
 ## Before go-live
 
 - [ ] Turn on database backups and point-in-time recovery in the Postgres settings.

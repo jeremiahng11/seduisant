@@ -33,6 +33,8 @@ class Invoice(models.Model):
     notes = models.CharField(max_length=500, blank=True, help_text="Shown on the invoice")
     sent_at = models.DateTimeField(null=True, blank=True, help_text="When it was sent to the client's app")
     payment_method = models.CharField(max_length=20, blank=True)
+    einvoice = models.ForeignKey("sales.EInvoice", null=True, blank=True, on_delete=models.SET_NULL,
+                                 related_name="invoices", help_text="LHDN e-Invoice this sale is reported in")
 
     class Meta:
         ordering = ["-created_at"]
@@ -210,3 +212,46 @@ class ImportFile(models.Model):
     size = models.PositiveIntegerField(default=0)
     kind = models.CharField(max_length=30, blank=True, help_text="Report type, recognised when uploaded")
     data = models.BinaryField()
+
+
+class EInvoice(models.Model):
+    """A document sent to LHDN MyInvois: an e-Invoice for one sale (the client asked for it, with her tax details)
+    or the monthly consolidated e-Invoice for every other sale (buyer = General Public)."""
+
+    class Kind(models.TextChoices):
+        INDIVIDUAL = "INDIVIDUAL", "For one client"
+        CONSOLIDATED = "CONSOLIDATED", "Monthly consolidated"
+
+    class Status(models.TextChoices):
+        SUBMITTED = "SUBMITTED", "Sent — LHDN is checking it"
+        VALID = "VALID", "Validated by LHDN"
+        INVALID = "INVALID", "Rejected by LHDN validation"
+        REJECTED = "REJECTED", "Not accepted"
+        CANCELLED = "CANCELLED", "Cancelled"
+        FAILED = "FAILED", "Couldn't be sent"
+
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    code = models.CharField(max_length=50, help_text="Our document number (codeNumber)")
+    env = models.CharField(max_length=10, default="sandbox")
+    version = models.CharField(max_length=4, default="1.0")
+    period_start = models.DateField(null=True, blank=True)
+    period_end = models.DateField(null=True, blank=True)
+    buyer = models.JSONField(default=dict, blank=True, help_text="Buyer's tax details (individual e-Invoices only)")
+    total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    line_count = models.PositiveIntegerField(default=0)
+    document = models.TextField(blank=True, help_text="The JSON sent to LHDN")
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.SUBMITTED, db_index=True)
+    submission_uid = models.CharField(max_length=40, blank=True)
+    uuid = models.CharField(max_length=40, blank=True, db_index=True)
+    long_id = models.CharField(max_length=80, blank=True)
+    errors = models.JSONField(default=list, blank=True)
+    created_by = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    validated_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancel_reason = models.CharField(max_length=300, blank=True)
+    checked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]

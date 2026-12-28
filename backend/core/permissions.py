@@ -29,6 +29,8 @@ CAPS = {
     "refund.direct": "Refund without a PIN",
     "refund.with_pin": "Refund with today's outlet PIN",
     "confirmations.review": "Resolve disputed / unconfirmed treatments",
+    "einvoice.issue": "Send an LHDN e-Invoice for a paid sale when the client asks for one",
+    "einvoice.manage": "LHDN e-Invoice: company details, monthly consolidated e-Invoice, cancelling",
     # PIN
     "pins.hold": "View, rotate and send daily PINs",
     "pins.request": "Request today's PIN from HQ",
@@ -55,7 +57,8 @@ CAPS = {
 # For the Access control page: features grouped by area, in this order.
 AREAS = [
     ("Bookings & clients", ["bookings.all", "bookings.outlet", "bookings.own", "confirmations.review"]),
-    ("Invoices & sales", ["invoices.create", "sales.pos", "refund.direct", "refund.with_pin", "pricing.approve"]),
+    ("Invoices & sales", ["invoices.create", "sales.pos", "refund.direct", "refund.with_pin", "pricing.approve",
+                          "einvoice.issue", "einvoice.manage"]),
     ("Daily PIN", ["pins.hold", "pins.request"]),
     ("Roster, leave & attendance", ["roster.view", "staff.outlet", "staff.manage", "hr.approve_outlet",
                                     "hr.approve_all", "hr.manage", "attendance.outlet", "attendance.all"]),
@@ -75,15 +78,15 @@ ROLE_CAPS = {
     Role.HR_ADMIN: EVERYONE | {"hr.manage", "hr.approve_all", "attendance.all", "staff.manage", "confirmations.review"},
     # Outlet manager: runs her outlet; no payslips / salaries and no control of the daily PIN (she asks HQ for it).
     Role.OUTLET_MANAGER: EVERYONE | {
-        "bookings.outlet", "refund.with_pin", "confirmations.review", "pins.request", "outlet.settings",
+        "bookings.outlet", "refund.with_pin", "confirmations.review", "pins.request", "outlet.settings", "einvoice.issue",
         "reports.outlet", "audit.outlet", "staff.outlet", "roster.view", "hr.approve_outlet", "attendance.outlet",
     },
-    Role.FRONT_DESK: EVERYONE | {"bookings.outlet", "refund.with_pin", "roster.view"},
+    Role.FRONT_DESK: EVERYONE | {"bookings.outlet", "refund.with_pin", "roster.view", "einvoice.issue"},
     # Staff: her own work (bookings, leave, payslip) plus the outlet roster and who's on leave.
     Role.STAFF: EVERYONE | {"bookings.own", "roster.view"},
     # Accounts / Finance: sales reports, audit trail and invoicing. Salaries & payroll only for the people the Owner
     # puts in the "Payroll" group — not every Finance user.
-    Role.ACCOUNTS: EVERYONE | {"reports.group", "audit.all"},
+    Role.ACCOUNTS: EVERYONE | {"reports.group", "audit.all", "einvoice.issue", "einvoice.manage"},
     Role.CLIENT: set(),
 }
 
