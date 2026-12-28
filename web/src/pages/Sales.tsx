@@ -315,7 +315,7 @@ function PriceTable({ kind }: { kind: string }) {
                   title={e ? (sel.includes(o.id) ? `Click to stop selling at ${o.code}` : `Click to sell at ${o.code}`) : sel.includes(o.id) ? `Sold at ${o.code}` : `Not sold at ${o.code}`}>
                   <Badge tone={sel.includes(o.id) ? "bronze" : "grey"}>{o.code}</Badge></span>))}</div>
                 {e && <div className="small muted" style={{ marginTop: 4 }}>Click an outlet to switch it</div>}</td>
-              {kind === "products" && <td>{r.is_backbar ? <span className="small muted">cabin</span>
+              {kind === "products" && <td>{r.is_backbar ? <span className="small muted">cabin</span> : Number(r.normal_price) <= 0 ? <span className="small muted" title="Set a price to sell it in the app">no price</span>
                 : <input type="checkbox" checked={!!r.sold_in_eshop} title={r.sold_in_eshop ? "Shown in the client app shop" : "Not in the app shop"}
                   onChange={(ev) => patch(r, { sold_in_eshop: ev.target.checked })} />}</td>}
               <td><input type="checkbox" checked={r.is_active} title={r.is_active ? "On: can be sold and booked" : "Off: hidden and can't be sold"}

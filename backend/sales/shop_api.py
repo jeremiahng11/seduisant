@@ -49,7 +49,7 @@ def shop_checkout(request):
         if ok and kind == "SERVICE":
             ok = obj.bookable_in_app
         if ok and kind == "PRODUCT":
-            ok = obj.sold_in_eshop and not obj.is_backbar
+            ok = obj.sold_in_eshop and not obj.is_backbar and obj.normal_price > 0
         if not ok:
             raise BusinessError("not_available", f"{getattr(obj, 'name', 'An item')} isn't available at {outlet.name} in the app")
         # The client always pays the normal price; staff credit for commission goes to her consultant, if she has one.
