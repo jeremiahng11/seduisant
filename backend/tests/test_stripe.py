@@ -108,7 +108,7 @@ def test_return_applies_payment_when_webhook_is_late(api, stripe_on, frontdesk, 
     inv.refresh_from_db(); assert inv.status == "PAID" and inv.payment_method == "CARD"
 
 
-def test_booking_paid_online_is_confirmed_and_slot_held_while_paying(api, stripe_on, tess, jb, cindy, svc):
+def test_booking_paid_online_is_confirmed_and_slot_held_while_paying(pay_at_booking, api, stripe_on, tess, jb, cindy, svc):
     a = bk.create_booking(client=tess.client, outlet=jb, therapist=cindy.staff_profile, start=at(5, 11),
                           items=[{"service_id": svc["FC-024"].pk}], by=tess)
     assert a.status == "AWAITING_PAYMENT"
@@ -124,7 +124,7 @@ def test_booking_paid_online_is_confirmed_and_slot_held_while_paying(api, stripe
     assert a.invoices.get().payment_method == "EWALLET"
 
 
-def test_payment_for_released_booking_is_refunded_automatically(api, stripe_on, tess, jb, cindy, svc):
+def test_payment_for_released_booking_is_refunded_automatically(pay_at_booking, api, stripe_on, tess, jb, cindy, svc):
     from bookings.models import Appointment
     from sales.models import OnlinePayment
     a = bk.create_booking(client=tess.client, outlet=jb, therapist=cindy.staff_profile, start=at(5, 11),

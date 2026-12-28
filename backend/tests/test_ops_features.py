@@ -47,7 +47,7 @@ def test_new_staff_booking_notifies_beautician_and_outlet_desk(frontdesk, manage
     assert frontdesk.phone not in to          # the person who made it is not told about it
 
 
-def test_app_booking_announced_to_staff_once_paid(tess, jb, cindy, svc):
+def test_app_booking_announced_to_staff_once_paid(pay_at_booking, tess, jb, cindy, svc):
     a = _book(tess, tess, jb, cindy, svc)
     assert not Notification.objects.filter(kind="booking_new", data__appointment=a.pk).exists()
     bk.pay_booking(a, tess)
@@ -285,7 +285,7 @@ def test_staff_booking_logged_with_details_and_hq_notified(frontdesk, hq, tess, 
     assert Notification.objects.filter(user=hq, kind="booking_by_staff", data__appointment=a.pk).exists()
 
 
-def test_client_app_booking_does_not_alert_hq(hq, tess, jb, cindy, svc):
+def test_client_app_booking_does_not_alert_hq(pay_at_booking, hq, tess, jb, cindy, svc):
     a = _book(tess, tess, jb, cindy, svc, day=5)
     assert not Notification.objects.filter(user=hq, kind="booking_by_staff", data__appointment=a.pk).exists()
     assert AuditLog.objects.filter(action="booking.create", entity_id=str(a.pk)).exists()

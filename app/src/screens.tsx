@@ -194,7 +194,7 @@ export function Book() {
   const [slot, setSlot] = useState<any>(null);
   const [staff, setStaff] = useState<number | null>(null);
   const [preferred, setPreferred] = useState<number | null>(null);
-  const [usePkg, setUsePkg] = useState(true);
+  const usePkg = true;
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
@@ -225,7 +225,7 @@ export function Book() {
 
   return (
     <div className="col">
-      <div className="top">{step > 1 && <button className="back" onClick={() => setStep(step - 1)} aria-label="Back"><ChevronLeft size={20} /></button>}<div className="h2">{["", "Choose outlet", "Choose treatment", "Date & time", "Review & pay"][step]}</div></div>
+      <div className="top">{step > 1 && <button className="back" onClick={() => setStep(step - 1)} aria-label="Back"><ChevronLeft size={20} /></button>}<div className="h2">{["", "Choose outlet", "Choose treatment", "Date & time", "Review & confirm"][step]}</div></div>
       <div className="steps">{[1, 2, 3, 4].map((k) => <div key={k} className={k <= step ? "on" : ""} />)}</div>
       {step === 1 && <>
         {outlets.map((o: any) => (
@@ -233,15 +233,21 @@ export function Book() {
             <Store color="#8D571F" /><div className="grow"><b>{o.name}</b><div className="small muted">{o.address}</div></div></button>
         ))}
       </>}
-      {step === 2 && <div className="grid2">
-        {services.map((s: any) => (
-          <button key={s.id} className="card" style={{ textAlign: "left", padding: 8 }} onClick={() => { setService(s); setSlot(null); setStep(3); }}>
-            <div className="tile"><Sparkles color="#8D571F" size={28} /></div>
-            <div className="b small" style={{ marginTop: 8 }}>{s.name}</div>
-            <div className="row small" style={{ justifyContent: "space-between" }}><span className="muted">{s.duration_min} min</span><b>{rm(s.normal_price)}</b></div>
-          </button>
-        ))}
-      </div>}
+      {step === 2 && <>
+        {!services.length && <div className="card small"><b>No treatments to book here yet.</b><div className="muted" style={{ marginTop: 6 }}>
+          You can book the treatments and packages your outlet has added for you. Ask the front desk or your beautician, and they'll appear under My packages.</div></div>}
+        <div className="grid2">
+        {services.map((s: any) => {
+          const left = (prof?.packages || []).filter((p: any) => p.service === s.id && p.sessions_left > 0).reduce((a: number, p: any) => a + p.sessions_left, 0);
+          return (
+            <button key={s.id} className="card" style={{ textAlign: "left", padding: 8 }} onClick={() => { setService(s); setSlot(null); setStep(3); }}>
+              <div className="tile"><Sparkles color="#8D571F" size={28} /></div>
+              <div className="b small" style={{ marginTop: 8 }}>{s.name}</div>
+              <div className="row small" style={{ justifyContent: "space-between" }}><span className="muted">{s.duration_min} min</span><b>{left} left</b></div>
+            </button>
+          );
+        })}
+        </div></>}
       {step === 3 && <>
         <div className="days">{days.map((d) => (
           <button key={d.toISOString()} className={`day ${day === isoDate(d) ? "on" : ""}`} onClick={() => { setDay(isoDate(d)); setSlot(null); }}>
@@ -269,12 +275,11 @@ export function Book() {
       </>}
       {step === 4 && <>
         <div className="card"><b>{service.name}</b><div className="small muted">{fmtDate(slot.start)} · {slot.time} · {staffNames[String(staff)]} · {outlet.name}</div></div>
-        {pkg && <label className="card row"><input type="checkbox" checked={usePkg} onChange={(e) => setUsePkg(e.target.checked)} /><div className="grow"><b>Use my package</b><div className="small muted">{pkg.sessions_left} of {pkg.sessions_total} sessions left</div></div></label>}
-        <div className="card row"><span className="grow">To pay now</span><b style={{ fontSize: 20 }}>{pkg && usePkg ? rm(0) : rm(service.normal_price)}</b></div>
-        {!(pkg && usePkg) && <div className="card small muted">You'll pay in ringgit on Stripe's secure page: card, FPX online banking or e-wallet.</div>}
-        <div className="note"><ShieldCheck size={16} color="#8D571F" /><span>Your slot is confirmed the moment payment succeeds.</span></div>
+        {pkg ? <div className="card row"><Gift color="#8D571F" /><div className="grow"><b>Uses 1 session from My packages</b><div className="small muted">{pkg.sessions_left} of {pkg.sessions_total} sessions left · nothing to pay</div></div></div>
+          : <div className="card small">You have no sessions left for this treatment. Ask the outlet to add more.</div>}
+        <div className="note"><ShieldCheck size={16} color="#8D571F" /><span>Your slot is confirmed straight away.</span></div>
         <Err e={err} />
-        <button className="cta" disabled={busy} onClick={book}>{pkg && usePkg ? "Confirm booking" : `Pay ${rm(service.normal_price)}`}</button>
+        <button className="cta" disabled={busy || !pkg} onClick={book}>Confirm booking</button>
       </>}
     </div>
   );
@@ -522,7 +527,7 @@ const saveCart = (c: any) => { try { sessionStorage.setItem(CART_KEY, JSON.strin
 export function Shop() {
   const nav = useNavigate();
   const [cart, setCart] = useState(loadCart);
-  const [tab, setTab] = useState<"SERVICE" | "PACKAGE" | "PRODUCT">("SERVICE");
+  const tab: "SERVICE" | "PACKAGE" | "PRODUCT" = "PRODUCT" as any;   // treatments and packages are added by staff, not sold in the app
   const [checkout, setCheckout] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<any>(null);
@@ -564,7 +569,7 @@ export function Shop() {
         <div className="row"><b className="grow">Total</b><b style={{ fontSize: 20 }}>{rm(total)}</b></div>
       </div>
       <div className="card small"><MapPin size={15} color="#8D571F" /> <b>{outletName}</b><div className="muted" style={{ marginTop: 6 }}>
-        Treatments and packages go to <b>My packages</b> once paid, ready to book. Products wait at this outlet for you to collect.</div></div>
+        Your products wait at this outlet for you to collect on your next visit.</div></div>
       <div className="card small muted">You'll pay in ringgit on Stripe's secure page: card, FPX online banking or e-wallet.</div>
       <Err e={err} />
       <button className="cta" disabled={busy || !count} onClick={pay}>{busy ? "Opening payment…" : `Pay ${rm(total)}`}</button>
@@ -577,11 +582,10 @@ export function Shop() {
       <div className="card row" style={{ gap: 8 }}><Store size={18} color="#8D571F" />
         <select className="grow" style={{ border: "none", background: "transparent", fontWeight: 600, fontSize: 15 }} value={outlet || ""} onChange={(e) => setOutlet(Number(e.target.value))}>
           <option value="" disabled>Choose your outlet</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></div>
-      <div className="row" style={{ gap: 6 }}>{([["SERVICE", "Treatments"], ["PACKAGE", "Packages"], ["PRODUCT", "Products"]] as const).map(([k, l]) =>
-        <button key={k} className={`pill ${tab === k ? "on" : ""}`} onClick={() => setTab(k)}>{l}</button>)}</div>
       {!outlet && <div className="card small muted">Choose your outlet to see what's available there.</div>}
       {isLoading && outlet && <div className="small muted">Loading…</div>}
-      {outlet && !isLoading && !rows.length && <div className="card small muted">Nothing here at this outlet yet.</div>}
+      {outlet && !isLoading && !rows.length && <div className="card small muted">No products for sale at this outlet yet.</div>}
+      <div className="small muted">Treatments and packages are arranged with your beautician at the outlet.</div>
       {rows.map((r: any) => {
         const q = qtyOf(tab, r.id);
         return (
