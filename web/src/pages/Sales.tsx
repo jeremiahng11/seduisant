@@ -490,9 +490,11 @@ export function Clients() {
     try { await api(`/clients/${c.id}/change-phone`, { body: { phone: p } }); qc.invalidateQueries({ queryKey: ["client", c.id] }); qc.invalidateQueries({ queryKey: ["clients"] }); }
     catch (e) { setErr(e); }
   };
+  const [adding, setAdding] = useState(false);
   const tabs: [string, string][] = [["", "All clients"], ["owed", "Products waiting"], ["outstanding", "Owes money"]];
   return (
-    <Page title="Clients" actions={<input className="input" style={{ width: 260 }} placeholder="Search name, phone, code, membership" value={q} onChange={(e) => setQ(e.target.value)} />}>
+    <Page title="Clients" actions={<><input className="input" style={{ width: 260 }} placeholder="Search name, phone, code, membership" value={q} onChange={(e) => setQ(e.target.value)} />
+      {can("bookings.outlet", "bookings.all") && <button className="btn p" onClick={() => setAdding(true)}><Plus size={15} />Add client</button>}</>}>
       <div className="row" style={{ gap: 8, marginBottom: 12 }}>{tabs.map(([k, l]) => (
         <button key={k} className={`btn ${has === k ? "primary" : "ghost"}`} onClick={() => setHas(k)}>{l}</button>))}</div>
       <div className="card flush"><table className="t">
@@ -542,6 +544,7 @@ export function Clients() {
           <ClientHistory clientId={selId} />
         </Drawer>
       )}
+      {adding && <AddClient onClose={() => setAdding(false)} onOpen={(id) => { setAdding(false); setSelId(id); qc.invalidateQueries({ queryKey: ["clients"] }); }} />}
     </Page>
   );
 }
@@ -568,6 +571,57 @@ function PayModal({ inv, onClose }: { inv: any; onClose: () => void }) {
       </Field>
       <ErrorText error={err} />
       <button className="btn p" style={{ justifyContent: "center" }} disabled={busy} onClick={pay}>Record {rm(inv.total)} paid</button>
+    </Modal>
+  );
+}
+
+/* Staff add a new client: walk-in, phone enquiry, someone who isn't on the app yet. */
+function AddClient({ onClose, onOpen }: { onClose: () => void; onOpen: (id: number) => void }) {
+  const { me, can } = useAuth() as any;
+  const [f, setF] = useState<any>({ name: "", phone: "", gender: "Female", date_of_birth: "", email: "", source: "Walk-in",
+    home_outlet: me?.outlet || "", consultant: "", marketing_consent: false, app_password: true, skin_notes: "" });
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<any>(null);
+  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets"), enabled: can("bookings.all") });
+  const { data: staff = [] } = useQuery({ queryKey: ["staff", f.home_outlet], enabled: !!f.home_outlet, queryFn: () => list(`/staff?limit=200&outlet=${f.home_outlet}`) });
+  const set = (k: string, v: any) => setF({ ...f, [k]: v });
+  const save = async () => {
+    setErr(null); setBusy(true);
+    try { setDone(await api("/clients", { body: { ...f, consultant: f.consultant || null, home_outlet: f.home_outlet || null } })); }
+    catch (e: any) { setErr(e); } finally { setBusy(false); }
+  };
+  if (done) return (
+    <Modal title="Client added" onClose={() => onOpen(done.id)}>
+      <div><b>{done.name}</b> · {done.code} · {done.phone}</div>
+      {done.temporary_password ? <div className="note small">App sign-in: username <b>{done.phone}</b>, temporary password <b style={{ fontSize: 16, letterSpacing: 1 }}>{done.temporary_password}</b><br />
+        Give it to her now; it isn't shown again. She chooses her own password when she first signs in at the Séduisant app.</div>
+        : <div className="small muted">No app password yet. Use <b>Set password</b> on her record when she wants the app.</div>}
+      <button className="btn p" onClick={() => onOpen(done.id)}>Open her record</button>
+    </Modal>
+  );
+  return (
+    <Modal title="Add client" onClose={onClose}>
+      <Field label="Name"><input className="input" value={f.name} onChange={(e) => set("name", e.target.value)} autoFocus /></Field>
+      <Field label="Mobile number (her app username)"><input className="input" value={f.phone} placeholder="012-345 6789" onChange={(e) => set("phone", e.target.value)} /></Field>
+      <div className="grid g2">
+        <Field label="Gender"><select className="input" value={f.gender} onChange={(e) => set("gender", e.target.value)}><option>Female</option><option>Male</option><option value="">Not given</option></select></Field>
+        <Field label="Date of birth (optional)"><input className="input" type="date" value={f.date_of_birth} onChange={(e) => set("date_of_birth", e.target.value)} /></Field>
+      </div>
+      <Field label="Email (optional)"><input className="input" value={f.email} onChange={(e) => set("email", e.target.value)} /></Field>
+      <div className="grid g2">
+        {can("bookings.all") && <Field label="Home outlet"><select className="input" value={f.home_outlet} onChange={(e) => setF({ ...f, home_outlet: e.target.value, consultant: "" })}>
+          <option value="">Choose…</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>}
+        <Field label="Consultant (optional)"><select className="input" value={f.consultant} onChange={(e) => set("consultant", e.target.value)}>
+          <option value="">None yet</option>{staff.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
+        <Field label="How she found us"><select className="input" value={f.source} onChange={(e) => set("source", e.target.value)}>
+          {["Walk-in", "Referral", "Facebook", "Instagram", "TikTok", "Google", "Roadshow", "Other"].map((x) => <option key={x}>{x}</option>)}</select></Field>
+      </div>
+      <Field label="Skin notes (optional)"><textarea className="input" rows={2} value={f.skin_notes} onChange={(e) => set("skin_notes", e.target.value)} /></Field>
+      <label className="row small"><input type="checkbox" checked={f.app_password} onChange={(e) => set("app_password", e.target.checked)} /> Give her an app password now</label>
+      <label className="row small"><input type="checkbox" checked={f.marketing_consent} onChange={(e) => set("marketing_consent", e.target.checked)} /> She agrees to receive promotions (PDPA)</label>
+      <ErrorText error={err} />
+      <button className="btn p" disabled={busy} onClick={save}>{busy ? "Adding…" : "Add client"}</button>
     </Modal>
   );
 }
