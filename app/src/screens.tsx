@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Bell, Check, ChevronLeft, Clock, Download, FileText, Gift, Info, MapPin, Repeat, ShieldCheck, Sparkles, Store } from "lucide-react";
+import { ArrowRight, Bell, Check, Fingerprint, Trash2, ChevronLeft, Clock, Download, FileText, Gift, Info, MapPin, Repeat, ShieldCheck, Sparkles, Store } from "lucide-react";
 import { api, download, fmtDate, fmtTime, initials, isoDate, list, rm } from "./api";
 import { useMe } from "./main";
+import { addPasskey, passkeySupported, platformAuthenticator, signInWithPasskey } from "./passkey";
 
 /* Online payment: the gateway (Stripe) answers with a page to send the client to; the demo gateway pays at once. */
 async function startPayment(path: string, body: any = {}) {
@@ -46,13 +47,23 @@ export function Login() {
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<any>(null);
+  const pkOn = (() => { try { return localStorage.getItem("pk") === "1"; } catch { return false; } })();
+  const bio = async () => {
+    setErr(null); setBusy(true);
+    try {
+      const r = await signInWithPasskey();
+      try { localStorage.setItem("pk", "1"); } catch { /* ignore */ }
+      localStorage.setItem("access", r.access); localStorage.setItem("refresh", r.refresh); setMe(r.user);
+    } catch (e: any) { if (e?.name !== "NotAllowedError") { setErr(e); setStep("signin"); } } finally { setBusy(false); }
+  };
   if (step === "intro") return (
     <div className="app"><div className="hero">
       <img src="/logo-white.png" alt="Séduisant" style={{ height: 60, alignSelf: "flex-start" }} />
       <div style={{ marginTop: "auto" }}>
         <div className="h1" style={{ fontSize: 34, fontWeight: 500 }}>Beauty that fits your schedule.</div>
         <p style={{ marginTop: 12, color: "#EAD9C4", lineHeight: 1.55 }}>Book facials, body and wellness treatments at any Séduisant outlet. Pay securely and you're confirmed.</p>
-        <button className="cta" style={{ marginTop: 24, background: "#fff", color: "#2B3238" }} onClick={() => setStep("signin")}>Sign in <ArrowRight size={18} /></button>
+        {pkOn && passkeySupported() && <button className="cta" style={{ marginTop: 24, background: "#fff", color: "#2B3238" }} disabled={busy} onClick={bio}><Fingerprint size={20} />Sign in with Face ID / fingerprint</button>}
+        <button className={pkOn && passkeySupported() ? "cta2" : "cta"} style={pkOn && passkeySupported() ? { marginTop: 10, color: "#fff", borderColor: "#fff", background: "transparent" } : { marginTop: 24, background: "#fff", color: "#2B3238" }} onClick={() => setStep("signin")}>Sign in with password <ArrowRight size={18} /></button>
         <button className="cta2" style={{ marginTop: 10, color: "#fff", borderColor: "#fff", background: "transparent" }} onClick={() => setStep("join")}>I'm new, join as a member</button>
       </div>
     </div></div>
@@ -80,6 +91,7 @@ export function Login() {
       </div>
       <Err e={err} />
       <button className="cta" onClick={go} disabled={busy || !phone || !password || (join && !name)}>{busy ? "Please wait…" : join ? "Create account" : "Sign in"}</button>
+      {!join && passkeySupported() && <button className="cta2" disabled={busy} onClick={bio}><Fingerprint size={18} style={{ verticalAlign: "middle" }} /> Use Face ID / fingerprint</button>}
       {!join && <p className="small muted" style={{ textAlign: "center" }}>Existing client without a password, or forgot it? Ask the front desk at your next visit and they'll set one up for you.</p>}
       <button className="pill" style={{ alignSelf: "center" }} onClick={() => { setErr(null); setStep(join ? "signin" : "join"); }}>{join ? "Already a member? Sign in" : "New here? Join as a member"}</button>
       <p className="small muted" style={{ textAlign: "center" }}>By continuing you agree to our Terms and Privacy Notice (PDPA).</p>
@@ -410,6 +422,7 @@ export function Me() {
   return (
     <div className="col">
       <div className="row"><span className="av" style={{ width: 56, height: 56, fontSize: 18 }}>{initials(me?.name)}</span><div><div className="h2">{me?.name}</div><div className="small muted">{prof?.code} · {prof?.tier}</div></div></div>
+      <Biometric />
       <Link to="/packages" className="card row" style={{ textDecoration: "none", color: "inherit" }}>
         <div className="grow"><b>My packages</b><div className="small muted">Sessions you've bought, products waiting, wallet</div></div><ArrowRight size={18} />
       </Link>
@@ -586,6 +599,36 @@ export function Shop() {
       })}
       {count > 0 && <div style={{ position: "fixed", left: 0, right: 0, bottom: 74, padding: "0 16px", maxWidth: 520, margin: "0 auto", zIndex: 5 }}>
         <button className="cta" onClick={() => setCheckout(true)}>{count} item{count === 1 ? "" : "s"} · {rm(total)} · Checkout <ArrowRight size={18} /></button></div>}
+    </div>
+  );
+}
+
+/* Me → Face ID / fingerprint sign-in: turn it on for this phone, see and remove devices. */
+function Biometric() {
+  const qc = useQueryClient();
+  const [avail, setAvail] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { platformAuthenticator().then(setAvail); }, []);
+  const { data: keys = [] } = useQuery({ queryKey: ["passkeys"], queryFn: () => api("/me/passkeys") });
+  if (!avail && !keys.length) return null;
+  const on = async () => {
+    setErr(null); setBusy(true);
+    try { await addPasskey(); try { localStorage.setItem("pk", "1"); } catch { /* ignore */ } qc.invalidateQueries({ queryKey: ["passkeys"] }); }
+    catch (e: any) { if (e?.name !== "NotAllowedError") setErr(e); } finally { setBusy(false); }
+  };
+  const remove = async (k: any) => {
+    if (!confirm(`Stop Face ID / fingerprint sign-in on ${k.name}?`)) return;
+    try { await api(`/me/passkeys/${k.id}`, { method: "DELETE" }); qc.invalidateQueries({ queryKey: ["passkeys"] }); } catch (e) { setErr(e); }
+  };
+  return (
+    <div className="card col" style={{ gap: 8 }}>
+      <div className="row"><Fingerprint color="#8D571F" /><div className="grow"><b>Face ID / fingerprint sign-in</b>
+        <div className="small muted">{keys.length ? "Sign in with a glance or a touch. Your password still works too." : "Skip the password next time: your phone checks it's you."}</div></div></div>
+      {keys.map((k: any) => <div key={k.id} className="row small"><span className="grow">{k.name}<span className="muted"> · {k.last_used_at ? `last used ${fmtDate(k.last_used_at)}` : `added ${fmtDate(k.created_at)}`}</span></span>
+        <button className="pill" onClick={() => remove(k)} aria-label="Remove"><Trash2 size={14} /></button></div>)}
+      {avail && <button className="pill on" style={{ alignSelf: "flex-start" }} disabled={busy} onClick={on}>{busy ? "Waiting for your phone…" : keys.length ? "Add this phone" : "Turn on for this phone"}</button>}
+      <Err e={err} />
     </div>
   );
 }

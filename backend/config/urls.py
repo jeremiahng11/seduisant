@@ -16,6 +16,7 @@ from sales import api as sales
 from sales import einvoice_api as einv
 from sales import payments_api as pay
 from sales import shop_api as shop
+from core import passkeys
 from workforce import api as wf
 
 r = DefaultRouter(trailing_slash=False)
@@ -62,6 +63,12 @@ api = [
     path("auth/staff/new-password", core.staff_new_password),
     path("auth/member/login", core.member_login),
     path("auth/member/register", core.member_register),
+    path("auth/passkey/login/options", passkeys.login_options),
+    path("auth/passkey/login/verify", passkeys.login_verify),
+    path("auth/passkey/register/options", passkeys.register_options),
+    path("auth/passkey/register/verify", passkeys.register_verify),
+    path("me/passkeys", passkeys.my_passkeys),
+    path("me/passkeys/<int:pk>", passkeys.remove_passkey),
     path("auth/password", core.change_password),
     path("auth/refresh", TokenRefreshView.as_view()),
     path("me", core.me),

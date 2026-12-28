@@ -284,3 +284,19 @@ class PhoneHistory(models.Model):
 
     class Meta:
         ordering = ["-used_until"]
+
+
+class Passkey(models.Model):
+    """Face ID / fingerprint sign-in for clients (WebAuthn passkey). The private key never leaves her phone."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="passkeys")
+    credential_id = models.CharField(max_length=512, unique=True, help_text="base64url")
+    public_key = models.BinaryField()
+    sign_count = models.PositiveBigIntegerField(default=0)
+    transports = models.JSONField(default=list, blank=True)
+    name = models.CharField(max_length=60, blank=True, help_text="e.g. iPhone, Samsung")
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
