@@ -201,6 +201,12 @@ LOGGING = {
 # --- Business settings (all overridable per deployment; most are also editable in the Settings table) ---
 SEDUISANT = {
     "CURRENCY": os.environ.get("CURRENCY", "MYR"),
+    # Supplier details for LHDN e-Invoices (filled in by HQ under e-Invoice → Company details).
+    "EINVOICE": {"name": "", "tin": "", "brn": "", "sst": "", "ttx": "", "msic": "96020",
+                 "activity": "Hairdressing and other beauty treatment", "phone": "", "email": "",
+                 "address": {"line1": "", "line2": "", "line3": "", "city": "", "postcode": "", "state": "",
+                             "country": "MYS"},
+                 "tax_type": "06", "tax_reason": ""},
     "STAFF_REMINDER_MINUTES": 60,
     "SLOT_MINUTES": 15,
     "CLIENT_PAYMENT_HOLD_MINUTES": 15,          # client checkout hold before a slot is released

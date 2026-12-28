@@ -103,6 +103,29 @@ def render(inv):
     story.append(P(status, base))
     if inv.notes:
         story += [Spacer(1, 4 * mm), P(f"<b>Notes:</b> {E(inv.notes)}", base)]
+    ei = inv.einvoice if inv.einvoice_id else None
+    if ei and ei.status == "VALID" and ei.kind == "INDIVIDUAL" and ei.uuid:
+        story += [Spacer(1, 8 * mm), _einvoice_block(ei, base, small)]
     story += [Spacer(1, 10 * mm), Paragraph("This is a computer-generated invoice; no signature is required.", small)]
     doc.build(story)
     return buf.getvalue()
+
+
+def _einvoice_block(ei, base, small):
+    """LHDN validation details and the QR code that opens the validated e-Invoice on MyInvois."""
+    from reportlab.graphics.barcode.qr import QrCodeWidget
+    from reportlab.graphics.shapes import Drawing
+    from sales.myinvois import share_link
+    link = share_link(ei.uuid, ei.long_id)
+    qr = QrCodeWidget(link)
+    x1, y1, x2, y2 = qr.getBounds()
+    size = 30 * mm
+    d = Drawing(size, size, transform=[size / (x2 - x1), 0, 0, size / (y2 - y1), 0, 0])
+    d.add(qr)
+    when = timezone.localtime(ei.validated_at).strftime("%d %b %Y %H:%M") if ei.validated_at else ""
+    text = P(f"<b>LHDN e-Invoice</b><br/>e-Invoice no. {E(ei.code)}<br/>UUID {E(ei.uuid)}<br/>"
+             f"Validated {when}<br/><font size=8 color='#6B7075'>Scan to check on MyInvois</font>", small)
+    t = Table([[d, text]], colWidths=[34 * mm, 140 * mm])
+    t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#E6DCD5")),
+                           ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+    return t

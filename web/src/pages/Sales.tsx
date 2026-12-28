@@ -5,6 +5,7 @@ import { CURRENCY, api, download, fmtDateTime, isoDate, list, rm } from "../api"
 import { useAuth } from "../auth";
 import { useProtected } from "../components/Layout";
 import { Avatar, Badge, Drawer, ErrorText, Field, Modal, Page } from "../components/ui";
+import { EStatus, IssueEInvoice } from "./EInvoice";
 
 /* ---------------- Sales, POS & refunds ---------------- */
 export function Pos() {
@@ -19,6 +20,7 @@ export function Pos() {
   const act = async (fn: () => Promise<any>) => { setErr(null); try { await fn(); refresh(); } catch (e) { setErr(e); } };
   const send = (i: any) => act(async () => { await api(`/invoices/${i.id}/send`, { body: {} }); alert(`Sent to ${i.client_name}'s app. She'll get a notification and can view, download and pay it under Me → Invoices.`); });
   const [paying, setPaying] = useState<any>(null);
+  const [einv, setEinv] = useState<any>(null);
   const takePay = (i: any) => setPaying(i);
   const voidInv = (i: any) => { const r = prompt(`Cancel ${i.code}? Give a reason (kept in the audit trail):`); if (r) act(() => api(`/invoices/${i.id}/void`, { body: { reason: r } })); };
   const tone = (st: string) => (st === "PAID" ? "green" : st === "NEEDS_APPROVAL" ? "amber" : st === "VOID" ? "red" : "bronze");
@@ -37,16 +39,19 @@ export function Pos() {
             <td>{i.client_name || "Walk-in"}{i.sent_at && <div className="small muted">sent {fmtDateTime(i.sent_at)}</div>}</td><td className="small">{i.outlet_name}</td>
             <td className="small">{i.lines.map((l: any) => <div key={l.id}>{l.qty}× {l.name} @ {rm(l.unit_price)} {l.price_status !== "OK" && <Badge tone={l.price_status === "NEEDS_APPROVAL" ? "amber" : "plum"}>{l.price_status.replace("_", " ").toLowerCase()}</Badge>}</div>)}</td>
             <td className="num b">{rm(i.total)}{Number(i.refunded) > 0 && <div className="small muted">refunded {rm(i.refunded)}</div>}</td>
-            <td><Badge tone={tone(i.status)}>{i.status === "UNPAID" ? "awaiting payment" : i.status === "VOID" ? "cancelled" : i.status.replace("_", " ").toLowerCase()}</Badge></td>
+            <td><Badge tone={tone(i.status)}>{i.status === "UNPAID" ? "awaiting payment" : i.status === "VOID" ? "cancelled" : i.status.replace("_", " ").toLowerCase()}</Badge>
+              {i.einvoice && <div className="small" style={{ marginTop: 4 }}>e-Invoice{i.einvoice.kind === "CONSOLIDATED" ? " (monthly)" : ""} <EStatus s={i.einvoice.status} /></div>}</td>
             <td><div className="row" style={{ gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
               <button className="btn sm" title="Download PDF" onClick={() => download(`/invoices/${i.id}/pdf`, `Seduisant_${i.code}.pdf`).catch(setErr)}><Download size={14} />PDF</button>
               {i.client && ["UNPAID", "PAID"].includes(i.status) && can("invoices.create", "sales.pos") && <button className="btn sm" onClick={() => send(i)}><Send size={14} />{i.sent_at ? "Resend" : "Send"}</button>}
               {i.status === "UNPAID" && can("sales.pos") && <button className="btn sm" onClick={() => takePay(i)}>Take payment</button>}
+              {i.status === "PAID" && can("einvoice.issue") && (!i.einvoice || !["SUBMITTED", "VALID"].includes(i.einvoice.status)) && <button className="btn sm" onClick={() => setEinv(i)}>e-Invoice</button>}
               {["UNPAID", "NEEDS_APPROVAL", "DRAFT"].includes(i.status) && can("pricing.approve", "refund.direct") && <button className="btn sm" onClick={() => voidInv(i)}>Cancel</button>}
               {i.status === "PAID" && Number(i.refunded) < Number(i.total) && can("refund.direct", "refund.with_pin") && <button className="btn sm" onClick={() => setRefund(i)}>Refund</button>}
             </div></td></tr>
         ))}{!data.length && <tr><td className="empty" colSpan={7}>Nothing here yet</td></tr>}</tbody></table></div>
       {sale && <NewSale mode={sale} onClose={() => { setSale(""); refresh(); }} />}
+      {einv && <IssueEInvoice inv={einv} onClose={() => { setEinv(null); refresh(); }} />}
       {paying && <PayModal inv={paying} onClose={() => { setPaying(null); refresh(); }} />}
       {refund && <RefundDrawer inv={refund} onClose={() => { setRefund(null); refresh(); }} />}
     </Page>

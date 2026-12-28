@@ -13,9 +13,11 @@ from core import api as core
 from core import access_api as access
 from people import api as people
 from sales import api as sales
+from sales import einvoice_api as einv
 from workforce import api as wf
 
 r = DefaultRouter(trailing_slash=False)
+r.register("einvoices", einv.EInvoiceViewSet, basename="einvoice")
 r.register("outlets", core.OutletViewSet, basename="outlet")
 r.register("users", core.UserViewSet, basename="user")
 r.register("access/groups", access.GroupViewSet, basename="access-group")
@@ -64,6 +66,10 @@ api = [
     path("me/client", people.my_profile),
     path("legacy-bookings", people.legacy_bookings),
     path("team-leave", wf.team_leave),
+    path("einvoice/status", einv.einvoice_status),
+    path("einvoice/test", einv.einvoice_test),
+    path("einvoice/company", einv.einvoice_company),
+    path("einvoice/consolidate", einv.einvoice_consolidate),
     path("payroll/run", comp.payroll_run),
     path("payroll/publish", comp.payroll_publish),
     path("payroll/summary", comp.payroll_summary),

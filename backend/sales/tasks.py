@@ -166,3 +166,10 @@ def nudge(job):
         ImportJob.objects.filter(pk=job.pk, status=ImportJob.Status.RUNNING).update(
             status=ImportJob.Status.FAILED, files=[], finished_at=now,
             error="The import stopped before finishing (the server restarted), so nothing was saved. Please try again.")
+
+
+@shared_task
+def refresh_einvoices():
+    """Every 10 minutes: ask LHDN about e-Invoices still being checked."""
+    from sales.einvoice import refresh_pending
+    return refresh_pending()

@@ -36,12 +36,21 @@ class InvoiceSerializer(serializers.ModelSerializer):
     client_name = serializers.CharField(source="client.user.name", default=None)
     client_code = serializers.CharField(source="client.code", default=None)
     outlet_name = serializers.CharField(source="outlet.name")
+    einvoice = serializers.SerializerMethodField()
 
     class Meta:
         model = Invoice
         fields = ["id", "code", "outlet", "outlet_name", "client", "client_name", "client_code", "appointment", "channel",
                   "status", "currency", "total", "refunded", "created_at", "paid_at", "due_date", "notes", "sent_at",
-                  "payment_method", "lines"]
+                  "payment_method", "lines", "einvoice"]
+
+    def get_einvoice(self, inv):
+        d = inv.einvoice
+        if not d:
+            return None
+        from sales.myinvois import share_link
+        return {"id": d.id, "kind": d.kind, "status": d.status, "code": d.code, "uuid": d.uuid,
+                "link": share_link(d.uuid, d.long_id) if d.status == "VALID" else ""}
 
 
 class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
@@ -50,7 +59,7 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
 
     def get_queryset(self):
         u = self.request.user
-        qs = Invoice.objects.select_related("client__user", "outlet").prefetch_related(
+        qs = Invoice.objects.select_related("client__user", "outlet", "einvoice").prefetch_related(
             "lines__credits__staff__user", "lines__service", "lines__package", "lines__product")
         if u.role == Role.CLIENT:
             from django.db.models import Q as _Q
@@ -89,6 +98,15 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
         inv = services.create_invoice(outlet=outlet, client=client, channel="POS", lines=d.get("lines") or [],
                                       by=request.user, due_date=due, notes=d.get("notes", ""))
         return Response(InvoiceSerializer(inv).data, status=201)
+
+    @action(detail=True, methods=["post"], url_path="einvoice", permission_classes=[HasCap.of("einvoice.issue")])
+    def einvoice(self, request, pk=None):
+        """The client asked for an LHDN e-Invoice for this paid sale: send it with her tax details."""
+        from sales import einvoice as E
+        inv = self.get_object()
+        doc = E.issue_for_invoice(inv, request.data.get("buyer") or {}, request.user)
+        from sales.einvoice_api import EInvoiceSerializer
+        return Response(EInvoiceSerializer(doc).data)
 
     @action(detail=True, methods=["get"])
     def pdf(self, request, pk=None):

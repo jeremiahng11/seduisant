@@ -4,8 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BadgeCheck, Bell, Briefcase, CalendarDays, CalendarRange, ChartColumn, Clock, Fingerprint, History, KeyRound,
   ArrowLeftRight, CalendarClock, LayoutDashboard, LogOut, Percent, Upload, Plane, Receipt, ReceiptText, Settings2, ShieldCheck,
-  Sparkles, Store, Tag, UserCog, Users, UsersRound, Wallet,
-} from "lucide-react";
+  Sparkles, Store, Tag, UserCog, Users, UsersRound, Wallet, FileCheck2 } from "lucide-react";
 import { api, fmtDateTime, list } from "../api";
 import { ROLE_LABEL, useAuth } from "../auth";
 import { Avatar, ErrorText, Field, Modal, PinInput } from "./ui";
@@ -21,6 +20,7 @@ function useNav(): { label: string; items: Item[] }[] {
     ["/reviews", BadgeCheck, "Treatment Reviews", ["confirmations.review"], dash?.flagged_treatments],
     ["/pos", Receipt, can("bookings.all", "bookings.outlet", "reports.group") ? "Sales & Invoices" : "Invoices", ["sales.pos", "reports.group", "invoices.create"]],
     ["/transactions", ArrowLeftRight, "Transactions", ["bookings.all", "bookings.outlet", "reports.group"]],
+    ["/einvoice", FileCheck2, "e-Invoice (LHDN)", ["einvoice.manage"]],
     ["/clients", UsersRound, "Clients", ["bookings.all", "bookings.outlet", "reports.group"]],
     ["/pricing", Tag, "Services & Pricing", ["catalog.manage", "pricing.approve"]],
     ["/roster", CalendarRange, "Duty Roster", ["staff.manage", "staff.outlet", "roster.view"]],

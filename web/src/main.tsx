@@ -15,6 +15,7 @@ import { Clients, Pos, Pricing } from "./pages/Sales";
 import Access from "./pages/Access";
 import { Approvals, Attendance, HrSettings, Kiosk, Roster } from "./pages/People";
 import { Commission, Payroll } from "./pages/Money";
+import { EInvoices } from "./pages/EInvoice";
 import { Clock, ExtraHours, MyClients, MyCommission, MyDay, MyLeave, MyPayslips } from "./pages/Mine";
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 15000, retry: 1, refetchOnWindowFocus: false } } });
@@ -59,6 +60,7 @@ loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).re
               <Route path="hr" element={<Need caps={["hr.manage"]}><HrSettings /></Need>} />
               <Route path="commission" element={<Need caps={["commission.rules"]}><Commission /></Need>} />
               <Route path="payroll" element={<Need caps={["payroll.view"]}><Payroll /></Need>} />
+              <Route path="einvoice" element={<Need caps={["einvoice.manage"]}><EInvoices /></Need>} />
               <Route path="pins" element={<Need caps={["pins.hold", "pins.request"]}><Pins /></Need>} />
               <Route path="outlets" element={<Need caps={["outlets.manage", "outlet.settings"]}><Outlets /></Need>} />
               <Route path="users" element={<Need caps={["users.manage"]}><Users /></Need>} />
