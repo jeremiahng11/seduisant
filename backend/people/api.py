@@ -109,7 +109,8 @@ class ClientSerializer(serializers.ModelSerializer):
         return "assigned" if c.consultant_id == sp.pk else "serviced"
 
 
-class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
+class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, mixins.CreateModelMixin,
+                    viewsets.GenericViewSet):
     serializer_class = ClientSerializer
     permission_classes = [IsInternal]
     http_method_names = ["get", "patch", "post"]
@@ -193,6 +194,64 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         change_login_phone(c.user, request.data.get("phone"), request.user)
         c.refresh_from_db()
         return Response(ClientSerializer(c, context={"request": request}).data)
+
+    def create(self, request, *args, **kwargs):
+        """Staff add a new client (walk-in, phone enquiry). Optionally give her a temporary app password now."""
+        import secrets as _s
+        from datetime import date
+        from core.api import normalise_phone
+        from django.utils import timezone
+        from core.models import PhoneHistory, User
+        u = request.user
+        if not (u.has_cap("bookings.all") or u.has_cap("bookings.outlet")):
+            raise BusinessError("forbidden", "Only the front desk, outlet managers and HQ can add clients", 403)
+        d = request.data
+        name = (d.get("name") or "").strip()
+        if len(name) < 2:
+            raise BusinessError("bad_name", "Enter the client's name")
+        phone = normalise_phone(d.get("phone") or "")
+        if not 10 <= len(phone) <= 16:
+            raise BusinessError("bad_phone", "Enter a valid mobile number, e.g. 012-345 6789")
+        clash = (Client.objects.filter(Q(user__phone=phone) | Q(contact_phone=phone)).select_related("user").first()
+                 or Client.objects.filter(user__phone_history__phone=phone).select_related("user").first())
+        if clash:
+            raise BusinessError("client_exists", f"This number already belongs to {clash.user.name} ({clash.code}). "
+                                                 "Search for her instead.", 409, extra={"client_id": clash.pk})
+        if User.objects.filter(phone=phone).exists() or PhoneHistory.objects.filter(phone=phone).exists():
+            raise BusinessError("phone_taken", "This number belongs to a staff account. Use a different number.", 409)
+        outlet_id = d.get("home_outlet") or u.outlet_id
+        if outlet_id and not (u.has_cap("bookings.all") or str(outlet_id) == str(u.outlet_id)):
+            raise BusinessError("forbidden", "You can only add clients to your own outlet", 403)
+        consultant = StaffProfile.objects.filter(pk=d.get("consultant")).first() if d.get("consultant") else None
+        dob = None
+        if d.get("date_of_birth"):
+            try:
+                dob = date.fromisoformat(str(d["date_of_birth"]))
+            except ValueError:
+                raise BusinessError("bad_date", "Date of birth looks wrong")
+        email = (d.get("email") or "").strip()[:254]
+        with transaction.atomic():
+            user = User.objects.create_user(phone, name=name[:120], role=Role.CLIENT, email=email)
+            code = f"C{_s.token_hex(3).upper()}"
+            while Client.objects.filter(code=code).exists():
+                code = f"C{_s.token_hex(3).upper()}"
+            c = Client.objects.create(
+                user=user, code=code, home_outlet_id=outlet_id or None, consultant=consultant,
+                gender=(d.get("gender") or "")[:10], date_of_birth=dob, source=(d.get("source") or "Walk-in")[:30],
+                marketing_consent=bool(d.get("marketing_consent")), skin_notes=(d.get("skin_notes") or "")[:2000],
+                first_visit=timezone.localdate())
+            temp = ""
+            if d.get("app_password"):
+                alphabet = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+                temp = "".join(_s.choice(alphabet) for _ in range(8))
+                user.set_password(temp)
+                user.must_change_password = True
+                user.save(update_fields=["password", "must_change_password"])
+            audit.log("client.create", actor=u, outlet=outlet_id, entity="Client", entity_id=c.pk,
+                      after={"code": c.code, "name": name, "phone": phone[:4] + "…" + phone[-3:],
+                             "app_password": bool(temp)})
+        out = self.get_serializer(Client.objects.select_related("user", "consultant__user").get(pk=c.pk)).data
+        return Response({**out, "temporary_password": temp}, status=201)
 
     @action(detail=True, methods=["post"], url_path="set-password",
             permission_classes=[HasCap.of("bookings.outlet", "bookings.all")])
