@@ -513,7 +513,7 @@ def my_profile(request):
     pkgs = c.packages.select_related("service").order_by("expires")
     owed = c.products_owed.filter(status="ACTIVE").select_related("product", "outlet").order_by("sold_at")
     return Response({"code": c.code, "tier": c.tier, "wallet_balance": str(c.wallet_balance), "points": c.points,
-                     "outstanding": str(c.outstanding),
+                     "outstanding": str(c.outstanding), "home_outlet": c.home_outlet_id,
                      "packages": PackageBalanceSerializer(pkgs, many=True).data,
                      "products_owed": [{"id": o.id, "product": o.product.name, "quantity": o.quantity,
                                         "outlet": o.outlet.name, "since": o.sold_at} for o in owed]})

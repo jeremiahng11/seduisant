@@ -176,9 +176,26 @@ def mark_paid(inv, method, amount, provider_ref="", by=None):
                     ProductOwed.objects.create(client=inv.client, product=extra.product, outlet=inv.outlet,
                                                quantity=extra.quantity, value=extra.value * extra.quantity,
                                                reference=inv.code, sold_at=timezone.now(), invoice=inv)
+    if inv.channel == "APP" and inv.appointment_id is None and inv.client_id:
+        _fulfil_app_shop(inv, by)
     audit.log("invoice.paid", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "method": method, "amount": amount, "ref": provider_ref})
     return inv
+
+
+def _fulfil_app_shop(inv, by):
+    """Bought in the app shop: a treatment becomes a session she can book with; a product waits at her outlet."""
+    from sales.models import ProductOwed
+    for line in inv.lines.filter(item_type__in=[InvoiceLine.ItemType.SERVICE, InvoiceLine.ItemType.PRODUCT]) \
+            .select_related("service", "product"):
+        if line.item_type == InvoiceLine.ItemType.SERVICE:
+            bal = PackageBalance.objects.create(client=inv.client, service=line.service, sessions_total=line.qty,
+                                                sessions_left=line.qty, reference=inv.code, note="Bought in the app")
+            SessionLedger.objects.create(balance=bal, delta=line.qty, kind=SessionLedger.Kind.PURCHASE, by=by)
+        else:
+            ProductOwed.objects.create(client=inv.client, product=line.product, outlet=inv.outlet, quantity=line.qty,
+                                       value=line.amount, reference=inv.code, sold_at=timezone.now(), invoice=inv,
+                                       source="app")
 
 
 # =====================================================================

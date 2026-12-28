@@ -86,6 +86,19 @@ class PublicServiceSerializer(serializers.ModelSerializer):
                   "outlets", "consent_required", "one_per_client"]
 
 
+class PublicPackageSerializer(serializers.ModelSerializer):
+    """What clients see of a package: normal price, sessions and what comes with it — never the price range."""
+    service_name = serializers.CharField(source="service.name", read_only=True)
+    includes = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Package
+        fields = ["id", "name", "service", "service_name", "sessions", "validity_days", "normal_price", "outlets", "includes"]
+
+    def get_includes(self, p):
+        return [f"{e.quantity}× {(e.service or e.product).name}" for e in p.extras.all() if (e.service_id or e.product_id)]
+
+
 class PublicProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
@@ -145,8 +158,9 @@ class ServiceViewSet(CatalogViewSet):
 
 
 class PackageViewSet(CatalogViewSet):
-    queryset = Package.objects.select_related("service")
+    queryset = Package.objects.select_related("service").prefetch_related("extras__service", "extras__product")
     serializer_class = PackageSerializer
+    public_serializer = PublicPackageSerializer
 
 
 class ProductViewSet(CatalogViewSet):
@@ -154,6 +168,13 @@ class ProductViewSet(CatalogViewSet):
     serializer_class = ProductSerializer
     public_serializer = PublicProductSerializer
     filterset_fields = ["is_active", "sold_in_eshop", "is_backbar"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        u = self.request.user
+        if not (u.is_authenticated and u.is_internal):
+            qs = qs.filter(sold_in_eshop=True, is_backbar=False)
+        return qs
 
     @action(detail=False, methods=["get"], permission_classes=[HasCap.of("reports.outlet", "reports.group", "catalog.manage")])
     def stock(self, request):

@@ -2,10 +2,10 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { CalendarCheck, CalendarPlus, House, Package, UserRound } from "lucide-react";
+import { CalendarCheck, CalendarPlus, House, ShoppingBag, UserRound } from "lucide-react";
 import "./styles.css";
 import { api, loadConfig } from "./api";
-import { Book, Bookings, BookingDetail, ChangePassword, ConfirmTreatment, Home, Invoices, Login, Me, Packages, Payments } from "./screens";
+import { Book, Bookings, BookingDetail, ChangePassword, ConfirmTreatment, Home, Invoices, Login, Me, Packages, Payments, Shop } from "./screens";
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 15000, retry: 1, refetchOnWindowFocus: true } } });
 
@@ -14,7 +14,7 @@ const Ctx = createContext<{ me: User | null; setMe: (u: User | null) => void }>(
 export const useMe = () => useContext(Ctx);
 
 function Shell({ children }: { children: React.ReactNode }) {
-  const tabs: [string, any, string][] = [["/", House, "Home"], ["/book", CalendarPlus, "Book"], ["/bookings", CalendarCheck, "Bookings"], ["/packages", Package, "Packages"], ["/me", UserRound, "Me"]];
+  const tabs: [string, any, string][] = [["/", House, "Home"], ["/book", CalendarPlus, "Book"], ["/bookings", CalendarCheck, "Bookings"], ["/shop", ShoppingBag, "Shop"], ["/me", UserRound, "Me"]];
   return (
     <div className="app">
       <div className="screen">{children}</div>
@@ -49,6 +49,7 @@ function App() {
               <Route path="/bookings/:id" element={<BookingDetail />} />
               <Route path="/confirm/:id" element={<ConfirmTreatment />} />
               <Route path="/packages" element={<Packages />} />
+              <Route path="/shop" element={<Shop />} />
               <Route path="/me" element={<Me />} />
               <Route path="/payments" element={<Payments />} />
               <Route path="/invoices" element={<Invoices />} />
