@@ -55,6 +55,14 @@ Staff sign in on the console with **mobile number + password + a 6-digit code fr
 - **`STAFF_MFA`** (on seduisant-api): `required` (the default), `optional` or `off`.
 - With MFA, staff no longer need SMS codes, so keep `OTP_DEV_ECHO` at `0`. Members sign in to the app with their mobile number and a password (no SMS). Imported clients get their first password from the front desk: **Clients → (client) → Set password** shows a temporary password once, and the client chooses her own at first sign-in. New members can sign up in the app; numbers already on file can't be claimed there. 5 wrong passwords lock the account for 15 minutes; a front-desk reset unlocks it.
 
+## Push notifications (client app)
+
+Web Push, no Apple/Google accounts needed. Android: Chrome / Samsung Internet / Firefox. iPhone/iPad: iOS 16.4+ and only
+once Séduisant is added to the Home Screen (Safari → Share → Add to Home Screen), then turned on under Me → Notifications.
+Keys are generated automatically on first use and kept in the database; to manage them yourself set `VAPID_PUBLIC_KEY`,
+`VAPID_PRIVATE_KEY` (PEM) and `VAPID_SUBJECT` (mailto:…) on seduisant-api and seduisant-worker. Changing keys means
+clients must turn notifications on again. The worker sends them, so seduisant-worker must be running.
+
 ## Online payments (Stripe, MYR)
 
 Clients pay bookings and invoices in the app on Stripe Checkout, in ringgit. Stripe's page offers whatever is switched

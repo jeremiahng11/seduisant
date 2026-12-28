@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Bell, Check, Fingerprint, Trash2, ChevronLeft, Clock, Download, FileText, Gift, Info, MapPin, Repeat, ShieldCheck, Sparkles, Store } from "lucide-react";
+import { ArrowRight, Bell, BellOff, Check, Fingerprint, Share, Trash2, ChevronLeft, Clock, Download, FileText, Gift, Info, MapPin, Repeat, ShieldCheck, Sparkles, Store } from "lucide-react";
 import { api, download, fmtDate, fmtTime, initials, isoDate, list, rm } from "./api";
 import { useMe } from "./main";
+import { disablePush, enablePush, pushState, type PushState } from "./push";
 import { addPasskey, passkeySupported, platformAuthenticator, signInWithPasskey } from "./passkey";
 
 /* Online payment: the gateway (Stripe) answers with a page to send the client to; the demo gateway pays at once. */
@@ -137,9 +138,18 @@ export function Home() {
   const { data: invs = [] } = useQuery({ queryKey: ["my-invoices"], queryFn: () => list("/invoices?status=UNPAID&limit=20"), refetchInterval: 60000 });
   const toConfirm = appts.filter((a: any) => a.status === "AWAITING_CLIENT");
   const upcoming = appts.filter((a: any) => ["CONFIRMED", "CHECKED_IN"].includes(a.status)).sort((a: any, b: any) => a.start.localeCompare(b.start));
+  const [push, setPush] = useState<PushState | null>(null);
+  const [nudgeOff, setNudgeOff] = useState(() => { try { return localStorage.getItem("push-nudge") === "no"; } catch { return false; } });
+  useEffect(() => { pushState().then(setPush); }, []);
   return (
     <div className="col">
       <div className="row"><div className="grow"><div className="muted small">Hello</div><div className="h2">{me?.name}</div></div><Link to="/me" className="av" style={{ textDecoration: "none" }}>{initials(me?.name)}</Link></div>
+      {!nudgeOff && (push === "off" || push === "ios-install") && <div className="card row" style={{ gap: 10 }}>
+        <Bell color="#8D571F" /><div className="grow small"><b>Get booking and payment alerts</b><div className="muted">
+          {push === "ios-install" ? "On iPhone, add Séduisant to your Home Screen first (Share → Add to Home Screen), then open it from there." : "We'll tell you when a booking is confirmed or an invoice is ready."}</div></div>
+        {push === "off" ? <button className="pill on" onClick={async () => setPush(await enablePush().catch(() => "off" as PushState))}>Turn on</button>
+          : <button className="pill" onClick={() => { setNudgeOff(true); try { localStorage.setItem("push-nudge", "no"); } catch { /* */ } }}>Later</button>}
+      </div>}
       {toConfirm.map((a: any) => (
         <Link key={a.id} to={`/confirm/${a.id}`} className="card" style={{ textDecoration: "none", color: "inherit", border: "2px solid #C9B6E3" }}>
           <div className="row"><ShieldCheck color="#7A5C9E" /><div className="grow"><b>Please confirm your treatment</b><div className="small muted">{a.items.map((i: any) => i.service_name).join(", ")} with {a.performer_name || a.therapist_name}</div></div><ArrowRight size={18} /></div>
@@ -428,6 +438,7 @@ export function Me() {
   return (
     <div className="col">
       <div className="row"><span className="av" style={{ width: 56, height: 56, fontSize: 18 }}>{initials(me?.name)}</span><div><div className="h2">{me?.name}</div><div className="small muted">{prof?.code} · {prof?.tier}</div></div></div>
+      <Notifications />
       <Biometric />
       <Link to="/packages" className="card row" style={{ textDecoration: "none", color: "inherit" }}>
         <div className="grow"><b>My packages</b><div className="small muted">Sessions you've bought, products waiting, wallet</div></div><ArrowRight size={18} />
@@ -633,6 +644,39 @@ function Biometric() {
       {keys.map((k: any) => <div key={k.id} className="row small"><span className="grow">{k.name}<span className="muted"> · {k.last_used_at ? `last used ${fmtDate(k.last_used_at)}` : `added ${fmtDate(k.created_at)}`}</span></span>
         <button className="pill" onClick={() => remove(k)} aria-label="Remove"><Trash2 size={14} /></button></div>)}
       {avail && <button className="pill on" style={{ alignSelf: "flex-start" }} disabled={busy} onClick={on}>{busy ? "Waiting for your phone…" : keys.length ? "Add this phone" : "Turn on for this phone"}</button>}
+      <Err e={err} />
+    </div>
+  );
+}
+
+/* Me → Notifications: on / off / blocked, and how to get them on iPhone. */
+function Notifications() {
+  const [st, setSt] = useState<PushState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const [msg, setMsg] = useState("");
+  useEffect(() => { pushState().then(setSt); }, []);
+  if (!st) return null;
+  const on = async () => { setErr(null); setBusy(true); try { setSt(await enablePush()); } catch (e) { setErr(e); } finally { setBusy(false); } };
+  const off = async () => { setBusy(true); try { await disablePush(); setSt("off"); } finally { setBusy(false); } };
+  const test = async () => { setErr(null); setMsg(""); try { await api("/me/push/test", { body: {} }); setMsg("Sent — it should pop up in a moment."); } catch (e) { setErr(e); } };
+  return (
+    <div className="card col" style={{ gap: 8 }}>
+      <div className="row">{st === "on" ? <Bell color="#8D571F" /> : <BellOff color="#8D571F" />}<div className="grow"><b>Notifications</b>
+        <div className="small muted">{{
+          on: "On for this phone: bookings, payments, invoices and reminders.",
+          off: "Off. Turn on to hear about bookings, payments and invoices.",
+          blocked: "Blocked in your phone settings. Allow notifications for this site / app, then come back.",
+          unsupported: "This browser can't show notifications. Try Chrome on Android, or Safari on iPhone added to the Home Screen.",
+          "ios-install": "",
+        }[st]}</div></div></div>
+      {st === "ios-install" && <div className="small" style={{ lineHeight: 1.6 }}>On iPhone and iPad, notifications work when Séduisant is on your Home Screen:<br />
+        1. Tap <Share size={13} style={{ verticalAlign: "middle" }} /> <b>Share</b> in Safari · 2. <b>Add to Home Screen</b> · 3. Open Séduisant from the Home Screen and turn notifications on here.</div>}
+      <div className="row" style={{ gap: 8 }}>
+        {st === "off" && <button className="pill on" disabled={busy} onClick={on}>Turn on</button>}
+        {st === "on" && <><button className="pill" onClick={test}>Send a test</button><button className="pill" disabled={busy} onClick={off}>Turn off</button></>}
+      </div>
+      {msg && <div className="small">{msg}</div>}
       <Err e={err} />
     </div>
   );

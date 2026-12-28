@@ -5,13 +5,23 @@ from celery import shared_task
 log = logging.getLogger(__name__)
 
 
+PRIVATE_KINDS = {"pin_sent", "security", "account", "payslip"}
+
+
 @shared_task
 def deliver_notification(notification_id):
-    """Hook for push (FCM/APNs), SMS and WhatsApp providers. Logs in development."""
+    """Push the notification to the user's phones (Web Push). SMS / WhatsApp can be added here later."""
     from core.models import Notification
+    from core.push import send_to_user
     n = Notification.objects.select_related("user").filter(pk=notification_id).first()
     if n:
-        log.info("notify %s [%s] %s", n.user.phone, n.kind, n.title)
+        d = n.data or {}
+        url = d.get("url") or (f"/bookings/{d['appointment']}" if d.get("appointment") and n.user.role == "CLIENT"
+                               else "/invoices" if n.kind in ("invoice", "refund") and n.user.role == "CLIENT" else "/")
+        # Never put codes or security details on a lock screen: the full text stays inside the app.
+        body = "Open Séduisant to see it." if n.kind in PRIVATE_KINDS else n.body
+        sent = send_to_user(n.user, n.title, body, url=url, tag=n.kind, notification_id=n.pk)
+        log.info("notify user %s [%s] pushed to %s device(s)", n.user_id, n.kind, sent)
 
 
 @shared_task
