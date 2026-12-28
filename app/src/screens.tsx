@@ -228,6 +228,7 @@ export function Book() {
       <div className="top">{step > 1 && <button className="back" onClick={() => setStep(step - 1)} aria-label="Back"><ChevronLeft size={20} /></button>}<div className="h2">{["", "Choose outlet", "Choose treatment", "Date & time", "Review & confirm"][step]}</div></div>
       <div className="steps">{[1, 2, 3, 4].map((k) => <div key={k} className={k <= step ? "on" : ""} />)}</div>
       {step === 1 && <>
+        {!outlets.length && <div className="card small muted">No outlets are open for booking in the app yet. Please call your outlet to book.</div>}
         {outlets.map((o: any) => (
           <button key={o.id} className={`card row ${outlet?.id === o.id ? "sel" : ""}`} style={{ textAlign: "left" }} onClick={() => { setOutlet(o); setStep(2); }}>
             <Store color="#8D571F" /><div className="grow"><b>{o.name}</b><div className="small muted">{o.address}</div></div></button>
@@ -582,7 +583,7 @@ export function Shop() {
       <div className="card row" style={{ gap: 8 }}><Store size={18} color="#8D571F" />
         <select className="grow" style={{ border: "none", background: "transparent", fontWeight: 600, fontSize: 15 }} value={outlet || ""} onChange={(e) => setOutlet(Number(e.target.value))}>
           <option value="" disabled>Choose your outlet</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></div>
-      {!outlet && <div className="card small muted">Choose your outlet to see what's available there.</div>}
+      {!outlet && <div className="card small muted">{outlets.length ? "Choose your outlet to see what's available there." : "The shop isn't open in the app yet. Please check back soon or ask your outlet."}</div>}
       {isLoading && outlet && <div className="small muted">Loading…</div>}
       {outlet && !isLoading && !rows.length && <div className="card small muted">No products for sale at this outlet yet.</div>}
       <div className="small muted">Treatments and packages are arranged with your beautician at the outlet.</div>
