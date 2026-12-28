@@ -81,6 +81,16 @@ class Product(PricedItem):
     is_backbar = models.BooleanField(default=False)
 
 
+class ProductImage(models.Model):
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="images")
+    image = models.ImageField(upload_to="products/")
+    sort = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sort", "id"]
+
+
 class Stock(models.Model):
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="stock")
     outlet = models.ForeignKey("core.Outlet", on_delete=models.CASCADE, related_name="stock")

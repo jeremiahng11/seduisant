@@ -8,6 +8,7 @@ from rest_framework.response import Response
 
 from catalog.models import Category, Package, Product, PromoCampaign, PromoItem, Service, Stock
 from core import audit
+from core.errors import BusinessError
 from core.cache import PublicCacheMixin, bump
 from core.permissions import HasCap
 
@@ -70,10 +71,19 @@ class PackageSerializer(PricedSerializer):
         fields = "__all__"
 
 
+def _images(p):
+    return [{"id": i.pk, "url": i.image.url} for i in p.images.all()]
+
+
 class ProductSerializer(PricedSerializer):
+    images = serializers.SerializerMethodField()
+
     class Meta:
         model = Product
         fields = "__all__"
+
+    def get_images(self, p):
+        return _images(p)
 
 
 class PublicServiceSerializer(serializers.ModelSerializer):
@@ -101,9 +111,14 @@ class PublicPackageSerializer(serializers.ModelSerializer):
 
 
 class PublicProductSerializer(serializers.ModelSerializer):
+    images = serializers.SerializerMethodField()
+
     class Meta:
         model = Product
-        fields = ["id", "name", "brand", "normal_price", "outlets"]
+        fields = ["id", "name", "brand", "normal_price", "outlets", "images"]
+
+    def get_images(self, p):
+        return _images(p)
 
 
 class CatalogViewSet(PublicCacheMixin, viewsets.ModelViewSet):
@@ -197,8 +212,38 @@ class PackageViewSet(CatalogViewSet):
         return qs
 
 
+MAX_IMAGES = 6
+MAX_UPLOAD_MB = 15
+
+
+def _prepare_image(f):
+    """Any phone photo → upright JPEG, at most 1600 px, ~100–300 KB."""
+    import io
+    import uuid
+    from django.core.files.base import ContentFile
+    from PIL import Image, ImageOps, UnidentifiedImageError
+    if f.size > MAX_UPLOAD_MB * 1024 * 1024:
+        raise BusinessError("image_too_big", f"Photos up to {MAX_UPLOAD_MB} MB")
+    try:
+        im = Image.open(f)
+        im = ImageOps.exif_transpose(im)
+    except (UnidentifiedImageError, OSError):
+        raise BusinessError("not_an_image", "That file isn't a photo (use JPG, PNG, WebP or HEIC saved as JPG)")
+    if im.mode not in ("RGB", "L"):
+        bg = Image.new("RGB", im.size, (255, 255, 255))
+        bg.paste(im.convert("RGBA"), mask=im.convert("RGBA").split()[-1])
+        im = bg
+    im = im.convert("RGB")
+    im.thumbnail((1600, 1600))
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=85, optimize=True, progressive=True)
+    c = ContentFile(out.getvalue(), name=f"{uuid.uuid4().hex}.jpg")
+    c.content_type = "image/jpeg"
+    return c
+
+
 class ProductViewSet(CatalogViewSet):
-    queryset = Product.objects.all()
+    queryset = Product.objects.prefetch_related("images")
     serializer_class = ProductSerializer
     public_serializer = PublicProductSerializer
     filterset_fields = ["is_active", "sold_in_eshop", "is_backbar"]
@@ -209,6 +254,53 @@ class ProductViewSet(CatalogViewSet):
         if not (u.is_authenticated and u.is_internal):
             qs = qs.filter(sold_in_eshop=True, is_backbar=False, normal_price__gt=0)   # only priced products
         return qs
+
+    @action(detail=True, methods=["post"], url_path="images", permission_classes=[HasCap.of("catalog.manage")])
+    def add_image(self, request, pk=None):
+        from catalog.models import ProductImage
+        p = self.get_object()
+        files = request.FILES.getlist("image") or request.FILES.getlist("images")
+        if not files:
+            raise BusinessError("no_image", "Choose a photo")
+        if p.images.count() + len(files) > MAX_IMAGES:
+            raise BusinessError("too_many_images", f"Up to {MAX_IMAGES} photos per product")
+        start = (p.images.order_by("-sort").values_list("sort", flat=True).first() or 0) + 1
+        made = []
+        for k, f in enumerate(files):
+            img = ProductImage(product=p, sort=start + k)
+            prepared = _prepare_image(f)
+            img.image.save(prepared.name, prepared, save=True)
+            made.append(img.pk)
+        bump(self.cache_ns)
+        audit.log("product.image_added", actor=request.user, entity="Product", entity_id=p.pk,
+                  after={"product": p.name, "images": made})
+        return Response({"images": _images(Product.objects.prefetch_related("images").get(pk=p.pk))}, status=201)
+
+    @action(detail=True, methods=["delete"], url_path=r"images/(?P<image_id>\d+)", permission_classes=[HasCap.of("catalog.manage")])
+    def remove_image(self, request, pk=None, image_id=None):
+        p = self.get_object()
+        img = p.images.filter(pk=image_id).first()
+        if not img:
+            raise BusinessError("not_found", "Photo not found", 404)
+        img.image.delete(save=False)
+        img.delete()
+        bump(self.cache_ns)
+        audit.log("product.image_removed", actor=request.user, entity="Product", entity_id=p.pk,
+                  after={"product": p.name, "image": int(image_id)})
+        return Response({"images": _images(Product.objects.prefetch_related("images").get(pk=p.pk))})
+
+    @action(detail=True, methods=["post"], url_path="images/first", permission_classes=[HasCap.of("catalog.manage")])
+    def first_image(self, request, pk=None):
+        """Make one photo the main photo (shown first in the app)."""
+        p = self.get_object()
+        target = p.images.filter(pk=request.data.get("image")).first()
+        if not target:
+            raise BusinessError("not_found", "Photo not found", 404)
+        for k, im in enumerate([target] + [i for i in p.images.all() if i.pk != target.pk]):
+            if im.sort != k:
+                type(im).objects.filter(pk=im.pk).update(sort=k)
+        bump(self.cache_ns)
+        return Response({"images": _images(Product.objects.prefetch_related("images").get(pk=p.pk))})
 
     @action(detail=False, methods=["post"], url_path="app-shop", permission_classes=[HasCap.of("catalog.manage")])
     def app_shop(self, request):

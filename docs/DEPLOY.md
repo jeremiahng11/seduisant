@@ -55,6 +55,16 @@ Staff sign in on the console with **mobile number + password + a 6-digit code fr
 - **`STAFF_MFA`** (on seduisant-api): `required` (the default), `optional` or `off`.
 - With MFA, staff no longer need SMS codes, so keep `OTP_DEV_ECHO` at `0`. Members sign in to the app with their mobile number and a password (no SMS). Imported clients get their first password from the front desk: **Clients → (client) → Set password** shows a temporary password once, and the client chooses her own at first sign-in. New members can sign up in the app; numbers already on file can't be claimed there. 5 wrong passwords lock the account for 15 minutes; a front-desk reset unlocks it.
 
+## Where data and files live (nothing is lost on deploy)
+
+- All data is in the Render Postgres database, which deploys never touch. Each deploy only runs `migrate` (adds
+  tables/columns) and `bootstrap` (creates the Owner if missing; demo data only into an empty database with SEED_DEMO=1).
+- Uploaded files (product photos, clock-in selfies, MC documents) are stored in the database too, unless an S3 /
+  Cloudflare R2 bucket is configured (AWS_STORAGE_BUCKET_NAME …). They are never written to the server's disk, which
+  Render wipes on every deploy. Product photos are public; selfies and documents only open through 10-minute links.
+- Backups: Render Postgres paid plans keep daily backups with point-in-time recovery — check Dashboard → seduisant-db
+  → Recovery, and do one test restore before go-live.
+
 ## Push notifications (client app)
 
 Web Push, no Apple/Google accounts needed. Android: Chrome / Samsung Internet / Firefox. iPhone/iPad: iOS 16.4+ and only
