@@ -102,3 +102,12 @@ def at(day_offset, hh, mm=0):
 def svc(db):
     from catalog.models import Service
     return {s.sku: s for s in Service.objects.all()}
+
+
+@pytest.fixture
+def pay_at_booking(db):
+    """The older rule: clients may book any app treatment and pay when booking."""
+    from core.models import SystemSetting
+    SystemSetting.objects.update_or_create(key="CLIENT_BOOK_OWNED_ONLY", defaults={"value": False})
+    from django.core.cache import cache
+    cache.delete("setting:CLIENT_BOOK_OWNED_ONLY")

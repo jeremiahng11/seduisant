@@ -4,7 +4,7 @@ from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
-from core import audit
+from core import audit, conf
 from core.errors import BusinessError
 from core.models import Outlet
 from core.permissions import IsClient
@@ -36,6 +36,8 @@ def shop_checkout(request):
         kind = str(it.get("item_type", "")).upper()
         if kind not in models:
             raise BusinessError("bad_item", "Unknown item")
+        if kind != "PRODUCT" and conf.get("CLIENT_BOOK_OWNED_ONLY"):
+            raise BusinessError("products_only", "Treatments and packages are arranged with the outlet")
         try:
             qty = int(it.get("qty") or 1)
         except (TypeError, ValueError):

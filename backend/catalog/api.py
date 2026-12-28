@@ -1,5 +1,6 @@
 from django.db.models import Q
 from django.utils import timezone
+from core import conf
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny
@@ -149,10 +150,20 @@ class ServiceViewSet(CatalogViewSet):
     public_serializer = PublicServiceSerializer
     filterset_fields = ["is_active", "category", "bookable_in_app"]
 
+    def _public(self, request):
+        # Per-client answers must never be cached and shared between clients.
+        return super()._public(request) and not conf.get("CLIENT_BOOK_OWNED_ONLY")
+
     def get_queryset(self):
         qs = super().get_queryset()
         u = self.request.user
         if not (u.is_authenticated and u.is_internal):
+            if conf.get("CLIENT_BOOK_OWNED_ONLY"):
+                # Clients only see the treatments they own (sessions sold to them by staff).
+                client = getattr(u, "client", None) if u.is_authenticated else None
+                if client is None:
+                    return qs.none()
+                return qs.filter(pk__in=client.packages.filter(sessions_left__gt=0).values("service_id"))
             qs = qs.filter(bookable_in_app=True)
         return qs
 
@@ -161,6 +172,13 @@ class PackageViewSet(CatalogViewSet):
     queryset = Package.objects.select_related("service").prefetch_related("extras__service", "extras__product")
     serializer_class = PackageSerializer
     public_serializer = PublicPackageSerializer
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        u = self.request.user
+        if not (u.is_authenticated and u.is_internal) and conf.get("CLIENT_BOOK_OWNED_ONLY"):
+            return qs.none()           # packages are sold by staff, not shown to clients
+        return qs
 
 
 class ProductViewSet(CatalogViewSet):

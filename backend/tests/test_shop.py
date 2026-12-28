@@ -3,15 +3,48 @@ from bookings import services as bk
 from tests.conftest import at
 
 
-def test_catalog_for_clients_hides_price_ranges(api, tess):
-    for path in ("/api/services", "/api/packages", "/api/products"):
-        r = api(tess).get(path)
-        assert r.status_code == 200
-        rows = r.data["results"] if isinstance(r.data, dict) else r.data
-        assert rows and "min_price" not in rows[0] and "max_price" not in rows[0]
+def _rows(r):
+    return r.data["results"] if isinstance(r.data, dict) else r.data
 
 
-def test_buy_then_book_with_bought_treatment(api, tess, jb, cindy, svc):
+def test_clients_see_products_and_only_treatments_they_own(api, tess, frontdesk, jb, svc):
+    prods = _rows(api(tess).get("/api/products"))
+    assert prods and "min_price" not in prods[0] and "max_price" not in prods[0]
+    assert _rows(api(tess).get("/api/packages")) == []
+    assert _rows(api(tess).get("/api/services")) == [] or all(
+        tess.client.packages.filter(service_id=s["id"], sessions_left__gt=0).exists() for s in _rows(api(tess).get("/api/services")))
+    assert _rows(api().get("/api/services")) == []
+    # staff sell her a treatment → now she sees it
+    from sales import services as sales
+    s = svc["FC-024"]
+    inv = sales.create_invoice(outlet=jb, client=tess.client, channel="POS", by=frontdesk,
+                               lines=[{"item_type": "SERVICE", "item_id": s.pk, "qty": 1, "unit_price": str(s.normal_price), "credits": []}])
+    from people.models import PackageBalance
+    PackageBalance.objects.create(client=tess.client, service=s, sessions_total=3, sessions_left=3, reference=inv.code)
+    assert s.pk in [x["id"] for x in _rows(api(tess).get("/api/services"))]
+    assert "min_price" not in _rows(api(tess).get("/api/services"))[0]
+
+
+def test_client_cannot_book_what_she_does_not_own(api, tess, jb, cindy, svc):
+    from core.errors import BusinessError
+    import pytest as _p
+    with _p.raises(BusinessError) as e:
+        bk.create_booking(client=tess.client, outlet=jb, therapist=cindy.staff_profile, start=at(5, 11),
+                          items=[{"service_id": svc["FC-024"].pk}], by=tess)
+    assert e.value.code == "own_sessions_only"
+
+
+def test_shop_sells_products_only(api, tess, jb, svc):
+    from catalog.models import Product
+    r = api(tess).post("/api/shop/checkout", {"outlet": jb.pk, "items": [{"item_type": "SERVICE", "item_id": svc["FC-024"].pk}]}, format="json")
+    assert r.status_code == 400 and r.data["code"] == "products_only"
+    prod = Product.objects.filter(is_active=True, sold_in_eshop=True, is_backbar=False, outlets=jb).first()
+    r = api(tess).post("/api/shop/checkout", {"outlet": jb.pk, "items": [{"item_type": "PRODUCT", "item_id": prod.pk, "qty": 2}]}, format="json")
+    assert r.status_code == 200 and r.data["paid"]
+    assert tess.client.products_owed.get(product=prod).quantity == 2
+
+
+def test_buy_then_book_with_bought_treatment(pay_at_booking, api, tess, jb, cindy, svc):
     from catalog.models import Package, Product
     pkg = Package.objects.filter(is_active=True, outlets=jb).first()
     prod = Product.objects.filter(is_active=True, sold_in_eshop=True, is_backbar=False, outlets=jb).first()
@@ -38,7 +71,7 @@ def test_buy_then_book_with_bought_treatment(api, tess, jb, cindy, svc):
     assert r.data["invoice"]["code"] in [i["code"] for i in rows]
 
 
-def test_shop_rules(api, tess, cindy, jb, svc):
+def test_shop_rules(pay_at_booking, api, tess, cindy, jb, svc):
     from catalog.models import Product
     assert api(tess).post("/api/shop/checkout", {"outlet": jb.pk, "items": []}, format="json").status_code == 400
     assert api(tess).post("/api/shop/checkout", {"items": [{"item_type": "SERVICE", "item_id": svc["FC-024"].pk}]}, format="json").status_code == 400

@@ -64,7 +64,7 @@ def test_package_booking_confirmed_without_payment(tess, jb, cindy, svc):
     assert a.status == Appointment.Status.CONFIRMED and a.amount_due == 0
 
 
-def test_client_pays_in_app_and_is_confirmed(tess, jb, cindy, svc):
+def test_client_pays_in_app_and_is_confirmed(pay_at_booking, tess, jb, cindy, svc):
     a = bk.create_booking(client=tess.client, outlet=jb, therapist=cindy.staff_profile, start=at(4, 12),
                           items=[{"service_id": svc["FC-024"].pk}], by=tess)
     a = bk.pay_booking(a, tess, "FPX", "REF1")
@@ -73,7 +73,7 @@ def test_client_pays_in_app_and_is_confirmed(tess, jb, cindy, svc):
     assert inv.status == "PAID" and inv.lines.first().credits.first().staff_id == cindy.staff_profile.pk
 
 
-def test_double_booking_prevented(tess, jb, cindy, svc):
+def test_double_booking_prevented(pay_at_booking, tess, jb, cindy, svc):
     bk.create_booking(client=tess.client, outlet=jb, therapist=cindy.staff_profile, start=at(6, 12),
                       items=[{"service_id": svc["FC-024"].pk}], by=tess)
     with pytest.raises(BusinessError) as e:
@@ -169,7 +169,7 @@ def test_outlet_manager_cannot_see_pins_but_can_request(api, manager, hq):
     assert note and _pin(manager.outlet) in note.body
 
 
-def test_partial_refund_with_pin(tess, jb, cindy, svc, manager, frontdesk):
+def test_partial_refund_with_pin(pay_at_booking, tess, jb, cindy, svc, manager, frontdesk):
     from sales import services as sales
     a = bk.create_booking(client=tess.client, outlet=jb, therapist=cindy.staff_profile, start=at(8, 12),
                           items=[{"service_id": svc["FC-024"].pk}], by=tess)
@@ -195,7 +195,7 @@ def test_audit_chain_and_append_only(hq):
         AuditLog.objects.filter(pk=e.pk).update(action="tampered")
 
 
-def test_availability_cache_drops_a_slot_once_booked(tess, jb, cindy, svc, settings):
+def test_availability_cache_drops_a_slot_once_booked(pay_at_booking, tess, jb, cindy, svc, settings):
     from django.db import transaction
     day = at(9, 12).date()
     s = svc["EY-002"]

@@ -185,9 +185,13 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
         svc = Service.objects.get(pk=it["service_id"], is_active=True)
         if not svc.outlets.filter(pk=outlet.pk).exists():
             raise BusinessError("not_at_outlet", f"{svc.name} is not offered at {outlet.name}")
-        if not is_staff and not svc.bookable_in_app:
-            raise BusinessError("consult_only", f"{svc.name} is booked after a consultation")
         bal = None
+        if not is_staff and not it.get("package_balance_id"):
+            if conf.get("CLIENT_BOOK_OWNED_ONLY"):
+                raise BusinessError("own_sessions_only", f"Book {svc.name} with a session from My packages. "
+                                                         "Ask the outlet to add treatments for you.")
+            if not svc.bookable_in_app:
+                raise BusinessError("consult_only", f"{svc.name} is booked after a consultation")
         if it.get("package_balance_id"):
             bal = PackageBalance.objects.select_for_update().get(pk=it["package_balance_id"], client=client, service=svc)
             if bal.sessions_left < 1 or (bal.expires and bal.expires < start.date()):
