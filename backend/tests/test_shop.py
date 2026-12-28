@@ -82,3 +82,19 @@ def test_shop_rules(pay_at_booking, api, tess, cindy, jb, svc):
     r = api(tess).post("/api/shop/checkout", {"outlet": jb.pk, "items": [{"item_type": "PRODUCT", "item_id": back.pk}]}, format="json")
     assert r.status_code == 400
     assert api(cindy).post("/api/shop/checkout", {"outlet": jb.pk, "items": [{"item_type": "SERVICE", "item_id": svc["FC-024"].pk}]}, format="json").status_code == 403
+
+
+def test_hq_puts_products_and_outlets_in_the_app(api, owner, tess, jb, cindy):
+    from catalog.models import Product
+    from core.models import Outlet
+    Product.objects.update(sold_in_eshop=False)
+    Outlet.objects.filter(pk=jb.pk).update(visible_in_app=False)
+    assert _rows(api(tess).get("/api/products")) == []
+    assert jb.pk not in [o["id"] for o in _rows(api(tess).get("/api/outlets"))]
+    assert api(cindy).post("/api/products/app-shop", {"on": True, "all": True}, format="json").status_code == 403
+    r = api(owner).post("/api/products/app-shop", {"on": True, "all": True}, format="json")
+    assert r.status_code == 200 and r.data["changed"] > 0
+    shown = _rows(api(tess).get("/api/products"))
+    assert shown and not Product.objects.filter(pk__in=[p["id"] for p in shown], is_backbar=True).exists()
+    assert api(owner).patch(f"/api/outlets/{jb.pk}", {"visible_in_app": True}, format="json").status_code == 200
+    assert jb.pk in [o["id"] for o in _rows(api(tess).get("/api/outlets"))]

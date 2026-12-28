@@ -194,6 +194,23 @@ class ProductViewSet(CatalogViewSet):
             qs = qs.filter(sold_in_eshop=True, is_backbar=False)
         return qs
 
+    @action(detail=False, methods=["post"], url_path="app-shop", permission_classes=[HasCap.of("catalog.manage")])
+    def app_shop(self, request):
+        """Show or hide products in the client app shop in one go. ids: [..] or all=true (every active retail product)."""
+        on = bool(request.data.get("on", True))
+        qs = Product.objects.filter(is_backbar=False)
+        if request.data.get("all"):
+            qs = qs.filter(is_active=True)
+        else:
+            qs = qs.filter(pk__in=[int(i) for i in (request.data.get("ids") or [])])
+        if on:
+            qs = qs.filter(normal_price__gt=0)          # free gifts (price 0) are never sold in the shop
+        n = qs.exclude(sold_in_eshop=on).update(sold_in_eshop=on)
+        bump(self.cache_ns)
+        audit.log("catalog.app_shop", actor=request.user, entity="Product", after={"on": on, "changed": n,
+                                                                                    "all": bool(request.data.get("all"))})
+        return Response({"changed": n})
+
     @action(detail=False, methods=["get"], permission_classes=[HasCap.of("reports.outlet", "reports.group", "catalog.manage")])
     def stock(self, request):
         qs = Stock.objects.select_related("product", "outlet")
