@@ -98,6 +98,8 @@ function Consolidate({ ready, onDone, onError }: { ready: boolean; onDone: (t: s
           {p.individual} sale(s) already have their own e-Invoice · {p.already_sent} consolidated document(s) sent for this month<br />
           Send by <b>{p.deadline}</b> (7 days after the month ends).
         </div>
+        {p.over_limit?.length > 0 && <div className="error" style={{ marginTop: 8 }}>
+          {p.over_limit.length} sale(s) above RM10,000 can't go in the consolidated e-Invoice. Send each its own e-Invoice from Sales &amp; Invoices: {p.over_limit.map((x: any) => `${x.code} (${x.client}, ${rm(x.total)})`).join(", ")}</div>}
         <button className="btn p" style={{ marginTop: 10 }} disabled={!ready || busy || !p.count || !p.month_over} onClick={send}>
           {busy ? "Sending…" : !p.month_over ? "Available after the month ends" : `Send to LHDN (${p.document_count} document${p.document_count === 1 ? "" : "s"})`}</button>
       </>}

@@ -19,6 +19,7 @@ from core.errors import BusinessError
 from sales import myinvois as M
 from sales.models import EInvoice, Invoice
 
+CONSOLIDATE_LIMIT = Decimal("10000")   # from 1 Jan 2026 a sale above RM10,000 needs its own e-Invoice (LHDN)
 CHUNK = 200                     # receipts per consolidated document (stays well under LHDN's 300 KB per document)
 OPEN = (EInvoice.Status.SUBMITTED, EInvoice.Status.VALID)    # an invoice in one of these is already reported
 CANCEL_HOURS = 72
@@ -147,26 +148,30 @@ def month_range(year, month):
     return date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
 
 
-def consolidation_candidates(year, month):
+def consolidation_candidates(year, month, with_big=False):
     start, end = month_range(year, month)
     qs = (Invoice.objects.filter(status=Invoice.Status.PAID, paid_at__date__gte=start, paid_at__date__lte=end)
           .exclude(einvoice__status__in=OPEN).order_by("paid_at", "pk"))
-    out = []
+    out, big = [], []
     for inv in qs:
         net = inv.total - (inv.refunded or Decimal("0"))
-        if net > 0:
+        if net > CONSOLIDATE_LIMIT:
+            big.append(inv)
+        elif net > 0:
             out.append((inv, net))
-    return out
+    return (out, big) if with_big else out
 
 
 def consolidation_preview(year, month):
     start, end = month_range(year, month)
-    cands = consolidation_candidates(year, month)
+    cands, big = consolidation_candidates(year, month, with_big=True)
     done = EInvoice.objects.filter(kind=EInvoice.Kind.CONSOLIDATED, period_start=start, status__in=OPEN)
     deadline = end + timedelta(days=7)
     return {"year": year, "month": month, "count": len(cands), "total": str(sum((n for _, n in cands), Decimal("0"))),
             "document_count": (len(cands) + CHUNK - 1) // CHUNK, "already_sent": done.count(),
             "deadline": deadline.isoformat(), "month_over": timezone.localdate() > end,
+            "over_limit": [{"id": i.pk, "code": i.code, "client": i.client.user.name if i.client_id else "Walk-in",
+                            "total": str(i.total)} for i in big],
             "individual": Invoice.objects.filter(status=Invoice.Status.PAID, paid_at__date__gte=start,
                                                  paid_at__date__lte=end, einvoice__kind=EInvoice.Kind.INDIVIDUAL,
                                                  einvoice__status__in=OPEN).count()}
