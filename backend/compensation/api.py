@@ -36,6 +36,10 @@ class RuleViewSet(viewsets.ModelViewSet):
         r = ser.save()
         audit.log("commission.rule.update", entity="CommissionRule", entity_id=r.pk, before=before, after=ser.data)
 
+    def perform_destroy(self, r):
+        audit.log("commission.rule.delete", entity="CommissionRule", entity_id=r.pk, before=RuleSerializer(r).data)
+        r.delete()
+
 
 class TargetSerializer(serializers.ModelSerializer):
     staff_name = serializers.CharField(source="staff.user.name", read_only=True)
