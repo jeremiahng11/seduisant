@@ -65,6 +65,7 @@ class ClientSerializer(serializers.ModelSerializer):
     previous_phones = serializers.SerializerMethodField()
     consultant_name = serializers.CharField(source="consultant.user.name", default=None, read_only=True)
     relationship = serializers.SerializerMethodField()
+    tagged = serializers.SerializerMethodField()
     has_app_login = serializers.SerializerMethodField()
     has_password = serializers.SerializerMethodField()
     products_owed = serializers.SerializerMethodField()
@@ -72,7 +73,7 @@ class ClientSerializer(serializers.ModelSerializer):
     class Meta:
         model = Client
         fields = ["id", "code", "name", "phone", "previous_phones", "has_app_login", "has_password", "tier", "home_outlet", "consultant", "consultant_name",
-                  "wallet_balance", "points", "skin_notes", "marketing_consent", "relationship", "membership_no",
+                  "wallet_balance", "points", "skin_notes", "marketing_consent", "relationship", "tagged", "membership_no",
                   "date_of_birth", "source", "first_visit", "legacy_consultant", "outstanding", "products_owed",
                   "legacy_code", "gender", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid"]
         read_only_fields = ["wallet_balance", "points", "outstanding", "legacy_consultant", "membership_no",
@@ -106,7 +107,15 @@ class ClientSerializer(serializers.ModelSerializer):
         sp = getattr(self.context["request"].user, "staff_profile", None)
         if not sp:
             return None
-        return "assigned" if c.consultant_id == sp.pk else "serviced"
+        if c.consultant_id == sp.pk:
+            return "assigned"
+        if any(t.pk == sp.pk for t in c.tagged_staff.all()):
+            return "tagged"
+        served = getattr(c, "served_by_me", None)
+        return "serviced" if served is None or served else "outlet"
+
+    def get_tagged(self, c):
+        return [{"id": t.pk, "name": t.user.name} for t in c.tagged_staff.all()]
 
 
 class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, mixins.CreateModelMixin,
@@ -120,33 +129,45 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         from django.db.models import Prefetch
         from core.models import PhoneHistory
         qs = Client.objects.select_related("user", "consultant__user").prefetch_related(
-            "products_owed", Prefetch("user__phone_history", queryset=PhoneHistory.objects.select_related("changed_by")))
-        if u.has_cap("bookings.all") or u.has_cap("reports.group"):
+            "products_owed", "tagged_staff__user", Prefetch("user__phone_history", queryset=PhoneHistory.objects.select_related("changed_by")))
+        from people.visibility import outlet_q, own_q, scope_for
+        scope = scope_for(u)
+        if scope == "ALL":
             pass
-        elif u.has_cap("bookings.outlet"):
-            qs = qs.filter(Q(home_outlet_id=u.outlet_id) | Q(appointments__outlet_id=u.outlet_id)).distinct()
+        elif scope == "OUTLET" and u.has_cap("bookings.outlet"):
+            qs = qs.filter(outlet_q(u.outlet_id)).distinct()
         else:
-            sp = u.staff_profile
-            own = Q(consultant=sp) | Q(appointments__therapist=sp) | Q(appointments__performer=sp)
+            sp = getattr(u, "staff_profile", None)
+            own = own_q(sp) if sp else Q(pk=None)
             q = (self.request.query_params.get("q") or "").strip()
+            exact = Q(pk=None)
             if len(q) >= 2 and (u.has_cap("invoices.create") or u.has_cap("sales.pos")):
-                # Invoicing: find clients of her outlet by name, and anyone by exact mobile / client code
+                # Invoicing: anyone can be found by exact mobile number / client code
                 from core.api import normalise_phone
                 exact = Q(code__iexact=q) | Q(membership_no__iexact=q)
                 digits = "".join(ch for ch in q if ch.isdigit())
                 if len(digits) >= 8:
                     phone = normalise_phone(q)
                     exact |= Q(user__phone=phone) | Q(contact_phone=phone) | Q(user__phone_history__phone=phone)
-                outlet = (Q(home_outlet_id=u.outlet_id) | Q(appointments__outlet_id=u.outlet_id)) if u.outlet_id else Q(pk=None)
-                qs = qs.filter(own | outlet | exact).distinct()
+            if scope == "NONE":
+                qs = qs.filter(exact).distinct() if self.action == "list" else qs.none()
+            elif scope == "OUTLET":
+                qs = qs.filter(own | outlet_q(u.outlet_id) | exact).distinct()
             else:
-                qs = qs.filter(own).distinct()
+                # OWN: her clients; when invoicing she can also find her outlet's clients by name
+                invoicing = len(q) >= 2 and (u.has_cap("invoices.create") or u.has_cap("sales.pos"))
+                qs = qs.filter(own | (outlet_q(u.outlet_id) if invoicing else Q(pk=None)) | exact).distinct()
         rel = self.request.query_params.get("relationship")
         if rel == "assigned":
-            qs = qs.filter(consultant=getattr(u, "staff_profile", None))
+            sp = getattr(u, "staff_profile", None)
+            qs = qs.filter(Q(consultant=sp) | Q(tagged_staff=sp)).distinct()
         elif rel == "serviced":
             sp = getattr(u, "staff_profile", None)
-            qs = qs.filter(Q(appointments__performer=sp) | Q(appointments__therapist=sp)).exclude(consultant=sp).distinct()
+            qs = qs.filter(Q(appointments__performer=sp) | Q(appointments__therapist=sp)) \
+                   .exclude(consultant=sp).exclude(tagged_staff=sp).distinct()
+        if self.request.query_params.get("staff"):
+            sid = self.request.query_params["staff"]
+            qs = qs.filter(Q(consultant_id=sid) | Q(tagged_staff=sid)).distinct()
         q = self.request.query_params.get("q")
         if q:
             qs = qs.filter(Q(user__name__icontains=q) | Q(user__phone__icontains=q) | Q(contact_phone__icontains=q)
@@ -156,6 +177,12 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
             qs = qs.filter(products_owed__status="ACTIVE").distinct()
         elif self.request.query_params.get("has") == "outstanding":
             qs = qs.filter(outstanding__gt=0)
+        sp = getattr(u, "staff_profile", None)
+        if sp is not None:
+            from django.db.models import Exists, OuterRef
+            from bookings.models import Appointment
+            qs = qs.annotate(served_by_me=Exists(Appointment.objects.filter(client=OuterRef("pk")).filter(
+                Q(therapist=sp) | Q(performer=sp))))
         return qs.order_by("user__name")
 
     def partial_update(self, request, *args, **kwargs):
@@ -194,6 +221,44 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         change_login_phone(c.user, request.data.get("phone"), request.user)
         c.refresh_from_db()
         return Response(ClientSerializer(c, context={"request": request}).data)
+
+    @action(detail=False, methods=["post"], permission_classes=[HasCap.of("clients.assign")])
+    def assign(self, request):
+        """Tag clients to a staff member, untag them, or make the staff member their consultant.
+        {client_ids: [...], staff_id, mode: tag | untag | consultant}. Outlet managers: their outlet only."""
+        u = request.user
+        mode = request.data.get("mode", "tag")
+        if mode not in ("tag", "untag", "consultant"):
+            raise BusinessError("bad_mode", "Choose tag, untag or consultant")
+        sp = StaffProfile.objects.select_related("user").filter(pk=request.data.get("staff_id"), user__is_active=True).first()
+        if not sp:
+            raise BusinessError("staff_required", "Choose a staff member")
+        ids = [int(i) for i in (request.data.get("client_ids") or [])][:2000]
+        if not ids:
+            raise BusinessError("clients_required", "Choose at least one client")
+        clients = Client.objects.filter(pk__in=ids)
+        if not u.has_cap("bookings.all"):
+            from people.visibility import outlet_q
+            if sp.user.outlet_id != u.outlet_id:
+                raise BusinessError("forbidden", "You can only assign clients to staff of your outlet", 403)
+            if clients.exclude(pk__in=Client.objects.filter(outlet_q(u.outlet_id)).values("pk")).exists():
+                raise BusinessError("forbidden", "Some of these clients aren't clients of your outlet", 403)
+        n = 0
+        with transaction.atomic():
+            for c in clients:
+                if mode == "tag":
+                    c.tagged_staff.add(sp)
+                elif mode == "untag":
+                    c.tagged_staff.remove(sp)
+                    if c.consultant_id == sp.pk:
+                        Client.objects.filter(pk=c.pk).update(consultant=None)
+                else:
+                    Client.objects.filter(pk=c.pk).update(consultant=sp)
+                    c.tagged_staff.remove(sp)
+                n += 1
+            audit.log("client.assign", actor=u, entity="Client", after={"mode": mode, "staff": sp.user.name,
+                                                                         "staff_id": sp.pk, "clients": ids[:500], "count": n})
+        return Response({"changed": n})
 
     def create(self, request, *args, **kwargs):
         """Staff add a new client (walk-in, phone enquiry). Optionally give her a temporary app password now."""

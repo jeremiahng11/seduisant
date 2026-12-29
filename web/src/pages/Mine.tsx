@@ -134,7 +134,7 @@ export function MyClients() {
       </div>
       <div className="card flush"><table className="t"><tbody>{data.map((c: any) => (
         <tr key={c.id}><td><div className="row"><Avatar name={c.name} /><div><b>{c.name}</b><div className="small muted">{c.code}</div></div></div></td>
-          <td><Badge tone={c.relationship === "assigned" ? "bronze" : "plum"}>{c.relationship === "assigned" ? "Assigned to me" : "Serviced by me"}</Badge></td><td className="small muted">{c.phone}</td><td><Badge>{c.tier}</Badge></td></tr>
+          <td><Badge tone={c.relationship === "serviced" ? "plum" : "bronze"}>{c.relationship === "assigned" ? "Assigned to me" : c.relationship === "tagged" ? "Tagged to me" : c.relationship === "serviced" ? "Serviced by me" : "Not yet mine"}</Badge></td><td className="small muted">{c.phone}</td><td><Badge>{c.tier}</Badge></td></tr>
       ))}{!data.length && <tr><td className="empty">No clients yet</td></tr>}</tbody></table></div>
     </Page>
   );

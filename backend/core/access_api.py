@@ -161,3 +161,44 @@ def who_has(request):
         if cap in caps_for(u):
             people.append({"id": u.pk, "name": u.name, "role": u.role, "outlet": getattr(u.outlet, "code", "")})
     return Response({"cap": cap, "label": CAPS[cap], "people": people})
+
+
+@api_view(["GET", "PUT"])
+@permission_classes([HasCap.of("users.manage")])
+def client_visibility(request):
+    """Which clients staff can see: the company default, and per-person overrides.
+    PUT {default: OWN|OUTLET|ALL|NONE} or {staff_id, access: ""|OWN|OUTLET|ALL|NONE}."""
+    from core.models import SystemSetting
+    from people.models import StaffProfile
+    from people.visibility import LEVELS, company_default, scope_for
+    if request.method == "PUT":
+        if "default" in request.data:
+            v = str(request.data["default"]).upper()
+            if v not in LEVELS:
+                raise BusinessError("bad_level", "Choose own, outlet, all or none")
+            before = company_default()
+            SystemSetting.objects.update_or_create(key="STAFF_CLIENT_ACCESS", defaults={"value": v})
+            from django.core.cache import cache
+            cache.delete("setting:STAFF_CLIENT_ACCESS")
+            audit.log("access.client_visibility", entity="Setting", entity_id="STAFF_CLIENT_ACCESS",
+                      before={"default": before}, after={"default": v})
+        else:
+            sp = StaffProfile.objects.select_related("user").filter(pk=request.data.get("staff_id")).first()
+            v = str(request.data.get("access") or "").upper()
+            if not sp or v not in LEVELS + [""]:
+                raise BusinessError("bad_request", "Choose a person and a setting")
+            if sp.user.role == Role.OWNER:
+                raise BusinessError("owner", "The Owner always sees everything")
+            before = sp.client_access
+            StaffProfile.objects.filter(pk=sp.pk).update(client_access=v)
+            audit.log("access.client_visibility", entity="User", entity_id=sp.user_id,
+                      before={"access": before or "default"}, after={"access": v or "default", "name": sp.user.name})
+    people = []
+    for sp in StaffProfile.objects.select_related("user", "user__outlet").filter(user__is_active=True) \
+            .exclude(user__role=Role.OWNER).order_by("user__name"):
+        people.append({"staff_id": sp.pk, "user_id": sp.user_id, "name": sp.user.name, "role": sp.user.role,
+                       "outlet": sp.user.outlet.name if sp.user.outlet_id else "", "override": sp.client_access,
+                       "effective": scope_for(sp.user),
+                       "by_role": sp.user.has_cap("bookings.all") or sp.user.has_cap("reports.group")
+                       or sp.user.has_cap("bookings.outlet")})
+    return Response({"default": company_default(), "people": people})

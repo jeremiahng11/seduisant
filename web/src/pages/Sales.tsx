@@ -514,17 +514,27 @@ export function Clients() {
     catch (e) { setErr(e); }
   };
   const [adding, setAdding] = useState(false);
+  const [picked, setPicked] = useState<number[]>([]);
+  const [assignFor, setAssignFor] = useState<number[] | null>(null);
+  const canAssign = can("clients.assign");
   const tabs: [string, string][] = [["", "All clients"], ["owed", "Products waiting"], ["outstanding", "Owes money"]];
   return (
     <Page title="Clients" actions={<><input className="input" style={{ width: 260 }} placeholder="Search name, phone, code, membership" value={q} onChange={(e) => setQ(e.target.value)} />
       {can("bookings.outlet", "bookings.all") && <button className="btn p" onClick={() => setAdding(true)}><Plus size={15} />Add client</button>}</>}>
       <div className="row" style={{ gap: 8, marginBottom: 12 }}>{tabs.map(([k, l]) => (
-        <button key={k} className={`btn ${has === k ? "primary" : "ghost"}`} onClick={() => setHas(k)}>{l}</button>))}</div>
+        <button key={k} className={`btn ${has === k ? "primary" : "ghost"}`} onClick={() => setHas(k)}>{l}</button>))}
+        {canAssign && picked.length > 0 && <><span className="grow" /><span className="small b">{picked.length} selected</span>
+          <button className="btn p" onClick={() => setAssignFor(picked)}>Assign to staff…</button><button className="btn ghost" onClick={() => setPicked([])}>Clear</button></>}</div>
       <div className="card flush"><table className="t">
-        <thead><tr><th>Client</th><th>Tier</th><th>Consultant</th><th className="num">Products waiting</th><th className="num">Owes</th><th className="num">Wallet</th></tr></thead>
+        <thead><tr>{canAssign && <th style={{ width: 30 }}><input type="checkbox" aria-label="Select all" checked={data.length > 0 && data.every((c: any) => picked.includes(c.id))}
+          onChange={(e) => setPicked(e.target.checked ? Array.from(new Set([...picked, ...data.map((c: any) => c.id)])) : picked.filter((i) => !data.some((c: any) => c.id === i)))} /></th>}
+          <th>Client</th><th>Tier</th><th>Consultant / tagged</th><th className="num">Products waiting</th><th className="num">Owes</th><th className="num">Wallet</th></tr></thead>
         <tbody>{data.map((c: any) => (
-          <tr key={c.id} onClick={() => { setErr(null); setTempPw(null); setSelId(c.id); }} style={{ cursor: "pointer" }}><td><div className="row"><Avatar name={c.name} /><div><b>{c.name}</b><div className="small muted">{c.code}{c.legacy_code && ` · ${c.legacy_code}`} · {c.phone || "no number"}{!c.has_app_login && " · no app login"}</div></div></div></td>
-            <td><Badge tone="bronze">{c.tier}</Badge></td><td className="small">{c.consultant_name || (c.legacy_consultant ? <span className="muted">{c.legacy_consultant} (old system)</span> : "—")}</td>
+          <tr key={c.id} onClick={() => { setErr(null); setTempPw(null); setSelId(c.id); }} style={{ cursor: "pointer" }}>
+            {canAssign && <td onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select ${c.name}`} checked={picked.includes(c.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, c.id] : picked.filter((i) => i !== c.id))} /></td>}
+            <td><div className="row"><Avatar name={c.name} /><div><b>{c.name}</b><div className="small muted">{c.code}{c.legacy_code && ` · ${c.legacy_code}`} · {c.phone || "no number"}{!c.has_app_login && " · no app login"}</div></div></div></td>
+            <td><Badge tone="bronze">{c.tier}</Badge></td><td className="small">{c.consultant_name || (c.legacy_consultant ? <span className="muted">{c.legacy_consultant} (old system)</span> : "—")}
+              {c.tagged?.length > 0 && <div className="muted">+ {c.tagged.map((t: any) => t.name).join(", ")}</div>}</td>
             <td className="num">{c.products_owed || "—"}</td><td className="num">{Number(c.outstanding) > 0 ? rm(c.outstanding) : "—"}</td><td className="num">{rm(c.wallet_balance)}</td></tr>
         ))}</tbody></table></div>
       {selId && sel && (
@@ -545,6 +555,11 @@ export function Clients() {
             {sel.consultant_name ? <>Consultant: <b>{sel.consultant_name}</b></> : sel.legacy_consultant ? <>Consultant in old system: {sel.legacy_consultant}</> : null}
             {sel.first_visit && <> · First visit {sel.first_visit}</>}{sel.source && <> · Found us via {sel.source}</>}
           </div>
+          {(sel.tagged?.length > 0 || canAssign) && <div className="row small" style={{ gap: 6, flexWrap: "wrap" }}>
+            <span>Tagged staff:</span>{sel.tagged?.length ? sel.tagged.map((t: any) => <Badge key={t.id} tone="plum">{t.name}{canAssign && <button aria-label={`Untag ${t.name}`} style={{ border: "none", background: "none", cursor: "pointer", padding: "0 0 0 4px" }}
+              onClick={async () => { setErr(null); try { await api("/clients/assign", { body: { client_ids: [sel.id], staff_id: t.id, mode: "untag" } }); qc.invalidateQueries({ queryKey: ["client", sel.id] }); qc.invalidateQueries({ queryKey: ["clients"] }); } catch (e) { setErr(e); } }}>×</button>}</Badge>) : <span className="muted">none</span>}
+            {canAssign && <button className="btn sm" onClick={() => setAssignFor([sel.id])}>Assign / tag…</button>}
+          </div>}
           <h3 className="b" style={{ fontFamily: "Inter" }}>Products waiting for collection</h3>
           <ErrorText error={err} />
           {sel.products_owed.length === 0 && <div className="small muted">Nothing waiting.</div>}
@@ -567,6 +582,7 @@ export function Clients() {
           <ClientHistory clientId={selId} />
         </Drawer>
       )}
+      {assignFor && <AssignClients ids={assignFor} onClose={(done) => { setAssignFor(null); if (done) { setPicked([]); qc.invalidateQueries({ queryKey: ["clients"] }); if (selId) qc.invalidateQueries({ queryKey: ["client", selId] }); } }} />}
       {adding && <AddClient onClose={() => setAdding(false)} onOpen={(id) => { setAdding(false); setSelId(id); qc.invalidateQueries({ queryKey: ["clients"] }); }} />}
     </Page>
   );
@@ -680,6 +696,34 @@ function ProductPhotos({ product, onClose, onChanged }: { product: any; onClose:
       </div>
       <ErrorText error={err} />
       <button className="btn p" onClick={onClose}>Done</button>
+    </Modal>
+  );
+}
+
+/* Tag clients to a staff member (she then sees them as her clients), untag, or make her the consultant. */
+function AssignClients({ ids, onClose }: { ids: number[]; onClose: (done: boolean) => void }) {
+  const { me, can } = useAuth() as any;
+  const [staff, setStaff] = useState("");
+  const [mode, setMode] = useState("tag");
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const { data: people = [] } = useQuery({ queryKey: ["staff-all", can("bookings.all") ? "" : me?.outlet],
+    queryFn: () => list(`/staff?limit=500${can("bookings.all") ? "" : `&outlet=${me?.outlet}`}`) });
+  const go = async () => {
+    setErr(null); setBusy(true);
+    try { await api("/clients/assign", { body: { client_ids: ids, staff_id: Number(staff), mode } }); onClose(true); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`Assign ${ids.length} client${ids.length === 1 ? "" : "s"}`} onClose={() => onClose(false)}>
+      <Field label="Staff member"><select className="input" value={staff} onChange={(e) => setStaff(e.target.value)}>
+        <option value="">Choose…</option>{people.map((p: any) => <option key={p.id} value={p.id}>{p.name}{p.outlet_name ? ` · ${p.outlet_name}` : ""}</option>)}</select></Field>
+      <Field label="What to do"><select className="input" value={mode} onChange={(e) => setMode(e.target.value)}>
+        <option value="tag">Tag to her (she sees them as her clients)</option>
+        <option value="consultant">Make her the consultant</option>
+        <option value="untag">Remove her (untag, and as consultant)</option></select></Field>
+      <ErrorText error={err} />
+      <button className="btn p" disabled={!staff || busy} onClick={go}>{busy ? "Saving…" : "Save"}</button>
     </Modal>
   );
 }

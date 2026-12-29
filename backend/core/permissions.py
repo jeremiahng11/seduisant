@@ -29,6 +29,7 @@ CAPS = {
     "refund.direct": "Refund without a PIN",
     "refund.with_pin": "Refund with today's outlet PIN",
     "confirmations.review": "Resolve disputed / unconfirmed treatments",
+    "clients.assign": "Assign / tag clients to staff (outlet managers: their own outlet)",
     "einvoice.issue": "Send an LHDN e-Invoice for a paid sale when the client asks for one",
     "einvoice.manage": "LHDN e-Invoice: company details, monthly consolidated e-Invoice, cancelling",
     # PIN
@@ -56,7 +57,7 @@ CAPS = {
 
 # For the Access control page: features grouped by area, in this order.
 AREAS = [
-    ("Bookings & clients", ["bookings.all", "bookings.outlet", "bookings.own", "confirmations.review"]),
+    ("Bookings & clients", ["bookings.all", "bookings.outlet", "bookings.own", "confirmations.review", "clients.assign"]),
     ("Invoices & sales", ["invoices.create", "sales.pos", "refund.direct", "refund.with_pin", "pricing.approve",
                           "einvoice.issue", "einvoice.manage"]),
     ("Daily PIN", ["pins.hold", "pins.request"]),
@@ -79,6 +80,7 @@ ROLE_CAPS = {
     # Outlet manager: runs her outlet; no payslips / salaries and no control of the daily PIN (she asks HQ for it).
     Role.OUTLET_MANAGER: EVERYONE | {
         "bookings.outlet", "refund.with_pin", "confirmations.review", "pins.request", "outlet.settings", "einvoice.issue",
+        "clients.assign",
         "reports.outlet", "audit.outlet", "staff.outlet", "roster.view", "hr.approve_outlet", "attendance.outlet",
     },
     Role.FRONT_DESK: EVERYONE | {"bookings.outlet", "refund.with_pin", "roster.view", "einvoice.issue"},
