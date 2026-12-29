@@ -41,8 +41,8 @@ export function Commission() {
       </div>
       <div className="grid g2">
         <div className="card flush"><div className="card-head"><h3>Rate rules (individual → group → standard)</h3></div>
-          <table className="t"><thead><tr><th>Applies to</th><th>Item</th><th className="num">Rate</th></tr></thead>
-            <tbody>{rules.map((r: any) => <tr key={r.id}><td><Badge tone={r.scope === "INDIVIDUAL" ? "bronze" : r.scope === "GROUP" ? "plum" : "grey"}>{r.scope.toLowerCase()}</Badge> {name(r)}</td><td className="small">{item(r)}</td><td className="num b">{r.rate_percent}%</td></tr>)}</tbody></table>
+          <table className="t"><thead><tr><th>Applies to</th><th>Item</th><th className="num">Rate</th><th></th></tr></thead>
+            <tbody>{rules.map((r: any) => <tr key={r.id}><td><Badge tone={r.scope === "INDIVIDUAL" ? "bronze" : r.scope === "GROUP" ? "plum" : "grey"}>{r.scope.toLowerCase()}</Badge> {name(r)}</td><td className="small">{item(r)}</td><td className="num b">{r.rate_percent}%</td><td className="num"><button className="btn sm" title="Remove this rate" onClick={async () => { if (confirm("Remove this rate?")) { await api(`/commission/rules/${r.id}`, { method: "DELETE" }); qc.invalidateQueries({ queryKey: ["rules"] }); qc.invalidateQueries({ queryKey: ["groups"] }); } }}>×</button></td></tr>)}</tbody></table>
           <div className="col" style={{ padding: 16, borderTop: "1px solid var(--line)" }}>
             <div className="row wrap">
               <select className="input" style={{ width: 140 }} value={rule.scope} onChange={(e) => setRule({ ...rule, scope: e.target.value })}><option>STANDARD</option><option>GROUP</option><option>INDIVIDUAL</option></select>
