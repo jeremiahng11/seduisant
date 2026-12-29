@@ -79,6 +79,9 @@ def render(inv):
     for l in inv.lines.all():
         name = E(l.item.name) + (f"<br/><font size=8 color='#6B7075'>{E(l.description)}</font>"
                               if l.description and l.item_type != "CUSTOM" else "")
+        if l.discount_percent and l.list_price and l.discount_percent > 0:
+            name += (f"<br/><font size=8 color='#6B7075'>{_money(l.list_price, cur)} less "
+                     f"{l.discount_percent.normalize():f}% discount</font>")
         rows.append([Paragraph(name, base), str(l.qty), _money(l.unit_price, cur), _money(l.amount, cur)])
     rows.append(["", "", P("<b>Total</b>", right), P(f"<b>{_money(inv.total, cur)}</b>", right)])
     if inv.refunded:

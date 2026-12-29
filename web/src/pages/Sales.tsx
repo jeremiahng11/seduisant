@@ -37,7 +37,7 @@ export function Pos() {
         <tbody>{data.map((i: any) => (
           <tr key={i.id}><td className="b">{i.code}<div className="small muted">{fmtDateTime(i.created_at)}{i.due_date && ` · due ${i.due_date}`}</div></td>
             <td>{i.client_name || "Walk-in"}{i.sent_at && <div className="small muted">sent {fmtDateTime(i.sent_at)}</div>}</td><td className="small">{i.outlet_name}</td>
-            <td className="small">{i.lines.map((l: any) => <div key={l.id}>{l.qty}× {l.name} @ {rm(l.unit_price)} {l.price_status !== "OK" && <Badge tone={l.price_status === "NEEDS_APPROVAL" ? "amber" : "plum"}>{l.price_status.replace("_", " ").toLowerCase()}</Badge>}</div>)}</td>
+            <td className="small">{i.lines.map((l: any) => <div key={l.id}>{l.qty}× {l.name} @ {rm(l.unit_price)}{Number(l.discount_percent) > 0 && <span className="muted"> ({Number(l.discount_percent)}% off {rm(l.list_price)})</span>} {l.price_status !== "OK" && <Badge tone={l.price_status === "NEEDS_APPROVAL" ? "amber" : "plum"}>{l.price_status.replace("_", " ").toLowerCase()}</Badge>}</div>)}</td>
             <td className="num b">{rm(i.total)}{Number(i.refunded) > 0 && <div className="small muted">refunded {rm(i.refunded)}</div>}</td>
             <td><Badge tone={tone(i.status)}>{i.status === "UNPAID" ? "awaiting payment" : i.status === "VOID" ? "cancelled" : i.status.replace("_", " ").toLowerCase()}</Badge>
               {i.einvoice && <div className="small" style={{ marginTop: 4 }}>e-Invoice{i.einvoice.kind === "CONSOLIDATED" ? " (monthly)" : ""} <EStatus s={i.einvoice.status} /></div>}</td>
@@ -89,18 +89,26 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
   const KIND_LABEL: Record<string, string> = { SERVICE: "Treatment", PRODUCT: "Product", PACKAGE: "Package" };
   const needsClient = (isInv || lines.some((l) => l.it.t === "PACKAGE")) && !client;
   const addCustom = () => setLines([...lines, { it: { t: "CUSTOM", name: "Other charge", min_price: 0, max_price: 1e9, normal_price: 0 }, price: "", qty: 1, promo: "", staff: "", reason: "", description: "" }]);
+  const discMode = me?.pricing_rule !== "RANGE";
+  const canExceed = can("pricing.approve");
+  const isDisc = (l: any) => discMode && l.it.t !== "CUSTOM" && !l.promo;
+  const capOf = (l: any) => Number(l.it.discount_cap ?? 45);
+  const linePrice = (l: any) => isDisc(l) ? Math.round(Number(l.it.max_price) * (100 - Number(l.disc || 0))) / 100 : Number(l.price || 0);
+  const overCap = (l: any) => isDisc(l) && Number(l.disc || 0) > capOf(l);
+  const badDisc = (l: any) => isDisc(l) && (Number(l.disc || 0) < 0 || Number(l.disc || 0) >= 100 || (overCap(l) && !canExceed));
   const add = (it: any) => {
-    setLines([...lines, { it: it.t === "PACKAGE" ? { ...it, name: `${it.name} (package)` } : it, price: it.normal_price, qty: 1, promo: "", staff: me?.staff_id || "", reason: "" }]);
+    setLines([...lines, { it: it.t === "PACKAGE" ? { ...it, name: `${it.name} (package)` } : it, price: discMode ? it.max_price : it.normal_price, disc: "", qty: 1, promo: "", staff: me?.staff_id || "", reason: "" }]);
     setIq("");
   };
   const upd = (i: number, k: string, v: any) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
-  const total = lines.reduce((s, l) => s + Number(l.price || 0) * l.qty, 0);
+  const total = lines.reduce((s, l) => s + linePrice(l) * l.qty, 0);
   const submit = async () => {
     setErr(null);
     try {
       const r = await api("/invoices", { body: { outlet, client: client?.id, due_date: isInv ? due : undefined, notes, lines: lines.map((l) => (l.it.t === "CUSTOM"
         ? { item_type: "CUSTOM", description: l.description, unit_price: l.price, qty: l.qty }
-        : { item_type: l.it.t, item_id: l.it.id, qty: l.qty, unit_price: l.price, promo_campaign_id: l.promo || undefined, reason: l.reason,
+        : { item_type: l.it.t, item_id: l.it.id, qty: l.qty, ...(isDisc(l) ? { discount_percent: l.disc || "0" } : { unit_price: l.promo && discMode && !l.priceTouched ? l.it.max_price : l.price }),
+          promo_campaign_id: l.promo || undefined, reason: l.reason,
           credits: l.staff ? [{ staff_id: Number(l.staff), share: 100 }] : [] })) } });
       setInv(r);
     } catch (e) { setErr(e); }
@@ -130,7 +138,8 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
                 {items.map((x) => (
                   <button key={`${x.t}:${x.id}`} type="button" className="btn" style={{ width: "100%", justifyContent: "space-between", border: "none", borderRadius: 0, borderBottom: "1px solid var(--line)" }} onClick={() => add(x)}>
                     <span style={{ textAlign: "left" }}><b>{x.name}</b> <span className="small muted">{KIND_LABEL[x.t]} · {x.sku}{x.t === "PACKAGE" && x.sessions ? ` · ${x.sessions} sessions` : ""}</span></span>
-                    <span className="small">{rm(x.normal_price)}{Number(x.min_price) !== Number(x.max_price) && <span className="muted"> ({rm(x.min_price)}–{rm(x.max_price)})</span>}</span>
+                    {discMode ? <span className="small">{rm(x.max_price)} <span className="muted">· up to {x.discount_cap ?? 45}% off</span></span>
+                      : <span className="small">{rm(x.normal_price)}{Number(x.min_price) !== Number(x.max_price) && <span className="muted"> ({rm(x.min_price)}–{rm(x.max_price)})</span>}</span>}
                   </button>))}
                 {!items.length && <div className="small muted" style={{ padding: 10 }}>Nothing matches “{iq}”.</div>}
               </div>)}
@@ -145,20 +154,26 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
                   <Field label="Qty"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 70 }} /></Field></div>
                 <div className="small muted">No commission is paid on other charges.</div>
               </div>);
-            const below = Number(l.price) < Number(l.it.min_price) && !l.promo;
-            const above = Number(l.price) > Number(l.it.max_price);
+            const below = !discMode && Number(l.price) < Number(l.it.min_price) && !l.promo;
+            const above = Number(l.price) > Number(l.it.max_price) && !isDisc(l);
             return (
               <div key={i} className="card col" style={{ gap: 8 }}>
                 <div className="row"><b className="grow">{l.it.name}</b><button className="btn sm" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={14} /></button></div>
-                <div className="small muted">Allowed: {rm(l.it.min_price)} – {rm(l.it.max_price)} · normal {rm(l.it.normal_price)}</div>
+                {discMode ? <div className="small muted">Price {rm(l.it.max_price)} · you can give up to {capOf(l)}% off{canExceed ? " (you may go beyond it)" : ""}</div>
+                  : <div className="small muted">Allowed: {rm(l.it.min_price)} – {rm(l.it.max_price)} · normal {rm(l.it.normal_price)}</div>}
                 <div className="row">
-                  <Field label={`Price (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={l.price} onChange={(e) => upd(i, "price", e.target.value)} /></Field>
+                  {isDisc(l) ? <>
+                    <Field label="Discount %"><input className="input" type="number" min={0} max={canExceed ? 99 : capOf(l)} step="0.5" placeholder="0" value={l.disc} onChange={(e) => upd(i, "disc", e.target.value)} style={{ width: 90 }} /></Field>
+                    <Field label={`Client pays (${CURRENCY.symbol})`}><input className="input" readOnly value={linePrice(l).toFixed(2)} style={{ width: 110 }} /></Field></>
+                    : <Field label={`Price (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={l.price} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, price: e.target.value, priceTouched: true } : x)))} /></Field>}
                   <Field label="Qty"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 70 }} /></Field>
                   <Field label="Credit to"><select className="input" value={l.staff} onChange={(e) => upd(i, "staff", e.target.value)}><option value="">—</option>{staff.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
                 </div>
                 <Field label="Promotion"><select className="input" value={l.promo} onChange={(e) => upd(i, "promo", e.target.value)}>
                   <option value="">None</option>{promos.filter((p: any) => p.live).map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
                 {above && <div className="error">Above the maximum price.</div>}
+                {overCap(l) && (canExceed ? <div className="note warn small">More than the {capOf(l)}% limit — allowed for management and recorded.</div>
+                  : <div className="error">The most you can give on this item is {capOf(l)}% off ({rm(Math.round(Number(l.it.max_price) * (100 - capOf(l))) / 100)}).</div>)}
                 {below && <><div className="note warn small">Below the minimum — this sale needs management approval before payment.</div>
                   <input className="input" placeholder="Reason for management" value={l.reason} onChange={(e) => upd(i, "reason", e.target.value)} /></>}
               </div>
@@ -169,7 +184,7 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
           <div className="row"><b className="grow">Total</b><b style={{ fontSize: 18 }}>{rm(total)}</b></div>
           <ErrorText error={err} />
           {needsClient && <div className="note warn small">{isInv ? "Choose the client this invoice is for." : "Choose the client buying the package — the sessions go into her account."}</div>}
-          <button className="btn p" disabled={!lines.length || needsClient || lines.some((l) => l.it.t === "CUSTOM" && (!l.description || !(Number(l.price) > 0)))} onClick={submit}>Create invoice</button>
+          <button className="btn p" disabled={!lines.length || needsClient || lines.some((l) => badDisc(l) || (l.it.t === "CUSTOM" && (!l.description || !(Number(l.price) > 0))))} onClick={submit}>Create invoice</button>
         </>
       ) : (
         <>
@@ -226,7 +241,8 @@ export function Pricing() {
   const { can } = useAuth();
   const [tab, setTab] = useState(can("catalog.manage") ? "services" : "approvals");
   return (
-    <Page title="Services & pricing" sub="Beauticians can sell anywhere inside the approved range. Below minimum needs management approval; promo prices only inside an authorised campaign.">
+    <Page title="Services & pricing" sub="Staff see the maximum price only and can give a discount on invoices up to the limit below. Promo prices only inside an authorised campaign.">
+      {can("catalog.manage") && <DiscountLimits />}
       <div className="tabs" style={{ marginBottom: 14 }}>
         {can("catalog.manage") && <><button className={tab === "services" ? "on" : ""} onClick={() => setTab("services")}>Services</button>
           <button className={tab === "products" ? "on" : ""} onClick={() => setTab("products")}>Products</button>
@@ -238,6 +254,34 @@ export function Pricing() {
       {tab === "approvals" && <Approvals />}
       {tab === "promos" && <Promos />}
     </Page>
+  );
+}
+
+function DiscountLimits() {
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ["discount-limits"], queryFn: () => api("/pricing/discounts") });
+  const [f, setF] = useState<any>(null);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const v = f ?? data ?? {};
+  const save = async () => {
+    setErr(null); setMsg("");
+    try { const r = await api("/pricing/discounts", { method: "PUT", body: { SERVICE: v.SERVICE, PACKAGE: v.PACKAGE, PRODUCT: v.PRODUCT } });
+      qc.setQueryData(["discount-limits"], r); setF(null); setMsg("Saved"); qc.invalidateQueries({ queryKey: ["catalog"] }); } catch (e) { setErr(e); }
+  };
+  return (
+    <div className="card col" style={{ marginBottom: 14 }}>
+      <h3>Most discount staff can give on an invoice</h3>
+      <span className="small muted">Off the maximum price. An item's own limit (the “Max off” column) beats these. HQ and the Owner can go beyond the limit; it's recorded.</span>
+      <div className="row wrap">
+        {[["SERVICE", "Treatments"], ["PACKAGE", "Packages"], ["PRODUCT", "Products"]].map(([k, label]) => (
+          <Field key={k} label={`${label} (%)`}><input className="input" type="number" min={0} max={100} step="0.5" style={{ width: 110 }} value={v[k] ?? ""}
+            onChange={(e) => setF({ ...v, [k]: e.target.value })} /></Field>))}
+        <button className="btn p" disabled={!f} onClick={save}>Save limits</button>
+        {msg && <span className="small muted">{msg}</span>}
+      </div>
+      <ErrorText error={err} />
+    </div>
   );
 }
 
@@ -309,7 +353,7 @@ function PriceTable({ kind }: { kind: string }) {
         }}>Switch them all on</button>
         <button className="btn sm" style={{ marginLeft: 6 }} onClick={() => setShowOff(true)}>Show them</button></div>}
       <table className="t">
-        <thead><tr><th>Item</th><th className="num">Minimum</th><th className="num">Normal</th><th className="num">Maximum</th>{kind === "services" && <th className="num">Service pts</th>}<th>Outlets</th>{kind === "products" && <th>In app</th>}<th>On</th><th /></tr></thead>
+        <thead><tr><th>Item</th><th className="num">Minimum</th><th className="num">Normal</th><th className="num">Maximum</th><th className="num" title="Most % off the maximum price staff may give. Empty = company limit">Max off</th>{kind === "services" && <th className="num">Service pts</th>}<th>Outlets</th>{kind === "products" && <th>In app</th>}<th>On</th><th /></tr></thead>
         <tbody>{rows.map((r: any) => {
           const e = edit[r.id];
           const cell = (k: string) => e ? <input className="input" style={{ width: 100, textAlign: "right" }} value={e[k] ?? r[k]} onChange={(ev) => setEdit({ ...edit, [r.id]: { ...e, [k]: ev.target.value } })} /> : (k === "service_points" ? r[k] : rm(r[k]));
@@ -320,6 +364,9 @@ function PriceTable({ kind }: { kind: string }) {
                 {r.images?.[0] ? <img src={r.images[0].url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <ImagePlus size={18} color="#8D571F" />}</button>}
                 <div><b>{r.name}</b><div className="small muted">{r.sku} {r.category_name || r.service_name || r.brand || ""}{kind === "services" && ` · ${r.duration_min} min`}{kind === "products" && r.is_backbar && " · cabin / back-bar"}{kind === "services" && !r.bookable_in_app && " · not in app"}</div></div></div></td>
               <td className="num">{cell("min_price")}</td><td className="num">{cell("normal_price")}</td><td className="num">{cell("max_price")}</td>
+              <td className="num">{e ? <input className="input" style={{ width: 70, textAlign: "right" }} placeholder={`${r.discount_cap}`} value={"max_discount" in e ? (e.max_discount ?? "") : (r.max_discount ?? "")}
+                onChange={(ev) => setEdit({ ...edit, [r.id]: { ...e, max_discount: ev.target.value === "" ? null : ev.target.value } })} />
+                : <span className={r.max_discount == null ? "muted" : ""} title={r.max_discount == null ? "Company limit" : "This item's own limit"}>{r.discount_cap}%</span>}</td>
               {kind === "services" && <td className="num">{cell("service_points")}</td>}
               <td><div className="row" style={{ gap: 4 }}>{outlets.map((o: any) => (
                 <span key={o.id} onClick={e ? () => toggleOutlet(r, o.id) : undefined} style={{ cursor: e ? "pointer" : "default" }}
@@ -334,7 +381,7 @@ function PriceTable({ kind }: { kind: string }) {
               <td>{e ? <div className="row" style={{ gap: 4 }}><button className="btn sm" onClick={() => setEdit({ ...edit, [r.id]: undefined })}>Cancel</button><button className="btn sm p" onClick={() => save(r)}>Save</button></div>
                 : <button className="btn sm" onClick={() => setEdit({ ...edit, [r.id]: {} })}>Edit</button>}</td></tr>
           );
-        })}{!isLoading && !rows.length && <tr><td className="empty" colSpan={9}>Nothing matches</td></tr>}</tbody>
+        })}{!isLoading && !rows.length && <tr><td className="empty" colSpan={10}>Nothing matches</td></tr>}</tbody>
       </table>
       {photos && <ProductPhotos product={data.find((x: any) => x.id === photos.id) || photos} onClose={() => setPhotos(null)} onChanged={() => qc.invalidateQueries({ queryKey: ["catalog", kind] })} />}
       {adding && <AddItem kind={kind} outlets={outlets} cats={cats} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); qc.invalidateQueries({ queryKey: ["catalog", kind] }); qc.invalidateQueries({ queryKey: ["categories"] }); }} />}

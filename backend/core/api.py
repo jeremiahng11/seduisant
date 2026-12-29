@@ -355,9 +355,16 @@ class MeSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["id", "name", "phone", "role", "outlet", "outlet_name", "caps", "staff_id", "client_id", "is_beautician",
-                  "mfa_enabled", "must_change_password", "client_access"]
+                  "mfa_enabled", "must_change_password", "client_access", "pricing_rule"]
 
     client_access = serializers.SerializerMethodField()
+    pricing_rule = serializers.SerializerMethodField()
+
+    def get_pricing_rule(self, u):
+        if u.role == "CLIENT":
+            return None
+        from sales.discount import rule
+        return rule()
 
     def get_caps(self, u):
         return sorted(caps_for(u))

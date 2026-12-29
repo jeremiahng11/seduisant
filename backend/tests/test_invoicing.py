@@ -19,7 +19,7 @@ def test_invoice_flow(db, api, frontdesk, hq, django_capture_on_commit_callbacks
     svc = _service(frontdesk.outlet_id)
     body = {"outlet": frontdesk.outlet_id, "client": c.id, "due_date": str(date.today() + timedelta(days=7)),
             "notes": "Package top-up & balance", "lines": [{"item_type": "SERVICE", "item_id": svc.id, "qty": 2,
-                                                            "unit_price": str(svc.normal_price)}]}
+                                                            "unit_price": str(svc.max_price)}]}
     r = api(frontdesk).post("/api/invoices", body, format="json")
     assert r.status_code == 201, r.data
     inv = r.data
@@ -59,7 +59,7 @@ def test_other_client_cannot_see_or_pay(db, api, frontdesk, hq):
     other = Client.objects.exclude(pk=c.pk).first()
     svc = _service(frontdesk.outlet_id)
     inv = api(frontdesk).post("/api/invoices", {"outlet": frontdesk.outlet_id, "client": c.id, "lines": [
-        {"item_type": "SERVICE", "item_id": svc.id, "unit_price": str(svc.normal_price)}]}, format="json").data
+        {"item_type": "SERVICE", "item_id": svc.id, "unit_price": str(svc.max_price)}]}, format="json").data
     api(frontdesk).post(f"/api/invoices/{inv['id']}/send", {}, format="json")
     o = api(other.user)
     assert o.get(f"/api/invoices/{inv['id']}/pdf").status_code == 404

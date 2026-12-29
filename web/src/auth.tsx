@@ -3,7 +3,7 @@ import { api } from "./api";
 
 export type Me = {
   id: number; name: string; phone: string; role: string; outlet: number | null; outlet_name: string | null;
-  caps: string[]; staff_id: number | null; is_beautician: boolean; client_access?: string | null;
+  caps: string[]; staff_id: number | null; is_beautician: boolean; client_access?: string | null; pricing_rule?: string | null;
 };
 
 const Ctx = createContext<{ me: Me | null; loading: boolean; setMe: (m: Me | null) => void; can: (...c: string[]) => boolean; logout: () => void }>(

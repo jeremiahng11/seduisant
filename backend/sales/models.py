@@ -63,6 +63,9 @@ class InvoiceLine(models.Model):
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)
     min_price = models.DecimalField(max_digits=10, decimal_places=2, help_text="Snapshot at time of sale")
     max_price = models.DecimalField(max_digits=10, decimal_places=2)
+    list_price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True,
+                                     help_text="Price before discount (the item's maximum price) at time of sale")
+    discount_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0"))
     promo_campaign = models.ForeignKey("catalog.PromoCampaign", null=True, blank=True, on_delete=models.PROTECT,
                                        related_name="+")
     price_status = models.CharField(max_length=15, choices=PriceStatus.choices, default=PriceStatus.OK)

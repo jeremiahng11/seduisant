@@ -200,13 +200,13 @@ function NewBooking({ outlet, onClose }: { outlet: string; onClose: () => void }
       <Field label="Treatment">
         <select className="input" value={service} onChange={(e) => { setService(e.target.value); setSlot(null); setBalance(""); }}>
           <option value="">Choose…</option>
-          {services.map((s: any) => <option key={s.id} value={s.id}>{s.name} · {s.duration_min} min · {rm(s.normal_price)}</option>)}
+          {services.map((s: any) => <option key={s.id} value={s.id}>{s.name} · {s.duration_min} min{s.normal_price ? ` · ${rm(s.normal_price)}` : ""}</option>)}
         </select>
       </Field>
       {usable.length > 0 && (
         <Field label="Use package session">
           <select className="input" value={balance} onChange={(e) => setBalance(e.target.value)}>
-            <option value="">No — new purchase {svc && `(${rm(svc.normal_price)})`}</option>
+            <option value="">No — new purchase {svc?.normal_price && `(${rm(svc.normal_price)})`}</option>
             {usable.map((p: any) => <option key={p.id} value={p.id}>{p.service_name} · {p.sessions_left} of {p.sessions_total} left</option>)}
           </select>
         </Field>

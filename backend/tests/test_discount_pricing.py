@@ -1,0 +1,63 @@
+"""Staff sell at the maximum price and may give up to the allowed % off on an invoice."""
+from decimal import Decimal as D
+
+import pytest
+
+from catalog.models import Product
+from sales.models import Invoice
+
+pytestmark = pytest.mark.django_db
+
+
+def _inv(client_api, outlet, item_type, item_id, **line):
+    return client_api.post("/api/invoices", {"outlet": outlet.pk, "lines": [{"item_type": item_type, "item_id": item_id, "qty": 1, **line}]},
+                           format="json")
+
+
+def test_staff_see_only_max_price(api, cindy, hq, svc):
+    s = svc["FC-024"]
+    r = api(cindy).get(f"/api/services/{s.pk}")
+    assert "normal_price" not in r.data and "min_price" not in r.data
+    assert r.data["max_price"] == str(s.max_price) and r.data["discount_cap"] == "45"
+    r = api(hq).get(f"/api/services/{s.pk}")
+    assert "normal_price" in r.data and "min_price" in r.data
+
+
+def test_discount_up_to_45_percent(api, frontdesk, jb, svc):
+    s = svc["FC-024"]
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_percent="45")
+    assert r.status_code == 201, r.data
+    line = r.data["lines"][0]
+    assert D(line["unit_price"]) == (s.max_price * D("0.55")).quantize(D("0.01"))
+    assert line["list_price"] == str(s.max_price) and D(line["discount_percent"]) == 45
+    assert r.data["status"] == Invoice.Status.UNPAID and "min_price" not in line
+    # no discount → full maximum price
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk)
+    assert D(r.data["lines"][0]["unit_price"]) == s.max_price
+
+
+def test_over_the_limit_is_refused_for_staff(api, frontdesk, jb, svc):
+    r = _inv(api(frontdesk), jb, "SERVICE", svc["FC-024"].pk, discount_percent="46")
+    assert r.status_code == 400 and r.data["code"] == "over_max_discount"
+    # a price typed directly is checked the same way
+    r = _inv(api(frontdesk), jb, "SERVICE", svc["FC-024"].pk, unit_price=str(svc["FC-024"].max_price * D("0.5")))
+    assert r.status_code == 400 and r.data["code"] == "over_max_discount"
+
+
+def test_hq_sets_limits_company_and_per_item(api, hq, frontdesk, jb, svc):
+    assert api(frontdesk).put("/api/pricing/discounts", {"SERVICE": "60"}, format="json").status_code == 403
+    r = api(hq).put("/api/pricing/discounts", {"SERVICE": "20", "PRODUCT": "10"}, format="json")
+    assert r.status_code == 200 and r.data["SERVICE"] == "20" and r.data["PACKAGE"] == "45"
+    s = svc["FC-024"]
+    assert _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_percent="25").status_code == 400
+    assert _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_percent="20").status_code == 201
+    # an item's own limit beats the company limit
+    assert api(hq).patch(f"/api/services/{s.pk}", {"max_discount": "30"}, format="json").status_code == 200
+    assert _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_percent="30").status_code == 201
+    from core.models import AuditLog
+    assert AuditLog.objects.filter(action="pricing.discount_limits").exists()
+
+
+def test_management_may_go_beyond(api, hq, jb, svc):
+    r = _inv(api(hq), jb, "SERVICE", svc["FC-024"].pk, discount_percent="60")
+    assert r.status_code == 201 and D(r.data["lines"][0]["discount_percent"]) == 60

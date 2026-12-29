@@ -97,6 +97,7 @@ api = [
     path("access/users/<int:user_id>", access.check_user),
     path("access/who", access.who_has),
     path("access/client-visibility", access.client_visibility),
+    path("pricing/discounts", catalog.discount_limits),
     path("me/transactions", tx.my_transactions),
     path("transactions", tx.transactions),
     path("dashboard", core.dashboard),
