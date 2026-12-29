@@ -56,6 +56,7 @@ export function Commission() {
           </div>
         </div>
         <div className="col">
+          <Groups groups={groups} staff={staff} />
           <Calculator />
           <div className="card flush"><div className="card-head"><h3>Monthly targets · {now.toLocaleDateString("en-MY", { month: "long", year: "numeric" })}</h3></div>
             <table className="t"><tbody>{staff.filter((s: any) => s.is_beautician).map((s: any) => (
@@ -66,6 +67,81 @@ export function Commission() {
         </div>
       </div>
     </Page>
+  );
+}
+
+function Groups({ groups, staff }: { groups: any[]; staff: any[] }) {
+  const qc = useQueryClient();
+  const [name, setName] = useState("");
+  const [edit, setEdit] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const refresh = () => { qc.invalidateQueries({ queryKey: ["groups"] }); qc.invalidateQueries({ queryKey: ["staff-all"] }); };
+  const add = async () => {
+    setErr(null);
+    try { await api("/commission-groups", { body: { name: name.trim() } }); setName(""); refresh(); } catch (e) { setErr(e); }
+  };
+  const remove = async (g: any) => {
+    setErr(null);
+    if (!confirm(`Delete the group "${g.name}"? Its members go back to the standard rate.`)) return;
+    try { await api(`/commission-groups/${g.id}`, { method: "DELETE" }); refresh(); } catch (e) { setErr(e); }
+  };
+  return (
+    <div className="card flush">
+      <div className="card-head"><h3>Commission groups</h3></div>
+      <table className="t"><thead><tr><th>Group</th><th>Members</th><th className="num">Rates</th><th></th></tr></thead>
+        <tbody>
+          {groups.length === 0 && <tr><td colSpan={4} className="muted small">No groups yet — add one below.</td></tr>}
+          {groups.map((g: any) => <tr key={g.id}>
+            <td className="b">{g.name}</td>
+            <td className="small">{g.members?.length ? g.members.map((m: any) => m.name).join(", ") : <span className="muted">Nobody yet</span>}</td>
+            <td className="num">{g.rules ?? 0}</td>
+            <td className="num" style={{ whiteSpace: "nowrap" }}>
+              <button className="btn sm" onClick={() => setEdit(g)}>Members…</button>{" "}
+              <button className="btn sm" onClick={() => remove(g)}>Delete</button></td>
+          </tr>)}
+        </tbody></table>
+      <div className="col" style={{ padding: 16, borderTop: "1px solid var(--line)" }}>
+        <div className="row wrap">
+          <input className="input" style={{ width: 220 }} placeholder="New group name, e.g. Senior beauticians" value={name} onChange={(e) => setName(e.target.value)} />
+          <button className="btn p" disabled={!name.trim()} onClick={add}>Add group</button>
+        </div>
+        <span className="small muted">Then pick its members, and add a GROUP rate on the left. An individual rate still beats the group rate.</span>
+        <ErrorText error={err} />
+      </div>
+      {edit && <GroupMembers group={edit} staff={staff} onClose={() => { setEdit(null); refresh(); }} />}
+    </div>
+  );
+}
+
+function GroupMembers({ group, staff, onClose }: { group: any; staff: any[]; onClose: () => void }) {
+  const [pick, setPick] = useState<Set<number>>(new Set((group.members || []).map((m: any) => m.id)));
+  const [q, setQ] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const toggle = (id: number) => { const n = new Set(pick); n.has(id) ? n.delete(id) : n.add(id); setPick(n); };
+  const save = async () => {
+    setErr(null);
+    try { await api(`/commission-groups/${group.id}/members`, { body: { staff_ids: [...pick] } }); onClose(); } catch (e) { setErr(e); }
+  };
+  const shown = staff.filter((s: any) => !q || s.name.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <Modal title={`Members · ${group.name}`} onClose={onClose}>
+      <div className="col">
+        <input className="input" placeholder="Search staff" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div style={{ maxHeight: 360, overflow: "auto" }}>
+          {shown.map((s: any) => {
+            const other = s.commission_group && s.commission_group !== group.id;
+            return <label key={s.id} className="row" style={{ padding: "4px 0", gap: 8 }}>
+              <input type="checkbox" checked={pick.has(s.id)} onChange={() => toggle(s.id)} />
+              <span>{s.name}</span>
+              {other && <span className="small muted">(will move from another group)</span>}
+            </label>;
+          })}
+        </div>
+        <span className="small muted">{pick.size} selected. A person can be in one group only.</span>
+        <ErrorText error={err} />
+        <div className="row"><button className="btn p" onClick={save}>Save members</button><button className="btn" onClick={onClose}>Cancel</button></div>
+      </div>
+    </Modal>
   );
 }
 

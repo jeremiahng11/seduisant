@@ -559,15 +559,67 @@ class AssignmentViewSet(viewsets.ModelViewSet):
 
 
 class CommissionGroupViewSet(viewsets.ModelViewSet):
-    queryset = CommissionGroup.objects.all()
+    """Commission groups: staff in a group get the group's rates (an individual rate still wins)."""
     permission_classes = [HasCap.of("commission.rules", "staff.manage")]
 
     class _S(serializers.ModelSerializer):
+        members = serializers.SerializerMethodField()
+        rules = serializers.SerializerMethodField()
+
         class Meta:
             model = CommissionGroup
-            fields = "__all__"
+            fields = ["id", "name", "members", "rules"]
+
+        def get_members(self, g):
+            people = getattr(g, "members_list", None)
+            if people is None:
+                people = StaffProfile.objects.filter(commission_group=g).select_related("user").order_by("user__name")
+            return [{"id": s.pk, "name": s.user.name} for s in people]
+
+        def get_rules(self, g):
+            from compensation.models import CommissionRule
+            return CommissionRule.objects.filter(group=g).count()
 
     serializer_class = _S
+
+    def get_queryset(self):
+        from django.db.models import Prefetch
+        return CommissionGroup.objects.prefetch_related(
+            Prefetch("members", queryset=StaffProfile.objects.select_related("user").order_by("user__name"),
+                     to_attr="members_list")).order_by("name")
+
+    def perform_create(self, ser):
+        g = ser.save()
+        audit.log("commission.group_create", entity="CommissionGroup", entity_id=g.pk, after={"name": g.name})
+
+    def perform_update(self, ser):
+        before = ser.instance.name
+        g = ser.save()
+        audit.log("commission.group_rename", entity="CommissionGroup", entity_id=g.pk, before={"name": before},
+                  after={"name": g.name})
+
+    def perform_destroy(self, g):
+        from compensation.models import CommissionRule
+        if CommissionRule.objects.filter(group=g).exists():
+            raise BusinessError("group_has_rules", "Remove this group's rates first")
+        n = StaffProfile.objects.filter(commission_group=g).update(commission_group=None)
+        audit.log("commission.group_delete", entity="CommissionGroup", entity_id=g.pk, before={"name": g.name, "members": n})
+        g.delete()
+
+    @action(detail=True, methods=["post"])
+    def members(self, request, pk=None):
+        """{staff_ids: [...]} — exactly these people are in the group (each person is in at most one group)."""
+        g = self.get_object()
+        want = set(int(i) for i in (request.data.get("staff_ids") or []))
+        before = set(StaffProfile.objects.filter(commission_group=g).values_list("pk", flat=True))
+        moved = list(StaffProfile.objects.filter(pk__in=want - before).exclude(commission_group=None)
+                     .values("pk", "commission_group__name"))
+        StaffProfile.objects.filter(pk__in=before - want).update(commission_group=None)
+        StaffProfile.objects.filter(pk__in=want).update(commission_group=g)
+        audit.log("commission.group_members", entity="CommissionGroup", entity_id=g.pk,
+                  before={"members": sorted(before)}, after={"members": sorted(want),
+                  "moved_from_other_groups": moved})
+        return Response(self.get_serializer(self.get_queryset().get(pk=g.pk)).data)
 
 
 @api_view(["GET"])
