@@ -56,8 +56,13 @@ def env():
     return e if e in HOSTS else "sandbox"
 
 
+def _cred(name):
+    """Env value with stray spaces, newlines and wrapping quotes removed (common when pasting into Render)."""
+    return (os.environ.get(name) or "").strip().strip('"').strip("'").strip()
+
+
 def configured():
-    return bool(os.environ.get("MYINVOIS_CLIENT_ID") and os.environ.get("MYINVOIS_CLIENT_SECRET"))
+    return bool(_cred("MYINVOIS_CLIENT_ID") and _cred("MYINVOIS_CLIENT_SECRET"))
 
 
 def signing_enabled():
@@ -111,9 +116,21 @@ class Client:
         tok = None if force else cache.get(key)
         if tok:
             return tok
-        _, res = self._http("POST", "/connect/token", {
-            "client_id": os.environ["MYINVOIS_CLIENT_ID"], "client_secret": os.environ["MYINVOIS_CLIENT_SECRET"],
-            "grant_type": "client_credentials", "scope": "InvoicingAPI"}, form=True)
+        cid = _cred("MYINVOIS_CLIENT_ID")
+        try:
+            _, res = self._http("POST", "/connect/token", {
+                "client_id": cid, "client_secret": _cred("MYINVOIS_CLIENT_SECRET"),
+                "grant_type": "client_credentials", "scope": "InvoicingAPI"}, form=True)
+        except MyInvoisError as e:
+            if "invalid_client" in str(e) or "invalid_client" in json.dumps(e.body or {}):
+                where = "SANDBOX (preprod)" if env() == "sandbox" else "PRODUCTION"
+                raise MyInvoisError(
+                    f"MyInvois {where} rejected Client ID …{cid[-4:]} (invalid_client). Check: (1) MYINVOIS_ENV matches "
+                    f"where the credentials were made — preprod.myinvois.hasil.gov.my credentials only work with "
+                    f"MYINVOIS_ENV=sandbox, myinvois.hasil.gov.my ones only with production; (2) the Client ID and a "
+                    f"current Client Secret (1 or 2) are from the same ERP registration; (3) the secret hasn't expired "
+                    f"or been regenerated.", e.status, e.body) from None
+            raise
         tok = res.get("access_token")
         if not tok:
             raise MyInvoisError("MyInvois didn't return an access token. Check the Client ID and Client Secret.")
