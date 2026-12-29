@@ -230,6 +230,8 @@ SEDUISANT = {
     "CLIENT_OTP": env_bool("CLIENT_OTP", False),   # members use mobile + password; SMS codes for clients are off
     # Clients only book treatments staff sold them (sessions in My packages); they can't see services / packages.
     "CLIENT_BOOK_OWNED_ONLY": True,
+    # Which clients staff without outlet / HQ client access see: OWN (assigned, tagged or served), OUTLET, ALL, NONE.
+    "STAFF_CLIENT_ACCESS": "OWN",
     "PAYMENT_PROVIDER": env("PAYMENT_PROVIDER", "mock"),       # mock | stripe
     # Where Stripe sends the client back after paying (the client app).
     "CLIENT_APP_URL": env("CLIENT_APP_URL", "https://seduisant-app.onrender.com"),

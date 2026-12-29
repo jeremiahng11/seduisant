@@ -49,7 +49,8 @@ function useNav(): { label: string; items: Item[] }[] {
   ];
   const visible = (items: Item[]) => items.filter(([, , , caps]) => !caps || can(...caps));
   const groups = [{ label: me?.outlet ? "OUTLET CONSOLE" : "HQ CONSOLE", items: visible(mgmt) }];
-  if (me?.staff_id) groups.push({ label: "MY WORK", items: me.is_beautician ? mine : mine.filter(([to]) => !["/me/day", "/me/clients", "/me/commission"].includes(to)) });
+  if (me?.staff_id) groups.push({ label: "MY WORK", items: (me.is_beautician ? mine : mine.filter(([to]) => !["/me/day", "/me/clients", "/me/commission"].includes(to)))
+    .filter(([to]) => !(to === "/me/clients" && me.client_access === "NONE")) });
   return groups.filter((g) => g.items.length);
 }
 

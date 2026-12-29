@@ -355,10 +355,18 @@ class MeSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["id", "name", "phone", "role", "outlet", "outlet_name", "caps", "staff_id", "client_id", "is_beautician",
-                  "mfa_enabled", "must_change_password"]
+                  "mfa_enabled", "must_change_password", "client_access"]
+
+    client_access = serializers.SerializerMethodField()
 
     def get_caps(self, u):
         return sorted(caps_for(u))
+
+    def get_client_access(self, u):
+        if u.role == "CLIENT":
+            return None
+        from people.visibility import scope_for
+        return scope_for(u)
 
 
 @api_view(["GET"])

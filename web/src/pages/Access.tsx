@@ -5,7 +5,7 @@ import { api, list } from "../api";
 import { ROLE_LABEL } from "../auth";
 import { Badge, ErrorText, Field, Modal, Page } from "../components/ui";
 
-type Tab = "roles" | "groups" | "person" | "who";
+type Tab = "roles" | "groups" | "clients" | "person" | "who";
 
 /** Access control: what each role can do (the default groups), extra user groups, and checks. */
 export default function Access() {
@@ -14,12 +14,13 @@ export default function Access() {
   return (
     <Page title="Access control" sub="Each role is a group with its own features. Change a role and everyone in it changes. Extra groups add features for chosen people. Every change is recorded in the audit trail.">
       <div className="tabs" style={{ marginBottom: 12 }}>
-        {([["roles", "Roles & features"], ["groups", "Extra groups"], ["person", "Check a person"], ["who", "Who has a feature"]] as [Tab, string][])
+        {([["roles", "Roles & features"], ["groups", "Extra groups"], ["clients", "Client visibility"], ["person", "Check a person"], ["who", "Who has a feature"]] as [Tab, string][])
           .map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}
       </div>
       {!data ? <div className="muted">Loading…</div>
         : tab === "roles" ? <Roles data={data} onSaved={refetch} />
         : tab === "groups" ? <Groups data={data} onSaved={refetch} />
+        : tab === "clients" ? <ClientVisibility />
         : tab === "person" ? <Person />
         : <Who data={data} />}
     </Page>
@@ -205,6 +206,47 @@ function Who({ data }: { data: any }) {
       {res && <div className="card flush"><div className="card-head"><b>{res.people.length} {res.people.length === 1 ? "person has" : "people have"} this</b></div>
         <table className="t"><thead><tr><th>Name</th><th>Role</th><th>Outlet</th></tr></thead>
           <tbody>{res.people.map((p: any) => <tr key={p.id}><td className="b">{p.name}</td><td>{ROLE_LABEL[p.role]}</td><td className="small">{p.outlet || "HQ"}</td></tr>)}</tbody></table></div>}
+    </div>
+  );
+}
+
+const LEVELS: [string, string, string][] = [
+  ["OWN", "Own clients only", "Clients assigned or tagged to them, and clients they have treated"],
+  ["OUTLET", "Own outlet's clients", "Every client of their outlet"],
+  ["ALL", "All clients", "Every client in every outlet"],
+  ["NONE", "Can't view clients", "No client list or records. They can still pick a client on an invoice by exact mobile number or client code"],
+];
+const LEVEL_LABEL = Object.fromEntries(LEVELS.map(([k, l]) => [k, l]));
+
+/* Which clients staff can see: company default + per-person override. Front desk, managers and HQ follow their role. */
+function ClientVisibility() {
+  const { data, refetch } = useQuery({ queryKey: ["client-visibility"], queryFn: () => api("/access/client-visibility") });
+  const [err, setErr] = useState<any>(null);
+  const [q, setQ] = useState("");
+  if (!data) return <div className="muted">Loading…</div>;
+  const put = async (body: any) => { setErr(null); try { await api("/access/client-visibility", { method: "PUT", body }); refetch(); } catch (e) { setErr(e); } };
+  const people = data.people.filter((p: any) => !q || `${p.name} ${p.outlet}`.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <div className="col" style={{ gap: 14 }}>
+      <div className="card">
+        <h3>Company default for staff</h3>
+        <div className="small muted" style={{ marginBottom: 10 }}>Applies to beauticians and other staff. Front desk and outlet managers always see their outlet's clients; HQ and Accounts see all. To give a client to someone, use Clients → Assign to staff.</div>
+        <div className="col" style={{ gap: 8 }}>{LEVELS.map(([k, l, hint]) => (
+          <label key={k} className="row" style={{ gap: 10, alignItems: "flex-start" }}>
+            <input type="radio" name="cv" checked={data.default === k} onChange={() => { if (confirm(`Set "${l}" for all staff without their own setting?`)) put({ default: k }); }} />
+            <div><b>{l}</b><div className="small muted">{hint}</div></div></label>))}</div>
+      </div>
+      <ErrorText error={err} />
+      <div className="card flush">
+        <div className="card-head"><h3>Per person</h3><input className="input" style={{ width: 220 }} placeholder="Search name or outlet" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+        <table className="t"><thead><tr><th>Person</th><th>Outlet</th><th>Setting</th><th>Sees</th></tr></thead>
+          <tbody>{people.map((p: any) => (
+            <tr key={p.staff_id}><td><b>{p.name}</b><div className="small muted">{ROLE_LABEL[p.role] || p.role}</div></td><td className="small">{p.outlet || "—"}</td>
+              <td>{p.by_role ? <span className="small muted">Set by role</span> : <select className="input" value={p.override} onChange={(e) => put({ staff_id: p.staff_id, access: e.target.value })}>
+                <option value="">Company default ({LEVEL_LABEL[data.default]})</option>{LEVELS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>}</td>
+              <td><Badge tone={p.effective === "NONE" ? "red" : p.effective === "ALL" ? "amber" : "green"}>{p.by_role ? (p.effective === "ALL" ? "All clients" : "Outlet's clients") : LEVEL_LABEL[p.effective]}</Badge></td></tr>))}
+          </tbody></table>
+      </div>
     </div>
   );
 }

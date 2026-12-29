@@ -26,6 +26,11 @@ class StaffProfile(models.Model):
     qualified_services = models.ManyToManyField("catalog.Service", blank=True, related_name="qualified_staff")
     joined = models.DateField(null=True, blank=True)
     rating = models.DecimalField(max_digits=3, decimal_places=2, default=Decimal("0"))
+    client_access = models.CharField(
+        max_length=8, blank=True, default="",
+        choices=[("", "Company default"), ("OWN", "Own clients only"), ("OUTLET", "Own outlet's clients"),
+                 ("ALL", "All clients"), ("NONE", "Can't view clients")],
+        help_text="Which clients this person can see (staff without outlet / HQ client access)")
 
     def __str__(self):
         return self.user.name
@@ -76,6 +81,8 @@ class Client(models.Model):
     code = models.CharField(max_length=20, unique=True)
     tier = models.CharField(max_length=20, default="Member")
     home_outlet = models.ForeignKey("core.Outlet", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    tagged_staff = models.ManyToManyField(StaffProfile, blank=True, related_name="tagged_clients",
+                                          help_text="Staff this client is tagged to (besides her consultant)")
     consultant = models.ForeignKey(StaffProfile, null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="assigned_clients")
     wallet_balance = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"))
