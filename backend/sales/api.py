@@ -22,7 +22,15 @@ class LineSerializer(serializers.ModelSerializer):
     class Meta:
         model = InvoiceLine
         fields = ["id", "item_type", "name", "description", "qty", "unit_price", "min_price", "max_price",
-                  "promo_campaign", "price_status", "refunded", "credits"]
+                  "list_price", "discount_percent", "promo_campaign", "price_status", "refunded", "credits"]
+
+    def to_representation(self, line):
+        d = super().to_representation(line)
+        req = self.context.get("request")
+        from sales.discount import sees_full_prices
+        if not sees_full_prices(getattr(req, "user", None)):
+            d.pop("min_price", None)
+        return d
 
     def get_name(self, line):
         return line.item.name
@@ -101,8 +109,8 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
             from datetime import date as _d
             due = _d.fromisoformat(str(d["due_date"])[:10])
         inv = services.create_invoice(outlet=outlet, client=client, channel="POS", lines=d.get("lines") or [],
-                                      by=request.user, due_date=due, notes=d.get("notes", ""))
-        return Response(InvoiceSerializer(inv).data, status=201)
+                                      by=request.user, due_date=due, notes=d.get("notes", ""), staff_pricing=True)
+        return Response(InvoiceSerializer(inv, context={"request": request}).data, status=201)
 
     @action(detail=True, methods=["post"], url_path="einvoice", permission_classes=[HasCap.of("einvoice.issue")])
     def einvoice(self, request, pk=None):

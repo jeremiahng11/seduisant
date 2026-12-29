@@ -12,6 +12,7 @@ from core import currency
 from core.errors import BusinessError
 from core.notify import notify
 from people.models import PackageBalance, SessionLedger
+from sales import discount as disc
 from sales.models import (Invoice, InvoiceLine, LineCredit, Payment, PriceOverrideRequest, Refund, RefundLine)
 
 ITEM_FIELD = {"SERVICE": "service", "PACKAGE": "package", "PRODUCT": "product"}
@@ -52,9 +53,39 @@ def check_price(item_type, item, unit_price, outlet_id, promo_campaign=None):
     return InvoiceLine.PriceStatus.NEEDS_APPROVAL
 
 
+def _discounted_price(kind, item, spec, by):
+    """Price for a staff invoice line: the maximum price less a discount no bigger than the allowed limit."""
+    list_price = item.max_price
+    if list_price <= 0:
+        raise BusinessError("no_price", f"{item.name} has no price yet. Ask HQ to set its maximum price.")
+    raw = spec.get("discount_percent")
+    try:
+        if raw not in (None, ""):
+            pct = Decimal(str(raw)).quantize(disc.CENT)
+            price = disc.price_after(list_price, pct)
+        else:
+            price = Decimal(str(spec.get("unit_price") or list_price)).quantize(disc.CENT)
+            pct = disc.pct_off(list_price, price)
+    except Exception:
+        raise BusinessError("bad_discount", "Enter the discount as a number, e.g. 10 for 10%")
+    if price > list_price:
+        raise BusinessError("above_max", f"The price of {item.name} is {currency.fmt(list_price)}",
+                            extra={"max_price": str(list_price)})
+    if pct < 0 or price <= 0:
+        raise BusinessError("bad_discount", "The discount must be from 0% to below 100%")
+    cap = disc.cap_for(kind, item)
+    if pct > cap and not disc.can_exceed_cap(by):
+        raise BusinessError("over_max_discount", f"The most you can give on {item.name} is {cap.normalize():f}% off "
+                            f"({currency.fmt(disc.price_after(list_price, cap))})",
+                            extra={"max_discount": str(cap), "lowest_price": str(disc.price_after(list_price, cap))})
+    return price, pct
+
+
 @transaction.atomic
-def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_date=None, notes=""):
-    """lines: [{item_type, item_id, qty, unit_price, promo_campaign_id?, credits:[{staff_id, share}], reason?}]
+def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_date=None, notes="", staff_pricing=False):
+    """lines: [{item_type, item_id, qty, unit_price | discount_percent, promo_campaign_id?, credits:[{staff_id, share}], reason?}]
+    staff_pricing: an invoice keyed in by staff — under the DISCOUNT rule the list price is the item's maximum price
+    and the discount is capped (company limit per kind, or the item's own limit); management may go beyond it.
     item_type CUSTOM: {description, unit_price, qty} — management only, no commission, no price range."""
     from catalog.models import Package, Product, PromoCampaign, Service
     models = {"SERVICE": Service, "PACKAGE": Package, "PRODUCT": Product}
@@ -83,10 +114,16 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
         if not item.outlets.filter(pk=outlet.pk).exists():
             raise BusinessError("not_at_outlet", f"{item.name} is not sold at {outlet.name}")
         promo = PromoCampaign.objects.filter(pk=spec.get("promo_campaign_id")).first() if spec.get("promo_campaign_id") else None
-        price = Decimal(str(spec.get("unit_price", item.normal_price)))
-        status = check_price(it, item, price, outlet.pk, promo)
+        if staff_pricing and disc.rule() == "DISCOUNT" and promo is None:
+            price, pct = _discounted_price(it, item, spec, by)
+            status = InvoiceLine.PriceStatus.OK
+        else:
+            price = Decimal(str(spec.get("unit_price", item.normal_price)))
+            status = check_price(it, item, price, outlet.pk, promo)
+            pct = max(disc.pct_off(item.max_price, price), Decimal("0"))
         line = InvoiceLine.objects.create(invoice=inv, item_type=it, qty=int(spec.get("qty", 1)), unit_price=price,
                                           min_price=item.min_price, max_price=item.max_price, promo_campaign=promo,
+                                          list_price=item.max_price, discount_percent=pct,
                                           price_status=status, **{ITEM_FIELD[it]: item})
         credits = spec.get("credits") or []
         if len(credits) > 3:

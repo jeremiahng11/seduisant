@@ -232,6 +232,11 @@ SEDUISANT = {
     "CLIENT_BOOK_OWNED_ONLY": True,
     # Which clients staff without outlet / HQ client access see: OWN (assigned, tagged or served), OUTLET, ALL, NONE.
     "STAFF_CLIENT_ACCESS": "OWN",
+    # Staff sell at the maximum price and may give up to this % off on an invoice (per kind; per item overrides).
+    "PRICING_RULE": "DISCOUNT",            # DISCOUNT | RANGE (old: anywhere between minimum and maximum)
+    "MAX_DISCOUNT_SERVICE": "45",
+    "MAX_DISCOUNT_PACKAGE": "45",
+    "MAX_DISCOUNT_PRODUCT": "45",
     "PAYMENT_PROVIDER": env("PAYMENT_PROVIDER", "mock"),       # mock | stripe
     # Where Stripe sends the client back after paying (the client app).
     "CLIENT_APP_URL": env("CLIENT_APP_URL", "https://seduisant-app.onrender.com"),

@@ -96,11 +96,11 @@ def test_staff_invoices_finds_client_sends_and_takes_payment(api, cindy):
     found = c.get(f"/api/clients?q={other_outlet_client.code}").data["results"]
     assert [x["id"] for x in found] == [other_outlet_client.pk]               # exact client code: anyone
     svc, prd = Service.objects.filter(is_active=True).first(), Product.objects.filter(is_active=True).first()
-    lines = [{"item_type": "SERVICE", "item_id": svc.pk, "qty": 1, "unit_price": str(svc.normal_price)},
-             {"item_type": "PRODUCT", "item_id": prd.pk, "qty": 2, "unit_price": str(prd.normal_price)}]
+    lines = [{"item_type": "SERVICE", "item_id": svc.pk, "qty": 1, "unit_price": str(svc.max_price)},
+             {"item_type": "PRODUCT", "item_id": prd.pk, "qty": 2, "unit_price": str(prd.max_price)}]
     pkg = Package.objects.filter(is_active=True).first()
     if pkg:
-        lines.append({"item_type": "PACKAGE", "item_id": pkg.pk, "qty": 1, "unit_price": str(pkg.normal_price)})
+        lines.append({"item_type": "PACKAGE", "item_id": pkg.pk, "qty": 1, "unit_price": str(pkg.max_price)})
     r = c.post("/api/invoices", {"client": other_outlet_client.pk, "lines": lines}, format="json")
     assert r.status_code == 201, r.data
     assert r.data["currency"] == "MYR"

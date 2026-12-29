@@ -26,6 +26,9 @@ class PricedItem(models.Model):
     normal_price = models.DecimalField(max_digits=10, decimal_places=2)
     min_price = models.DecimalField(max_digits=10, decimal_places=2)
     max_price = models.DecimalField(max_digits=10, decimal_places=2)
+    max_discount = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True,
+                                       help_text="Most % off the maximum price staff may give on an invoice; "
+                                                 "empty = the company limit for this kind of item")
     outlets = models.ManyToManyField("core.Outlet", blank=True, related_name="+",
                                      help_text="Outlets where this item is sold")
     is_active = models.BooleanField(default=True)

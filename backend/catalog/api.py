@@ -2,7 +2,9 @@ from django.db.models import Q
 from django.utils import timezone
 from core import conf
 from rest_framework import serializers, viewsets
-from rest_framework.decorators import action
+from decimal import Decimal
+
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
@@ -12,10 +14,26 @@ from core.errors import BusinessError
 from core.cache import PublicCacheMixin, bump
 from core.permissions import HasCap
 
-PRICE_FIELDS = ["normal_price", "min_price", "max_price"]
+PRICE_FIELDS = ["normal_price", "min_price", "max_price", "max_discount"]
+KIND_OF = {"Service": "SERVICE", "Package": "PACKAGE", "Product": "PRODUCT"}
 
 
 class PricedSerializer(serializers.ModelSerializer):
+    def to_representation(self, obj):
+        from sales import discount as disc
+        d = super().to_representation(obj)
+        d["discount_cap"] = disc.fmt(disc.cap_for(KIND_OF.get(obj.__class__.__name__, "SERVICE"), obj))
+        req = self.context.get("request")
+        if not disc.sees_full_prices(getattr(req, "user", None)):
+            d.pop("min_price", None)
+            d.pop("normal_price", None)
+        return d
+
+    def validate_max_discount(self, v):
+        if v is not None and not (0 <= v <= 100):
+            raise serializers.ValidationError("Enter a % from 0 to 100, or leave it empty for the company limit")
+        return v
+
     def validate(self, data):
         mn = data.get("min_price", getattr(self.instance, "min_price", None))
         mx = data.get("max_price", getattr(self.instance, "max_price", None))
@@ -47,6 +65,32 @@ class PricedSerializer(serializers.ModelSerializer):
             audit.log(action, entity=obj.__class__.__name__, entity_id=obj.pk, before=before, after=after)
         bump("catalog")
         return obj
+
+
+@api_view(["GET", "PUT"])
+@permission_classes([HasCap.of("catalog.manage")])
+def discount_limits(request):
+    """Company-wide most % off the maximum price staff may give, per kind (an item's own limit overrides it)."""
+    from django.core.cache import cache
+
+    from core.models import SystemSetting
+    from sales import discount as disc
+    if request.method == "PUT":
+        before = {k: disc.fmt(disc.company_cap(k)) for k in disc.KINDS}
+        for k in disc.KINDS:
+            if k in request.data:
+                try:
+                    v = Decimal(str(request.data[k]))
+                except Exception:
+                    raise BusinessError("bad_discount", "Enter each limit as a % from 0 to 100")
+                if not (0 <= v <= 100):
+                    raise BusinessError("bad_discount", "Enter each limit as a % from 0 to 100")
+                SystemSetting.objects.update_or_create(key=f"MAX_DISCOUNT_{k}", defaults={"value": disc.fmt(v)})
+                cache.delete(f"setting:MAX_DISCOUNT_{k}")
+        after = {k: disc.fmt(disc.company_cap(k)) for k in disc.KINDS}
+        audit.log("pricing.discount_limits", actor=request.user, before=before, after=after)
+        bump("catalog")
+    return Response({"rule": disc.rule(), **{k: disc.fmt(disc.company_cap(k)) for k in disc.KINDS}})
 
 
 class CategorySerializer(serializers.ModelSerializer):
