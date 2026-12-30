@@ -189,6 +189,15 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
                 inv.refresh_from_db()
         return Response(InvoiceSerializer(inv, context={"request": request}).data, status=201)
 
+    @action(detail=True, methods=["post"], url_path="credits", permission_classes=[HasCap.of("bookings.all", "staff.outlet")])
+    def credits(self, request, pk=None):
+        """Admin or the outlet manager change who gets the sales credit (commission) on an invoice.
+        {lines: [{line, credits: [{staff_id, share}]}]} or {all: [{staff_id, share}]} for every item. Audited."""
+        inv = self.get_object()
+        services.set_credits(inv, request.data, request.user)
+        inv.refresh_from_db()
+        return Response(InvoiceSerializer(inv, context={"request": request}).data)
+
     @action(detail=True, methods=["post"], url_path="einvoice", permission_classes=[HasCap.of("einvoice.issue")])
     def einvoice(self, request, pk=None):
         """The client asked for an LHDN e-Invoice for this paid sale: send it with her tax details."""

@@ -11,7 +11,7 @@ from core import audit, pins
 from core import currency
 from core.errors import BusinessError
 from core.notify import notify
-from people.models import PackageBalance, SessionLedger
+from people.models import PackageBalance, SessionLedger, StaffProfile
 from sales import discount as disc
 from sales.models import (Invoice, InvoiceLine, LineCredit, Payment, PriceOverrideRequest, Refund, RefundLine)
 
@@ -107,6 +107,48 @@ def _discounted_price(kind, item, spec, by):
                             f"No discount is allowed on {item.name}. It sells at {currency.fmt(list_price)}.",
                             extra={"max_discount": str(cap), "lowest_price": str(disc.price_after(list_price, cap))})
     return price, pct, voucher
+
+
+@transaction.atomic
+def set_credits(inv, data, by):
+    """Change the staff sharing on an invoice after it was made. Not once the commission for a month it was paid in
+    has been approved with payroll (that would change a published payslip)."""
+    from compensation.models import CommissionStatement
+    if not by.has_cap("bookings.all") and inv.outlet_id != by.outlet_id:
+        raise BusinessError("forbidden", "Not an invoice of your outlet", 403)
+    if inv.status == Invoice.Status.VOID:
+        raise BusinessError("cancelled", "This invoice was cancelled")
+    months = {(timezone.localtime(p.at).year, timezone.localtime(p.at).month) for p in inv.payments.exclude(method="PACKAGE")}
+    for y, m in months:
+        if CommissionStatement.objects.filter(year=y, month=m, status=CommissionStatement.Status.APPROVED).exists():
+            raise BusinessError("payroll_locked", f"Commission for {m:02d}/{y} is already approved with payroll. "
+                                                  "Ask the Owner to correct it in next month's payroll.")
+    lines = {l.pk: l for l in inv.lines.exclude(item_type=InvoiceLine.ItemType.CUSTOM).prefetch_related("credits__staff__user")}
+    plan = {}
+    if data.get("all") is not None:
+        plan = {pk: data["all"] for pk in lines}
+    for it in data.get("lines") or []:
+        pk = int(it.get("line") or 0)
+        if pk not in lines:
+            raise BusinessError("bad_line", "That item isn't on this invoice")
+        plan[pk] = it.get("credits") or []
+    if not plan:
+        raise BusinessError("nothing_to_change", "Choose the staff sharing")
+    before, after = {}, {}
+    for pk, credits in plan.items():
+        line = lines[pk]
+        for c in credits:
+            if not StaffProfile.objects.filter(pk=c.get("staff_id"), user__is_active=True).exists():
+                raise BusinessError("staff_required", "Choose an active staff member")
+        if len({c["staff_id"] for c in credits}) != len(credits):
+            raise BusinessError("bad_split", "The same staff member is listed twice")
+        before[str(pk)] = [(c.staff.user.name, str(c.share)) for c in line.credits.all()]
+        line.credits.all().delete()
+        _credit(line, credits)
+        after[str(pk)] = [(c.staff.user.name, str(c.share)) for c in line.credits.select_related("staff__user")]
+    audit.log("invoice.credits_changed", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
+              before={"code": inv.code, "credits": before}, after={"credits": after})
+    return inv
 
 
 def _credit(line, credits):
