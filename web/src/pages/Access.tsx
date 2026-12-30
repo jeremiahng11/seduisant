@@ -211,7 +211,7 @@ function Who({ data }: { data: any }) {
 }
 
 const LEVELS: [string, string, string][] = [
-  ["OWN", "Own clients only", "Clients assigned or tagged to them, and clients they have treated"],
+  ["OWN", "Own clients only", "Clients they are the consultant of, and clients they have treated"],
   ["OUTLET", "Own outlet's clients", "Every client of their outlet"],
   ["ALL", "All clients", "Every client in every outlet"],
   ["NONE", "Can't view clients", "No client list or records. They can still pick a client on an invoice by exact mobile number or client code"],

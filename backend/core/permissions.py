@@ -29,7 +29,7 @@ CAPS = {
     "refund.direct": "Refund without a PIN",
     "refund.with_pin": "Refund with today's outlet PIN",
     "confirmations.review": "Resolve disputed / unconfirmed treatments",
-    "clients.assign": "Assign / tag clients to staff (outlet managers: their own outlet)",
+    "clients.assign": "Assign a consultant to clients (outlet managers: their own outlet)",
     "einvoice.issue": "Send an LHDN e-Invoice for a paid sale when the client asks for one",
     "einvoice.manage": "LHDN e-Invoice: company details, monthly consolidated e-Invoice, cancelling",
     # PIN

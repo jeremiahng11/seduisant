@@ -1,4 +1,4 @@
-"""Which clients staff see: own / outlet / all / none, per company or per person; tagging clients to staff."""
+"""Which clients staff see: own / outlet / all / none, per company or per person; assigning consultants."""
 from django.core.cache import cache
 
 
@@ -51,19 +51,17 @@ def test_per_person_override_and_tagging(api, owner, manager, cindy, jb):
     assert c.pk in ids(api(fresh()).get("/api/clients?limit=500"))
     api(owner).put("/api/access/client-visibility", {"staff_id": cindy.staff_profile.pk, "access": ""}, format="json")
     assert c.pk not in ids(api(fresh()).get("/api/clients?limit=500"))
-    # manager tags the client to Cindy → she sees it as hers
-    r = api(manager).post("/api/clients/assign", {"client_ids": [c.pk], "staff_id": cindy.staff_profile.pk, "mode": "tag"}, format="json")
+    # manager makes Cindy the consultant → she sees the client as hers
+    r = api(manager).post("/api/clients/assign", {"client_ids": [c.pk], "staff_id": cindy.staff_profile.pk}, format="json")
     assert r.status_code == 200 and r.data["changed"] == 1
     mine = api(cindy).get("/api/clients?relationship=assigned&limit=500").data
     rows = mine["results"] if isinstance(mine, dict) else mine
     row = next(x for x in rows if x["id"] == c.pk)
-    assert row["relationship"] == "tagged"
-    api(owner).post("/api/clients/assign", {"client_ids": [c.pk], "staff_id": cindy.staff_profile.pk, "mode": "consultant"}, format="json")
-    c.refresh_from_db()
-    assert c.consultant_id == cindy.staff_profile.pk and not c.tagged_staff.exists()
-    api(owner).post("/api/clients/assign", {"client_ids": [c.pk], "staff_id": cindy.staff_profile.pk, "mode": "untag"}, format="json")
+    assert row["relationship"] == "assigned" and row["consultant"]
+    api(owner).post("/api/clients/assign", {"client_ids": [c.pk], "remove": True}, format="json")
     c.refresh_from_db()
     assert c.consultant_id is None
+    assert c.pk not in ids(api(fresh()).get("/api/clients?limit=500"))
     assert api(cindy).post("/api/clients/assign", {"client_ids": [c.pk], "staff_id": cindy.staff_profile.pk}, format="json").status_code == 403
     assert api(cindy).get("/api/access/client-visibility").status_code == 403
 

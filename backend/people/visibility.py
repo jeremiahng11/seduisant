@@ -2,7 +2,7 @@
 
 Front desk / outlet managers (bookings.outlet) see their outlet; HQ, accounts (bookings.all / reports.group) see all.
 Everyone else (beauticians and similar) follows the company setting STAFF_CLIENT_ACCESS, or their own override:
-  OWN     clients assigned to them (consultant), tagged to them, or whom they have treated
+  OWN     clients they are the consultant of, or whom they have treated
   OUTLET  every client of their outlet (plus their own)
   ALL     every client
   NONE    can't browse clients (they can still pick a client on an invoice by exact mobile number or client code)
@@ -31,7 +31,7 @@ def scope_for(user):
 
 
 def own_q(sp):
-    return Q(consultant=sp) | Q(tagged_staff=sp) | Q(appointments__therapist=sp) | Q(appointments__performer=sp)
+    return Q(consultant=sp) | Q(appointments__therapist=sp) | Q(appointments__performer=sp)
 
 
 def outlet_q(outlet_id):
