@@ -285,23 +285,36 @@ def clock(staff, outlet, kind, *, lat, lng, accuracy, ip, qr, device_id, selfie=
     """Every check must pass at the same moment. Failures are stored as BLOCKED and the manager is told."""
     checks = {}
     dist = None
-    if outlet.latitude is not None and lat is not None:
+    if outlet.latitude is None or outlet.longitude is None:
+        # the live QR on the front-desk tablet already proves she's at the outlet; set the outlet's map
+        # location (Outlets) to check her distance as well
+        checks["location"] = {"ok": True, "detail": "Outlet map location not set — not checked"}
+    elif lat is not None:
         dist = haversine_m(float(lat), float(lng), float(outlet.latitude), float(outlet.longitude))
         allow = outlet.geofence_m + min(int(accuracy or 0), 50)
         checks["location"] = {"ok": dist <= allow and not mock_location, "distance_m": dist,
                               "detail": "Mock location detected" if mock_location else f"{dist} m from outlet"}
     else:
-        checks["location"] = {"ok": False, "detail": "Location unavailable"}
+        checks["location"] = {"ok": False, "detail": "Location unavailable — turn on location for the browser"}
     if outlet.network_ips:
         checks["network"] = {"ok": ip in outlet.network_ips, "detail": "Outlet Wi-Fi" if ip in outlet.network_ips
                              else "Not on the outlet network"}
     checks["qr"] = {"ok": kiosk_token_valid(outlet.pk, qr), "detail": "Live outlet QR" if kiosk_token_valid(outlet.pk, qr)
                     else "QR missing or expired"}
     dev = Device.objects.filter(user=staff.user, device_hash=device_hash(device_id or "")).first()
+    if device_id and not (dev and dev.approved) and not Device.objects.filter(user=staff.user, approved=True).exists():
+        # her first phone is registered automatically; a different phone later needs her manager's approval
+        if dev is None:
+            dev = Device.objects.create(user=staff.user, device_hash=device_hash(device_id), label="First phone", approved=True)
+        else:
+            dev.approved = True
+            dev.save(update_fields=["approved"])
     checks["device"] = {"ok": bool(dev and dev.approved),
                         "detail": "Registered phone" if dev and dev.approved else "Phone not registered / approved"}
     provider = conf.get("FACE_MATCH_PROVIDER")
-    checks["face"] = {"ok": selfie is not None, "detail": "Selfie captured" if selfie else "Selfie required",
+    need_selfie = str(conf.get("CLOCK_SELFIE_REQUIRED")).lower() in ("1", "true")
+    checks["face"] = {"ok": selfie is not None or not need_selfie,
+                      "detail": "Selfie captured" if selfie else ("Selfie required" if need_selfie else "No selfie (not required)"),
                       "provider": provider}
     ok = all(c["ok"] for c in checks.values())
     ev = ClockEvent.objects.create(staff=staff, outlet=outlet, kind=kind, at=timezone.now(), checks=checks,

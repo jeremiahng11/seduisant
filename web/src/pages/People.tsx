@@ -202,9 +202,14 @@ export function Attendance() {
   const blocked = events.filter((e: any) => e.result === "BLOCKED");
   const [find, setFind] = useState("");
   const decide = async (id: number, approve: boolean) => { await api(`/attendance-corrections/${id}/decide`, { body: { approve } }); qc.invalidateQueries({ queryKey: ["corr"] }); };
-  const approveDev = async (id: number) => { await api(`/devices/${id}/approve`, { body: {} }); qc.invalidateQueries({ queryKey: ["devices"] }); };
+  const [devMsg, setDevMsg] = useState<any>(null);
+  const approveDev = async (d: any) => {
+    setDevMsg(null);
+    try { await api(`/devices/${d.id}/approve`, { body: {} }); setDevMsg({ ok: true, text: `Approved — ${d.user_name} can clock in from this phone now.` }); qc.invalidateQueries({ queryKey: ["devices"] }); }
+    catch (e: any) { setDevMsg({ ok: false, text: e?.message || "Couldn't approve the phone" }); }
+  };
   return (
-    <Page title="Attendance" sub="Clock-in only works at the outlet: location, outlet Wi-Fi, live QR, registered phone and selfie must all pass."
+    <Page title="Attendance" sub="Staff clock in by scanning the front-desk QR in the staff app, or by showing their code to the manager. The live QR, their registered phone, and (when set for the outlet) its location and Wi-Fi are checked."
       actions={<a className="btn" href="/kiosk" target="_blank"><MonitorSmartphone size={15} />Open front-desk QR kiosk</a>}>
       <AttendanceDay />
       <div className="grid g2">
@@ -223,8 +228,10 @@ export function Attendance() {
                 <td className="num"><div className="row"><button className="btn sm" onClick={() => decide(c.id, false)}>Reject</button><button className="btn sm p" onClick={() => decide(c.id, true)}>Approve</button></div></td></tr>
             ))}</tbody></table></div>
           <div className="card flush"><div className="card-head"><h3>Phones waiting for approval</h3></div>
+            <div className="small muted" style={{ padding: "0 16px 8px" }}>Each staff member clocks in from one registered phone, so nobody can clock in for a friend. Her first phone is registered automatically the first time she clocks in; a different phone (new or borrowed) waits here. Approve it only if it's really her new phone — her old phone stops working.</div>
+            {devMsg && <div className={devMsg.ok ? "note small" : "error small"} style={{ margin: "0 16px 8px" }}>{devMsg.text}</div>}
             <table className="t"><tbody>{devices.filter((d: any) => !d.approved).map((d: any) => (
-              <tr key={d.id}><td><b>{d.user_name}</b><div className="small muted">{d.label} · {fmtDateTime(d.created_at)}</div></td><td className="num"><button className="btn sm p" onClick={() => approveDev(d.id)}>Approve (replaces old phone)</button></td></tr>
+              <tr key={d.id}><td><b>{d.user_name}</b><div className="small muted">{d.label} · {fmtDateTime(d.created_at)}</div></td><td className="num"><button type="button" className="btn sm p" onClick={() => approveDev(d)}>Approve (replaces old phone)</button></td></tr>
             ))}</tbody></table></div>
         </div>
       </div>
@@ -272,11 +279,14 @@ function AttendanceDay() {
         no shift that day: {r.default_start}–{r.default_end}. Approved leave / MC, or a remark marked excused, clears it.
         {can("hr.manage", "attendance.all") && <> <a href="#" onClick={(e) => { e.preventDefault(); setRules({ ...r }); }}>Change</a></>}</div>}
       <ErrorText error={err} />
-      <table className="t"><thead><tr><th>Staff</th><th>Shift</th><th>In</th><th>Out</th><th>Status</th><th>Remark</th><th /></tr></thead>
+      <table className="t"><thead><tr><th>Staff</th><th>Shift</th><th>In</th><th>Out</th><th>All clocks</th><th className="num">Hours</th><th>Status</th><th>Remark</th><th /></tr></thead>
         <tbody>{rows.map((x: any) => (
           <tr key={x.staff}><td className="b">{x.name}<div className="small muted">{x.outlet}</div></td>
             <td className="small">{x.leave || (x.rostered ? x.planned : <span className="muted">{x.planned} (no shift)</span>)}</td>
             <td>{x.first_in || "—"}</td><td>{x.last_out || (x.clocked_in_now ? <span className="small muted">still in</span> : "—")}</td>
+            <td className="small">{x.clocks.length ? <div className="row wrap" style={{ gap: 4 }}>{x.clocks.map((c: any, i: number) => <span key={i} className={`badge ${c.kind === "OUT" ? "s-grey" : c.kind === "IN" ? "s-green" : "s-amber"}`}>{c.at} {c.label}</span>)}</div> : ""}
+              {x.clocks.length > 2 && <div className="muted" style={{ marginTop: 2 }}>{x.clocks.length} clocks — hours count only the time clocked in</div>}</td>
+            <td className="num">{x.hours ?? ""}</td>
             <td className="small">
               {x.late_min > 0 && <div><Badge tone={x.late_excused ? "grey" : "red"}>Late {x.late_min} min{x.late_excused ? " · excused" : ""}</Badge></div>}
               {x.early_min > 0 && <div style={{ marginTop: 2 }}><Badge tone={x.early_excused ? "grey" : "red"}>Left {x.early_min} min early{x.early_excused ? " · excused" : ""}</Badge></div>}
@@ -285,7 +295,7 @@ function AttendanceDay() {
                 : <span className="muted">No shift</span>)}</td>
             <td className="small">{x.remark ? <>{x.remark.text}<div className="muted">— {x.remark.by}</div></> : ""}</td>
             <td><button className="btn sm" onClick={() => setNote({ staff: x.staff, name: x.name, text: x.remark?.text || "", excuse_late: x.remark?.excuse_late ?? x.late_min > 0, excuse_early: x.remark?.excuse_early ?? x.early_min > 0, late: x.late_min, early: x.early_min })}>{x.remark ? "Edit remark" : "Remark"}</button></td></tr>))}
-          {!rows.length && <tr><td className="empty" colSpan={7}>No staff</td></tr>}</tbody></table>
+          {!rows.length && <tr><td className="empty" colSpan={9}>No staff</td></tr>}</tbody></table>
       {note && <Modal title={`Remark · ${note.name} · ${day}`} onClose={() => setNote(null)}>
         <div className="col">
           <Field label="Remark"><input className="input" value={note.text} onChange={(e) => setNote({ ...note, text: e.target.value })} placeholder="e.g. Traffic jam, informed manager at 9:50" autoFocus /></Field>
@@ -303,6 +313,7 @@ function AttendanceDay() {
             <Field label="No shift: work starts"><input className="input" type="time" value={rules.default_start} onChange={(e) => setRules({ ...rules, default_start: e.target.value })} /></Field>
             <Field label="No shift: work ends"><input className="input" type="time" value={rules.default_end} onChange={(e) => setRules({ ...rules, default_end: e.target.value })} /></Field>
           </div>
+          <label className="row small"><input type="checkbox" checked={!!rules.selfie_required} onChange={(e) => setRules({ ...rules, selfie_required: e.target.checked })} /> Staff must take a selfie when they scan the front-desk QR</label>
           <span className="small muted">E.g. shift 10:00–19:00, late after 5 min: clocking in at 10:06 is late; leaving at 18:59 with 0 min is early.</span>
           <ErrorText error={err} />
           <button className="btn p" onClick={saveRules}>Save</button>

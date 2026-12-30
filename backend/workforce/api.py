@@ -110,15 +110,43 @@ def my_attendance(request):
     last = next((e for e in reversed(evs) if e["result"] in ("ACCEPTED", "CORRECTED")), None)
     history = [A.as_json(d) for (sid, day), d in sorted(dd.items(), key=lambda kv: kv[0][1], reverse=True)
                if d["events"] or d["leave"] or (d["shift"] is not None and day < today)]
-    for h, d in zip(history, [d for (sid, day), d in sorted(dd.items(), key=lambda kv: kv[0][1], reverse=True)
-                               if d["events"] or d["leave"] or (d["shift"] is not None and day < today)]):
-        ins = [e.at for e in d["events"] if e.kind == "IN"]
-        outs = [e.at for e in d["events"] if e.kind == "OUT"]
-        h["hours"] = round((max(outs) - min(ins)).total_seconds() / 3600, 2) if ins and outs and max(outs) > min(ins) else None
-        h["clocks"] = len(d["events"])
-    return Response({"in_now": bool(last and last["kind"] in ("IN", "BREAK_END", "BREAK_START")),
+    return Response({"rules": A.rules(), "in_now": bool(last and last["kind"] in ("IN", "BREAK_END", "BREAK_START")),
                      "on_break": bool(last and last["kind"] == "BREAK_START"), "last": last, "today": evs,
                      "next": services.next_kind(sp), "today_summary": A.as_json(t) if t else None, "history": history})
+
+
+@api_view(["GET"])
+@permission_classes([IsInternal])
+def whos_in(request):
+    """Who's clocked in right now at an outlet — every staff member sees her own outlet; HQ any (?outlet=)."""
+    from people.models import Shift, StaffProfile
+    from workforce import attendance_day as A
+    u = request.user
+    today = timezone.localdate()
+    outlet_id = request.query_params.get("outlet") if (u.has_cap("attendance.all") or u.has_cap("bookings.all")) else u.outlet_id
+    staff = StaffProfile.objects.filter(user__is_active=True).select_related("user", "user__outlet")
+    if outlet_id:
+        rostered = Shift.objects.filter(date=today, outlet_id=outlet_id).values("staff_id")
+        staff = staff.filter(Q(user__outlet_id=outlet_id) | Q(pk__in=rostered))
+    elif not (u.has_cap("attendance.all") or u.has_cap("bookings.all")):
+        raise BusinessError("no_outlet", "You're not attached to an outlet", 403)
+    staff = list(staff.order_by("user__name"))
+    dd = A.days([s.pk for s in staff], today, today)
+    rows = []
+    for s in staff:
+        d = dd.get((s.pk, today))
+        evs = [e for e in (d["events"] if d else [])]
+        last = evs[-1] if evs else None
+        state = "NOT_IN" if last is None else {"IN": "IN", "BREAK_END": "IN", "BREAK_START": "BREAK", "OUT": "OUT"}[last.kind]
+        sh = d["shift"] if d else None
+        rows.append({"staff": s.pk, "name": s.user.name, "outlet": getattr(s.user.outlet, "name", ""), "position": s.position,
+                     "state": state, "since": last.at if last else None, "first_in": d["first_in"] if d else None,
+                     "shift": (f"{sh.start:%H:%M}–{sh.end:%H:%M}" if sh is not None and sh.start and sh.end else
+                               (sh.get_kind_display() if sh is not None else "")),
+                     "leave": d["leave_name"] if d else "", "late_min": d["late_min"] if d else 0})
+    order = {"IN": 0, "BREAK": 1, "OUT": 2, "NOT_IN": 3}
+    rows.sort(key=lambda r: (order[r["state"]], r["name"]))
+    return Response({"date": today.isoformat(), "in": sum(1 for r in rows if r["state"] in ("IN", "BREAK")), "rows": rows})
 
 
 @api_view(["GET"])
@@ -203,12 +231,15 @@ def attendance_rules(request):
             raise BusinessError("forbidden", "Only HR or HQ can change these", 403)
         d, before = request.data, A.rules()
         keys = {"late_grace": "ATTENDANCE_LATE_GRACE_MIN", "early_grace": "ATTENDANCE_EARLY_GRACE_MIN",
-                "default_start": "ATTENDANCE_DEFAULT_START", "default_end": "ATTENDANCE_DEFAULT_END"}
+                "default_start": "ATTENDANCE_DEFAULT_START", "default_end": "ATTENDANCE_DEFAULT_END",
+                "selfie_required": "CLOCK_SELFIE_REQUIRED"}
         for k, key in keys.items():
             if k not in d:
                 continue
             v = str(d[k]).strip()
-            if k.endswith("grace"):
+            if k == "selfie_required":
+                v = v.lower() in ("1", "true")
+            elif k.endswith("grace"):
                 if not v.isdigit() or int(v) > 240:
                     raise BusinessError("bad_minutes", "Minutes must be a whole number from 0 to 240")
                 v = int(v)

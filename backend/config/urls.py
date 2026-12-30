@@ -135,6 +135,7 @@ api = [
     path("attendance/scan", wf.scan),
     path("attendance/day", wf.attendance_day_view),
     path("attendance/mine", wf.my_attendance),
+    path("attendance/whos-in", wf.whos_in),
     path("attendance/remark", wf.attendance_remark),
     path("hr/attendance-rules", wf.attendance_rules),
     path("commission/calculator", comp.calculator),

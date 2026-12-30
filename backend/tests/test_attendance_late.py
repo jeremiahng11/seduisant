@@ -62,3 +62,25 @@ def test_my_attendance(api, cindy, jb):
     assert r["in_now"] is True and r["next"] == "OUT" and r["today"][0]["kind"] == "IN"
     y = next(h for h in r["history"] if h["date"] == (today - timedelta(days=1)).isoformat())
     assert (y["first_in"], y["last_out"], y["hours"]) == ("10:02", "19:01", 8.98)
+
+
+def test_whos_in_visible_to_staff(api, cindy, wendy, jb):
+    _ev(cindy.staff_profile, jb, "IN", timezone.localdate(), 0, 1)
+    r = api(wendy).get("/api/attendance/whos-in").data
+    row = next(x for x in r["rows"] if x["staff"] == cindy.staff_profile.pk)
+    assert row["state"] == "IN" and r["in"] >= 1
+
+
+def test_first_phone_registered_and_no_selfie_needed(api, cindy, jb):
+    from workforce.services import kiosk_token
+    from core.models import Outlet
+    Outlet.objects.filter(pk=jb.pk).update(latitude=None, longitude=None, network_ips=[])
+    from workforce.models import Device
+    Device.objects.filter(user=cindy).delete()
+    c = api(cindy)
+    r = c.post("/api/attendance/clock", {"qr": kiosk_token(jb.pk)}, format="multipart", HTTP_X_DEVICE_ID="phone-1")
+    assert r.status_code == 200, {k: v for k, v in r.data["checks"].items() if not v["ok"]}
+    assert r.data["result"] == "ACCEPTED" and r.data["kind"] == "IN"
+    # a different phone later needs approval
+    r = c.post("/api/attendance/clock", {"qr": kiosk_token(jb.pk)}, format="multipart", HTTP_X_DEVICE_ID="phone-2")
+    assert r.data["result"] == "BLOCKED" and not r.data["checks"]["device"]["ok"]
