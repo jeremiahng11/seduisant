@@ -91,9 +91,11 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
   const addCustom = () => setLines([...lines, { it: { t: "CUSTOM", name: "Other charge", min_price: 0, max_price: 1e9, normal_price: 0 }, price: "", qty: 1, promo: "", staff: "", reason: "", description: "" }]);
   const discMode = me?.pricing_rule !== "RANGE";
   const canExceed = can("pricing.approve");
-  const isDisc = (l: any) => discMode && l.it.t !== "CUSTOM" && !l.promo;
+  const comboOf = (l: any) => (l.combo ? (l.it.combos || []).find((c: any) => String(c.id) === String(l.combo)) : null);
+  const combosFor = (it: any) => (it.combos || []).filter((c: any) => !c.outlets?.length || c.outlets.includes(Number(outlet)));
+  const isDisc = (l: any) => discMode && l.it.t !== "CUSTOM" && !l.promo && !l.combo;
   const capOf = (l: any) => Number(l.it.discount_cap ?? 0);
-  const linePrice = (l: any) => isDisc(l) ? Math.round(Number(l.it.max_price) * (100 - Number(l.disc || 0))) / 100 : Number(l.price || 0);
+  const linePrice = (l: any) => l.combo ? Number(comboOf(l)?.price || 0) : isDisc(l) ? Math.round(Number(l.it.max_price) * (100 - Number(l.disc || 0))) / 100 : Number(l.price || 0);
   const overCap = (l: any) => isDisc(l) && Number(l.disc || 0) > capOf(l);
   const badDisc = (l: any) => isDisc(l) && (Number(l.disc || 0) < 0 || Number(l.disc || 0) >= 100 || (overCap(l) && !canExceed));
   const add = (it: any) => {
@@ -107,6 +109,8 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
     try {
       const r = await api("/invoices", { body: { outlet, client: client?.id, due_date: isInv ? due : undefined, notes, lines: lines.map((l) => (l.it.t === "CUSTOM"
         ? { item_type: "CUSTOM", description: l.description, unit_price: l.price, qty: l.qty }
+        : l.combo ? { item_type: l.it.t, item_id: l.it.id, qty: l.qty, combo_id: Number(l.combo),
+          credits: l.staff ? [{ staff_id: Number(l.staff), share: 100 }] : [] }
         : { item_type: l.it.t, item_id: l.it.id, qty: l.qty, ...(isDisc(l) ? { discount_percent: l.disc || "0" } : { unit_price: l.promo && discMode && !l.priceTouched ? l.it.max_price : l.price }),
           promo_campaign_id: l.promo || undefined, reason: l.reason,
           credits: l.staff ? [{ staff_id: Number(l.staff), share: 100 }] : [] })) } });
@@ -159,6 +163,16 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
             return (
               <div key={i} className="card col" style={{ gap: 8 }}>
                 <div className="row"><b className="grow">{l.it.name}</b><button className="btn sm" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={14} /></button></div>
+                {combosFor(l.it).length > 0 && <Field label="Sell as"><select className="input" value={l.combo || ""} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, combo: e.target.value, promo: "" } : x)))}>
+                  <option value="">Single item</option>{combosFor(l.it).map((c: any) => <option key={c.id} value={c.id}>{c.title} — {rm(c.price)} for {c.units}</option>)}</select></Field>}
+                {l.combo ? <>
+                  <div className="small muted">Combo price {rm(comboOf(l)?.price)} for {comboOf(l)?.units} units — fixed, no extra discount.</div>
+                  <div className="row">
+                    <Field label="How many combos"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 90 }} /></Field>
+                    <Field label={`Client pays (${CURRENCY.symbol})`}><input className="input" readOnly value={(linePrice(l) * l.qty).toFixed(2)} style={{ width: 110 }} /></Field>
+                    <Field label="Credit to"><select className="input" value={l.staff} onChange={(e) => upd(i, "staff", e.target.value)}><option value="">—</option>{staff.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
+                  </div>
+                  <div className="small muted">{l.qty * (comboOf(l)?.units || 0)} units to hand over.</div></> : <>
                 {discMode ? <div className="small muted">Price {rm(l.it.max_price)} · {capOf(l) > 0 ? `you can give up to ${capOf(l)}% off` : "no discount allowed on this item"}{canExceed ? " (you may go beyond it)" : ""}</div>
                   : <div className="small muted">Allowed: {rm(l.it.min_price)} – {rm(l.it.max_price)} · normal {rm(l.it.normal_price)}</div>}
                 <div className="row">
@@ -171,7 +185,7 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
                 </div>
                 <Field label="Promotion"><select className="input" value={l.promo} onChange={(e) => upd(i, "promo", e.target.value)}>
                   <option value="">None</option>{promos.filter((p: any) => p.live).map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
-                {above && <div className="error">Above the maximum price.</div>}
+                {above && <div className="error">Above the maximum price.</div>}</>}
                 {overCap(l) && (canExceed ? <div className="note warn small">More than the {capOf(l)}% limit — allowed for management and recorded.</div>
                   : <div className="error">{capOf(l) > 0 ? <>The most you can give on this item is {capOf(l)}% off ({rm(Math.round(Number(l.it.max_price) * (100 - capOf(l))) / 100)}).</> : <>No discount is allowed on this item — it sells at {rm(l.it.max_price)}.</>}</div>)}
                 {below && <><div className="note warn small">Below the minimum — this sale needs management approval before payment.</div>
@@ -246,14 +260,80 @@ export function Pricing() {
       <div className="tabs" style={{ marginBottom: 14 }}>
         {can("catalog.manage") && <><button className={tab === "services" ? "on" : ""} onClick={() => setTab("services")}>Services</button>
           <button className={tab === "products" ? "on" : ""} onClick={() => setTab("products")}>Products</button>
-          <button className={tab === "packages" ? "on" : ""} onClick={() => setTab("packages")}>Packages</button></>}
+          <button className={tab === "packages" ? "on" : ""} onClick={() => setTab("packages")}>Packages</button>
+          <button className={tab === "combos" ? "on" : ""} onClick={() => setTab("combos")}>Combo prices</button></>}
         {can("pricing.approve") && <button className={tab === "approvals" ? "on" : ""} onClick={() => setTab("approvals")}>Below-minimum approvals</button>}
         {can("promo.manage") && <button className={tab === "promos" ? "on" : ""} onClick={() => setTab("promos")}>Promotions</button>}
       </div>
       {["services", "products", "packages"].includes(tab) && <PriceTable kind={tab} />}
+      {tab === "combos" && <Combos />}
       {tab === "approvals" && <Approvals />}
       {tab === "promos" && <Promos />}
     </Page>
+  );
+}
+
+function Combos() {
+  const qc = useQueryClient();
+  const { data: combos = [] } = useQuery({ queryKey: ["combos"], queryFn: () => list("/product-combos?limit=500") });
+  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
+  const blank = { product: null as any, buy_qty: 3, free_qty: 2, price: "", label: "", show_in_app: false, starts: "", ends: "", outlets: [] as number[] };
+  const [f, setF] = useState<any>(blank);
+  const [pq, setPq] = useState("");
+  const { data: found = [] } = useQuery({ queryKey: ["combo-pick", pq], enabled: pq.trim().length >= 2,
+    queryFn: () => list(`/products?is_active=true&limit=10&q=${encodeURIComponent(pq.trim())}`) });
+  const [err, setErr] = useState<any>(null);
+  const refresh = () => { qc.invalidateQueries({ queryKey: ["combos"] }); qc.invalidateQueries({ queryKey: ["pick"] }); };
+  const save = async () => {
+    setErr(null);
+    try {
+      await api("/product-combos", { body: { ...f, product: f.product.id, starts: f.starts || null, ends: f.ends || null } });
+      setF(blank); setPq(""); refresh();
+    } catch (e) { setErr(e); }
+  };
+  const patch = async (c: any, body: any) => { setErr(null); try { await api(`/product-combos/${c.id}`, { method: "PATCH", body }); refresh(); } catch (e) { setErr(e); } };
+  const remove = async (c: any) => { if (!confirm(`Remove ${c.title} for ${c.product_name}?`)) return; await api(`/product-combos/${c.id}`, { method: "DELETE" }); refresh(); };
+  const each = f.product && f.price ? Number(f.price) / (Number(f.buy_qty) + Number(f.free_qty || 0)) : null;
+  return (
+    <div className="col">
+      <div className="card col">
+        <h3>New combo price</h3>
+        {!f.product ? <>
+          <input className="input" placeholder="Search a product, e.g. DH mask" value={pq} onChange={(e) => setPq(e.target.value)} />
+          {found.map((p: any) => <button key={p.id} className="btn" style={{ justifyContent: "space-between" }} onClick={() => setF({ ...f, product: p })}>
+            <span>{p.name} <span className="muted small">{p.sku}</span></span><span className="small">{rm(p.max_price)}</span></button>)}
+        </> : <div className="row"><b className="grow">{f.product.name}</b><span className="small muted">{rm(f.product.max_price)} each</span><button className="btn sm" onClick={() => setF({ ...f, product: null })}>Change</button></div>}
+        <div className="row wrap">
+          <Field label="Buy (paid)"><input className="input" type="number" min={1} style={{ width: 80 }} value={f.buy_qty} onChange={(e) => setF({ ...f, buy_qty: e.target.value })} /></Field>
+          <Field label="Free"><input className="input" type="number" min={0} style={{ width: 80 }} value={f.free_qty} onChange={(e) => setF({ ...f, free_qty: e.target.value })} /></Field>
+          <Field label={`Combo price (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" style={{ width: 120 }} value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} /></Field>
+          <Field label="Name (optional)"><input className="input" placeholder={`Buy ${f.buy_qty} free ${f.free_qty}`} value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} /></Field>
+        </div>
+        <div className="row wrap">
+          <Field label="Starts (optional)"><input className="input" type="date" value={f.starts} onChange={(e) => setF({ ...f, starts: e.target.value })} /></Field>
+          <Field label="Ends (optional)"><input className="input" type="date" value={f.ends} onChange={(e) => setF({ ...f, ends: e.target.value })} /></Field>
+          <Field label="Outlets"><select className="input" multiple size={4} value={f.outlets.map(String)} onChange={(e) => setF({ ...f, outlets: [...e.target.selectedOptions].map((o) => Number(o.value)) })}>
+            {outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>
+          <label className="row small"><input type="checkbox" checked={f.show_in_app} onChange={(e) => setF({ ...f, show_in_app: e.target.checked })} /> Show in the client app</label>
+        </div>
+        <span className="small muted">No outlet chosen = every outlet. {each ? `Works out at ${rm(each)} per unit (${Number(f.buy_qty) + Number(f.free_qty || 0)} units).` : ""}</span>
+        <ErrorText error={err} />
+        <div><button className="btn p" disabled={!f.product || !(Number(f.price) > 0) || !(Number(f.buy_qty) >= 1)} onClick={save}>Add combo</button></div>
+      </div>
+      <div className="card flush">
+        <table className="t"><thead><tr><th>Product</th><th>Combo</th><th className="num">Units</th><th className="num">Price</th><th>Dates</th><th>App</th><th>On</th><th></th></tr></thead>
+          <tbody>
+            {combos.length === 0 && <tr><td className="empty" colSpan={8}>No combos yet.</td></tr>}
+            {combos.map((c: any) => <tr key={c.id}>
+              <td className="b">{c.product_name}</td><td>{c.title}</td><td className="num">{c.units}</td><td className="num b">{rm(c.price)}</td>
+              <td className="small">{c.starts || c.ends ? `${c.starts || "…"} → ${c.ends || "…"}` : "Always"}{c.is_active && !c.live && <span className="badge"> not running today</span>}</td>
+              <td><input type="checkbox" checked={c.show_in_app} onChange={(e) => patch(c, { show_in_app: e.target.checked })} /></td>
+              <td><input type="checkbox" checked={c.is_active} onChange={(e) => patch(c, { is_active: e.target.checked })} /></td>
+              <td className="num"><button className="btn sm" onClick={() => remove(c)}>Remove</button></td>
+            </tr>)}
+          </tbody></table>
+      </div>
+    </div>
   );
 }
 

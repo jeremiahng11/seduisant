@@ -84,6 +84,42 @@ class Product(PricedItem):
     is_backbar = models.BooleanField(default=False)
 
 
+class ProductCombo(models.Model):
+    """A fixed-price bundle of one product, e.g. DH Mask: buy 3 free 2 = 5 boxes for RM 444."""
+
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="combos")
+    buy_qty = models.PositiveSmallIntegerField(help_text="Paid units")
+    free_qty = models.PositiveSmallIntegerField(default=0, help_text="Free units")
+    price = models.DecimalField(max_digits=10, decimal_places=2, help_text="Price for the whole combo")
+    label = models.CharField(max_length=80, blank=True, help_text="Optional name; default 'Buy 3 free 2'")
+    is_active = models.BooleanField(default=True)
+    show_in_app = models.BooleanField(default=False)
+    starts = models.DateField(null=True, blank=True)
+    ends = models.DateField(null=True, blank=True)
+    outlets = models.ManyToManyField("core.Outlet", blank=True, related_name="+", help_text="Empty = all outlets")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["product__name", "price"]
+
+    @property
+    def units(self):
+        return self.buy_qty + self.free_qty
+
+    @property
+    def title(self):
+        return self.label or (f"Buy {self.buy_qty} free {self.free_qty}" if self.free_qty else f"{self.buy_qty} for")
+
+    def is_live(self, outlet_id=None, on=None):
+        on = on or timezone.localdate()
+        if not self.is_active or (self.starts and on < self.starts) or (self.ends and on > self.ends):
+            return False
+        if outlet_id is None:
+            return True
+        ids = list(self.outlets.values_list("id", flat=True))
+        return not ids or outlet_id in ids
+
+
 class ProductImage(models.Model):
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="images")
     image = models.ImageField(upload_to="products/")

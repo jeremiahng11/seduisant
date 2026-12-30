@@ -68,6 +68,8 @@ class InvoiceLine(models.Model):
     discount_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0"))
     promo_campaign = models.ForeignKey("catalog.PromoCampaign", null=True, blank=True, on_delete=models.PROTECT,
                                        related_name="+")
+    combo = models.ForeignKey("catalog.ProductCombo", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+                              help_text="Sold as a combo: qty = number of combos, unit_price = combo price")
     price_status = models.CharField(max_length=15, choices=PriceStatus.choices, default=PriceStatus.OK)
     refunded = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"))
     description = models.CharField(max_length=200, blank=True, help_text="For other charges, or a note on the line")
@@ -75,6 +77,11 @@ class InvoiceLine(models.Model):
     @property
     def amount(self):
         return self.unit_price * self.qty
+
+    @property
+    def units(self):
+        """Product units handed over (a combo line counts every box in each combo)."""
+        return self.qty * self.combo.units if self.combo_id else self.qty
 
     @property
     def item(self):

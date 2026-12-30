@@ -8,7 +8,7 @@ from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from catalog.models import Category, Package, Product, PromoCampaign, PromoItem, Service, Stock
+from catalog.models import Category, Package, Product, ProductCombo, PromoCampaign, PromoItem, Service, Stock
 from core import audit
 from core.errors import BusinessError
 from core.cache import PublicCacheMixin, bump
@@ -119,8 +119,44 @@ def _images(p):
     return [{"id": i.pk, "url": i.image.url} for i in p.images.all()]
 
 
+class ComboSerializer(serializers.ModelSerializer):
+    title = serializers.CharField(read_only=True)
+    units = serializers.IntegerField(read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    live = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProductCombo
+        fields = ["id", "product", "product_name", "buy_qty", "free_qty", "price", "label", "title", "units", "is_active",
+                  "show_in_app", "starts", "ends", "outlets", "live"]
+
+    def get_live(self, c):
+        return c.is_live()
+
+    def validate(self, d):
+        buy = d.get("buy_qty", getattr(self.instance, "buy_qty", 0))
+        if not buy or buy < 1:
+            raise serializers.ValidationError({"buy_qty": "At least 1 paid unit"})
+        if d.get("price", getattr(self.instance, "price", 0)) <= 0:
+            raise serializers.ValidationError({"price": "The combo price must be above zero"})
+        s, e = d.get("starts", getattr(self.instance, "starts", None)), d.get("ends", getattr(self.instance, "ends", None))
+        if s and e and e < s:
+            raise serializers.ValidationError({"ends": "Ends before it starts"})
+        return d
+
+
+def _live_combos(p, app=False):
+    out = []
+    for c in p.combos.all():
+        if c.is_live() and (c.show_in_app or not app):
+            out.append({"id": c.id, "title": c.title, "buy_qty": c.buy_qty, "free_qty": c.free_qty, "units": c.units,
+                        "price": str(c.price), "outlets": [o.pk for o in c.outlets.all()]})
+    return out
+
+
 class ProductSerializer(PricedSerializer):
     images = serializers.SerializerMethodField()
+    combos = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -128,6 +164,9 @@ class ProductSerializer(PricedSerializer):
 
     def get_images(self, p):
         return _images(p)
+
+    def get_combos(self, p):
+        return _live_combos(p)
 
 
 class PublicServiceSerializer(serializers.ModelSerializer):
@@ -156,13 +195,17 @@ class PublicPackageSerializer(serializers.ModelSerializer):
 
 class PublicProductSerializer(serializers.ModelSerializer):
     images = serializers.SerializerMethodField()
+    combos = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
-        fields = ["id", "name", "brand", "normal_price", "outlets", "images"]
+        fields = ["id", "name", "brand", "normal_price", "outlets", "images", "combos"]
 
     def get_images(self, p):
         return _images(p)
+
+    def get_combos(self, p):
+        return _live_combos(p, app=True)
 
 
 class CatalogViewSet(PublicCacheMixin, viewsets.ModelViewSet):
@@ -287,7 +330,7 @@ def _prepare_image(f):
 
 
 class ProductViewSet(CatalogViewSet):
-    queryset = Product.objects.prefetch_related("images")
+    queryset = Product.objects.prefetch_related("images", "combos__outlets")
     serializer_class = ProductSerializer
     public_serializer = PublicProductSerializer
     filterset_fields = ["is_active", "sold_in_eshop", "is_backbar"]
@@ -417,3 +460,41 @@ class PromoViewSet(viewsets.ModelViewSet):
         c.save(update_fields=["authorised_by", "authorised_at"])
         audit.log("promo.authorise", entity="PromoCampaign", entity_id=c.pk, after={"name": c.name})
         return Response(PromoSerializer(c).data)
+
+
+class ProductComboViewSet(viewsets.ModelViewSet):
+    """Combo prices for products (e.g. buy 3 free 2 for RM 444). Staff can read; HQ / catalogue managers set them."""
+    serializer_class = ComboSerializer
+    filterset_fields = ["product", "is_active"]
+
+    def get_permissions(self):
+        if self.action in ("list", "retrieve"):
+            return [HasCap.of("invoices.create", "sales.pos", "catalog.manage")()]
+        return [HasCap.of("catalog.manage")()]
+
+    def get_queryset(self):
+        return ProductCombo.objects.select_related("product").prefetch_related("outlets")
+
+    def perform_create(self, ser):
+        c = ser.save()
+        bump("catalog")
+        audit.log("catalog.combo_create", actor=self.request.user, entity="ProductCombo", entity_id=c.pk, after=ser.data)
+
+    def perform_update(self, ser):
+        before = ComboSerializer(ser.instance).data
+        c = ser.save()
+        bump("catalog")
+        audit.log("catalog.combo_update", actor=self.request.user, entity="ProductCombo", entity_id=c.pk, before=before,
+                  after=ser.data)
+
+    def perform_destroy(self, c):
+        from sales.models import InvoiceLine
+        before = ComboSerializer(c).data
+        if InvoiceLine.objects.filter(combo=c).exists():
+            c.is_active = False
+            c.save(update_fields=["is_active"])
+            audit.log("catalog.combo_switch_off", actor=self.request.user, entity="ProductCombo", entity_id=c.pk, before=before)
+        else:
+            c.delete()
+            audit.log("catalog.combo_delete", actor=self.request.user, entity="ProductCombo", entity_id=before["id"], before=before)
+        bump("catalog")
