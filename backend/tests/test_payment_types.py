@@ -95,3 +95,26 @@ def test_sale_shared_between_beautician_and_consultant(api, frontdesk, jb, tess,
         got[sid] = got.get(sid, D(0)) + amt
     w, c = got.get(wendy.staff_profile.pk, D(0)), got.get(cindy.staff_profile.pk, D(0))
     assert w + c == inv.total and w == (inv.total * D("0.6")).quantize(D("0.01"))
+
+
+def test_edit_staff_sharing_after_invoice(api, frontdesk, manager, hq, jb, tess, cindy, wendy, svc):
+    s = svc["FC-024"]
+    r = api(frontdesk).post("/api/invoices", {"outlet": jb.pk, "client": tess.client.pk,
+                                              "lines": [{"item_type": "SERVICE", "item_id": s.pk, "qty": 1}]}, format="json")
+    inv = r.data
+    body = {"all": [{"staff_id": wendy.staff_profile.pk, "share": 60}, {"staff_id": cindy.staff_profile.pk, "share": 40}]}
+    assert api(frontdesk).post(f"/api/invoices/{inv['id']}/credits", body, format="json").status_code == 403
+    r = api(manager).post(f"/api/invoices/{inv['id']}/credits", body, format="json")
+    assert r.status_code == 200, r.data
+    assert sorted(float(c["share"]) for c in r.data["lines"][0]["credits"]) == [40.0, 60.0]
+    bad = {"all": [{"staff_id": wendy.staff_profile.pk, "share": 70}]}
+    assert api(hq).post(f"/api/invoices/{inv['id']}/credits", bad, format="json").status_code == 400
+    # once that month's commission is approved with payroll, it's locked
+    api(frontdesk).post(f"/api/invoices/{inv['id']}/pay", {"method": "CASH", "amount": inv["total"]}, format="json")
+    from compensation.models import CommissionStatement
+    from django.utils import timezone
+    t = timezone.localdate()
+    from compensation.services import compute_statement
+    st = compute_statement(wendy.staff_profile, t.year, t.month, save=True)
+    CommissionStatement.objects.filter(pk=st.pk).update(status="APPROVED")
+    assert api(hq).post(f"/api/invoices/{inv['id']}/credits", body, format="json").data["code"] == "payroll_locked"

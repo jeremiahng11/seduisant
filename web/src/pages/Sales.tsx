@@ -14,6 +14,7 @@ export function Pos() {
   const qc = useQueryClient();
   const [sale, setSale] = useState<"" | "sale" | "invoice">("");
   const [refund, setRefund] = useState<any>(null);
+  const [sharing, setSharing] = useState<any>(null);
   const [filter, setFilter] = useState("");
   const [err, setErr] = useState<any>(null);
   const [q, setQ] = useState("");
@@ -84,12 +85,14 @@ export function Pos() {
               {i.status === "PAID" && can("einvoice.issue") && (!i.einvoice || !["SUBMITTED", "VALID"].includes(i.einvoice.status)) && <button className="btn sm" onClick={() => setEinv(i)}>e-Invoice</button>}
               {["UNPAID", "NEEDS_APPROVAL", "DRAFT"].includes(i.status) && can("pricing.approve", "refund.direct") && <button className="btn sm" onClick={() => voidInv(i)}>Cancel</button>}
               {i.status === "PAID" && Number(i.refunded) < Number(i.total) && can("refund.direct", "refund.with_pin") && <button className="btn sm" onClick={() => setRefund(i)}>Refund</button>}
+              {i.status !== "VOID" && can("bookings.all", "staff.outlet") && i.lines.some((l: any) => l.item_type !== "CUSTOM") && <button className="btn sm" onClick={() => setSharing(i)}>Staff sharing</button>}
             </div></td></tr>
         ))}{!data.length && <tr><td className="empty" colSpan={7}>{qLive ? `Nothing matches "${qLive}"` : "Nothing here yet"}</td></tr>}</tbody></table></div>}
       {sale && <NewSale mode={sale} onClose={() => { setSale(""); refresh(); }} />}
       {einv && <IssueEInvoice inv={einv} onClose={() => { setEinv(null); refresh(); }} />}
       {paying && <PayModal inv={paying} onClose={() => { setPaying(null); refresh(); }} />}
       {refund && <RefundDrawer inv={refund} onClose={() => { setRefund(null); refresh(); }} />}
+      {sharing && <EditSharing inv={sharing} onClose={(done) => { setSharing(null); if (done) refresh(); }} />}
     </Page>
   );
 }
@@ -136,6 +139,42 @@ function CreditSplit({ l, staff, amount, client, onChange, title = "SALES CREDIT
       </div>
       {problem && <span className="small" style={{ color: "#A4452C" }}>{problem}</span>}
     </div>
+  );
+}
+
+/* Admin / outlet manager change who gets the sales credit on an invoice already made. */
+function EditSharing({ inv, onClose }: { inv: any; onClose: (done: boolean) => void }) {
+  const { data: staff = [] } = useQuery({ queryKey: ["staff", inv.outlet], queryFn: () => list(`/staff?limit=300&outlet=${inv.outlet}`) });
+  const items = inv.lines.filter((l: any) => l.item_type !== "CUSTOM");
+  const [lines, setLines] = useState<any[]>(items.map((l: any) => ({ id: l.id, name: l.name, amount: Number(l.unit_price) * l.qty,
+    credits: l.credits.map((c: any) => ({ staff: String(c.staff), share: String(Number(c.share)) })) })));
+  const [all, setAll] = useState<any[]>([]);
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const total = lines.reduce((a, l) => a + l.amount, 0);
+  const applyAll = (c: any[]) => { setAll(c); setLines(lines.map((l) => ({ ...l, credits: c }))); };
+  const bad = lines.some((l) => creditProblem(l));
+  const save = async () => {
+    setErr(null); setBusy(true);
+    try { await api(`/invoices/${inv.id}/credits`, { body: { lines: lines.map((l) => ({ line: l.id, credits: creditsBody(l) })) } }); onClose(true); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`Staff sharing · ${inv.code}`} onClose={() => onClose(false)}>
+      <div className="col" style={{ maxHeight: "72vh", overflowY: "auto" }}>
+        <span className="small muted">{inv.client_name || "Walk-in"} · {rm(inv.total)}. Commission is worked out from this split on the money received.</span>
+        {lines.length > 1 && <div className="card" style={{ background: "#FBF6F3", padding: 12 }}>
+          <CreditSplit l={{ credits: all }} staff={staff} amount={total} client={null} onChange={applyAll} title="SAME SPLIT FOR EVERY ITEM" /></div>}
+        {lines.map((l, i) => (
+          <div key={l.id} className="card col" style={{ gap: 6, padding: 12 }}>
+            <b>{l.name} <span className="small muted">{rm(l.amount)}</span></b>
+            <CreditSplit l={l} staff={staff} amount={l.amount} client={null} onChange={(c) => setLines(lines.map((x, j) => (j === i ? { ...x, credits: c } : x)))} />
+          </div>))}
+        <ErrorText error={err} />
+        <button className="btn p" disabled={busy || bad} onClick={save}>Save staff sharing</button>
+        <p className="small muted">Kept in the audit trail. Once a month's commission is approved with payroll, its invoices can't be changed here.</p>
+      </div>
+    </Modal>
   );
 }
 
