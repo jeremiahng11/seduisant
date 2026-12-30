@@ -120,6 +120,58 @@ class PriceOverrideRequest(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class Bank(models.Model):
+    """Banks staff pick when a client pays by card or cheque. Malaysian banks are listed; more can be added."""
+    name = models.CharField(max_length=80, unique=True)
+    active = models.BooleanField(default=True)
+    sort = models.PositiveSmallIntegerField(default=100)
+
+    class Meta:
+        ordering = ["sort", "name"]
+
+    def __str__(self):
+        return self.name
+
+
+class PaymentType(models.Model):
+    """The payment options staff choose from (Cash, Credit card, MBB 12MTH, TNGO…), switched on and off by HQ."""
+
+    class Kind(models.TextChoices):
+        CASH = "CASH", "Cash"
+        CARD = "CARD", "Credit / debit card"
+        INSTALMENT = "INSTALMENT", "Card instalment plan"
+        EWALLET = "EWALLET", "E-wallet / QR (TNG, MAE, DuitNow QR…)"
+        BANK = "BANK", "Bank transfer / online"
+        CHEQUE = "CHEQUE", "Cheque"
+        BNPL = "BNPL", "Buy now pay later (Atome…)"
+        OTHER = "OTHER", "Other (voucher, points…)"
+
+    BASE = {"CASH": "CASH", "CARD": "CARD", "INSTALMENT": "CARD", "EWALLET": "EWALLET", "BANK": "BANK",
+            "CHEQUE": "CHEQUE", "BNPL": "BNPL", "OTHER": "OTHER"}
+
+    name = models.CharField(max_length=60, unique=True)
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    active = models.BooleanField(default=True)
+    months = models.PositiveSmallIntegerField(null=True, blank=True, help_text="Instalment months, e.g. 12")
+    bank = models.ForeignKey(Bank, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                             help_text="Bank this option belongs to (e.g. MBB 12MTH → Maybank)")
+    sort = models.PositiveSmallIntegerField(default=100)
+
+    class Meta:
+        ordering = ["sort", "name"]
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def method(self):
+        return self.BASE[self.kind]
+
+    @property
+    def card_details(self):
+        return self.kind in ("CARD", "INSTALMENT")
+
+
 class Payment(models.Model):
     class Method(models.TextChoices):
         FPX = "FPX"
@@ -127,14 +179,37 @@ class Payment(models.Model):
         EWALLET = "EWALLET"
         DUITNOW = "DUITNOW"
         CASH = "CASH"
+        BANK = "BANK", "Bank transfer"
+        CHEQUE = "CHEQUE", "Cheque"
+        BNPL = "BNPL", "Buy now pay later"
+        OTHER = "OTHER", "Other"
         WALLET = "WALLET", "Client wallet"
         PACKAGE = "PACKAGE", "Package session"
 
+    class CardType(models.TextChoices):
+        VISA = "VISA", "Visa"
+        MASTER = "MASTER", "Mastercard"
+        AMEX = "AMEX", "American Express"
+        UNIONPAY = "UNIONPAY", "UnionPay"
+        JCB = "JCB", "JCB"
+        MYDEBIT = "MYDEBIT", "MyDebit"
+        OTHER = "OTHER", "Other"
+
     invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name="payments")
     method = models.CharField(max_length=8, choices=Method.choices)
+    payment_type = models.ForeignKey(PaymentType, null=True, blank=True, on_delete=models.PROTECT, related_name="payments")
     amount = models.DecimalField(max_digits=12, decimal_places=2)
-    provider_ref = models.CharField(max_length=80, blank=True)
+    provider_ref = models.CharField(max_length=80, blank=True, help_text="Trace no. / reference / cheque no.")
+    card_type = models.CharField(max_length=10, blank=True, choices=CardType.choices)
+    bank = models.ForeignKey(Bank, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    bank_name = models.CharField(max_length=80, blank=True, help_text="As chosen or typed by staff")
+    approval_code = models.CharField(max_length=20, blank=True)
+    remarks = models.CharField(max_length=200, blank=True)
     at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def label(self):
+        return self.payment_type.name if self.payment_type_id else self.get_method_display()
 
 
 class Refund(models.Model):

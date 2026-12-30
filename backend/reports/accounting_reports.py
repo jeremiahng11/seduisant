@@ -6,13 +6,14 @@ from reports.base import Col, Table, local, money, pct, report
 from sales.models import EInvoice, Invoice, Payment, Refund
 
 Z = Decimal("0")
-METHODS = [("CASH", "Cash"), ("CARD", "Card"), ("FPX", "FPX"), ("EWALLET", "E-wallet"), ("DUITNOW", "DuitNow")]
+METHODS = [("CASH", "Cash"), ("CARD", "Card"), ("FPX", "FPX"), ("EWALLET", "E-wallet"), ("DUITNOW", "DuitNow"),
+           ("BANK", "Bank transfer"), ("CHEQUE", "Cheque"), ("BNPL", "Pay later"), ("OTHER", "Other")]
 NOT_MONEY = ("PACKAGE",)          # paid with a session the client already owns: no money changes hands
 
 
 def payments(c):
     return Payment.objects.filter(at__gte=c.start, at__lt=c.end).filter(c.oq("invoice__outlet")) \
-        .exclude(method__in=NOT_MONEY).select_related("invoice__outlet", "invoice__client__user")
+        .exclude(method__in=NOT_MONEY).select_related("invoice__outlet", "invoice__client__user", "payment_type")
 
 
 def refunds_out(c):
@@ -64,7 +65,7 @@ def payment_methods(c):
     acc = defaultdict(lambda: {"n": 0, "amt": Z})
     names = dict(Payment.Method.choices)
     for p in payments(c):
-        a = acc[(p.invoice.outlet.name if c.by_outlet else "", p.method)]
+        a = acc[(p.invoice.outlet.name if c.by_outlet else "", p.label)]
         a["n"] += 1
         a["amt"] += p.amount
     total = sum((a["amt"] for a in acc.values()), Z)
@@ -91,7 +92,7 @@ def invoice_listing(c):
                      "client": f"{i.client.user.name} ({i.client.code})" if i.client else "Walk-in",
                      "channel": i.get_channel_display(), "status": i.get_status_display(), "total": i.total,
                      "paid": sum((p.amount for p in pays), Z), "paid_at": local(i.paid_at),
-                     "method": ", ".join(sorted({p.get_method_display() for p in pays})),
+                     "method": ", ".join(sorted({p.label for p in pays})),
                      "receipt": ", ".join(p.provider_ref for p in pays if p.provider_ref),
                      "refunded": i.refunded,
                      "einvoice": i.einvoice.get_status_display() if i.einvoice else ""})
@@ -144,20 +145,22 @@ def bank_reconciliation(c):
     acc = defaultdict(lambda: {"n": 0, "amt": Z, "ref": Z, "refs": []})
     names = dict(Payment.Method.choices)
     for p in payments(c).exclude(method="WALLET"):
-        k = (local(p.at).date(), p.invoice.outlet.name if c.by_outlet else "", p.method)
+        k = (local(p.at).date(), p.invoice.outlet.name if c.by_outlet else "", p.method + "|" + p.label)
         a = acc[k]
         a["n"] += 1
         a["amt"] += p.amount
         if p.provider_ref:
             a["refs"].append(p.provider_ref)
     for r in refunds_out(c).prefetch_related("invoice__payments"):
-        m = next((p.method for p in r.invoice.payments.all() if p.method not in ("WALLET", "PACKAGE")), "CARD")
+        m = next((p.method + "|" + p.label for p in r.invoice.payments.all() if p.method not in ("WALLET", "PACKAGE")), "CARD|Card")
         acc[(local(r.at).date(), r.invoice.outlet.name if c.by_outlet else "", m)]["ref"] += r.amount
     rows = []
-    for (d, o, m), a in sorted(acc.items()):
-        rows.append({"date": d, "outlet": o, "method": names.get(m, m), "count": a["n"], "received": a["amt"],
+    for (d, o, mk), a in sorted(acc.items()):
+        m, lab = mk.split("|", 1)
+        rows.append({"date": d, "outlet": o, "method": lab, "count": a["n"], "received": a["amt"],
                      "refunds": a["ref"], "expected": a["amt"] - a["ref"],
-                     "deposit": "Cash to bank in" if m == "CASH" else ("Payment gateway payout" if m in ("CARD", "FPX", "EWALLET") else "Bank transfer"),
+                     "deposit": "Cash to bank in" if m == "CASH" else ("Card / gateway settlement" if m in ("CARD", "FPX", "EWALLET", "BNPL") else
+                                                                    "Cheque deposit" if m == "CHEQUE" else "Not money (voucher / points)" if m == "OTHER" else "Bank transfer"),
                      "refs": ", ".join(a["refs"][:40]) + (" …" if len(a["refs"]) > 40 else ""), "bank": None, "diff": None})
     cols = [Col("date", "Date", "date")] + ([Col("outlet", "Outlet")] if c.by_outlet else []) + [
         Col("method", "Method"), Col("deposit", "Reaches the bank as"), Col("count", "Payments", "int", True),

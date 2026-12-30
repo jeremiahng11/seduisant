@@ -405,7 +405,9 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         inv, bal, unlocked = balance_payments.record(c, d.get("amount"), str(d.get("method") or "CARD").upper(),
                                                      request.user, balance_id=d.get("balance") or None,
                                                      also_general=str(d.get("also_general")).lower() in ("1", "true"),
-                                                     credit_staff=staff, ref=d.get("ref", ""))
+                                                     credit_staff=staff, ref=d.get("ref", ""),
+                                                     details={k: d.get(k) for k in ("payment_type", "card_type", "bank", "bank_name",
+                                                                                     "approval_code", "remarks", "ref") if d.get(k)})
         c.refresh_from_db()
         return Response({"invoice": inv.code, "invoice_id": inv.pk, "unlocked": unlocked,
                          "outstanding": str(c.outstanding),

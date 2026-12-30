@@ -97,7 +97,9 @@ def render(inv):
     story += [t, Spacer(1, 8 * mm)]
     if inv.status == "PAID":
         status = (f"<font color='#2E7D4F'><b>PAID</b></font> on {timezone.localtime(inv.paid_at):%d %b %Y}"
-                  + (f" by {inv.payment_method.title()}" if inv.payment_method else "") + ". Thank you.")
+                  + (f" by {', '.join(dict.fromkeys(p.label for p in inv.payments.select_related('payment_type').exclude(method='PACKAGE')))}"
+                     if inv.payments.exists() else (f" by {inv.payment_method.title()}" if inv.payment_method else ""))
+                  + ". Thank you.")
     elif inv.status == "VOID":
         status = "<font color='#A4452C'><b>CANCELLED</b></font>. Nothing to pay."
     else:

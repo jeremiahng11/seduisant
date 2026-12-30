@@ -17,16 +17,12 @@ METHODS = ("CARD", "CASH", "DUITNOW", "EWALLET", "FPX", "WALLET")
 
 
 @transaction.atomic
-def record(client, amount, method, by, *, balance_id=None, also_general=False, credit_staff=None, ref=""):
+def record(client, amount, method, by, *, balance_id=None, also_general=False, credit_staff=None, ref="", details=None):
+    from sales import payment_types
     client = Client.objects.select_for_update().get(pk=client.pk)
-    try:
-        amount = Decimal(str(amount)).quantize(Decimal("0.01"))
-    except Exception:
-        raise BusinessError("bad_amount", "Enter the amount received")
-    if amount <= 0:
-        raise BusinessError("bad_amount", "Enter the amount received")
-    if method not in METHODS:
-        raise BusinessError("bad_method", "Choose how she paid")
+    amount, pay_fields = payment_types.fields({**(details or {}), "method": method, "amount": amount,
+                                               "ref": (details or {}).get("ref", ref)})
+    method = pay_fields["method"]
     bal = None
     if balance_id:
         bal = PackageBalance.objects.select_for_update(of=("self",)).select_related("package", "service").filter(
@@ -55,7 +51,7 @@ def record(client, amount, method, by, *, balance_id=None, also_general=False, c
                                       service=bal.service if bal and not bal.package_id else None, balance=bal)
     if credit_staff is not None:
         LineCredit.objects.create(line=line, staff=credit_staff, share=Decimal("100"))
-    Payment.objects.create(invoice=inv, method=method, amount=amount, provider_ref=(ref or "")[:80])
+    Payment.objects.create(invoice=inv, amount=amount, **pay_fields)
     before = {"outstanding": str(client.outstanding)}
     unlocked = 0
     if bal:

@@ -23,6 +23,8 @@ from core import push_api
 from core.storage import serve as serve_file
 from workforce import api as wf
 
+from sales import payment_setup_api as pay_setup  # noqa: E402
+
 r = DefaultRouter(trailing_slash=False)
 r.register("einvoices", einv.EInvoiceViewSet, basename="einvoice")
 r.register("outlets", core.OutletViewSet, basename="outlet")
@@ -44,6 +46,8 @@ r.register("assignments", people.AssignmentViewSet, basename="assignment")
 r.register("commission-groups", people.CommissionGroupViewSet, basename="commissiongroup")
 r.register("appointments", bookings.AppointmentViewSet, basename="appointment")
 r.register("invoices", sales.InvoiceViewSet, basename="invoice")
+r.register("payment-types", pay_setup.PaymentTypeViewSet, basename="payment-type")
+r.register("banks", pay_setup.BankViewSet, basename="bank")
 r.register("products-owed", sales.ProductOwedViewSet, basename="productowed")
 r.register("price-overrides", sales.PriceOverrideViewSet, basename="priceoverride")
 r.register("attendance", wf.AttendanceViewSet, basename="attendance")
