@@ -191,6 +191,8 @@ export function Payroll() {
   const go = async (label: string, fn: () => Promise<any>) => { setErr(null); setBusy(label); try { await fn(); refresh(); } catch (e) { setErr(e); } finally { setBusy(""); } };
   const rows = summary?.rows || [];
   const published = rows.length > 0 && rows.every((r: any) => r.published);
+  const allPaid = published && rows.every((r: any) => r.paid);
+  const [paying, setPaying] = useState(false);
   const openSlip = async (r: any) => { try { setSlip(await api(`/payroll/payslips/${r.id}`)); } catch (e) { setErr(e); } };
   const salName = (id: number) => salaries.find((s: any) => s.staff === id)?.staff_name || "";
   return (
@@ -201,38 +203,43 @@ export function Payroll() {
       </>}>
       <ErrorText error={err} />
       {manage && <div className="card row" style={{ gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
-        <span className="small muted grow">Each month: 1. compute commission, 2. add any bonus, overtime, claims or deductions, 3. run payroll and check, 4. publish the payslips to staff.</span>
+        <span className="small muted grow">Each month: 1. check commission (worked out on money received; running payroll refreshes it too), 2. add any bonus, overtime, claims or deductions, 3. run payroll and check, 4. publish the payslips to staff, 5. pay the salaries and mark them paid.</span>
         <button className="btn" disabled={!!busy || published} onClick={() => go("c", () => api("/commission/statements/compute", { body: { year: y, month: m } }))}>1. Compute commission</button>
         <button className="btn" disabled={published} onClick={() => setItem({ year: y, month: m, kind: "ALLOWANCE", label: "", amount: "", staff: "" })}>2. Add pay item</button>
         <button className="btn p" disabled={!!busy || published} onClick={() => go("r", () => api("/payroll/run", { body: { year: y, month: m } }))}>{busy === "r" ? "Working…" : rows.length ? "3. Run payroll again" : "3. Run payroll"}</button>
         <button className="btn p" disabled={!!busy || !rows.length || published}
-          onClick={() => confirm(`Publish ${rows.length} payslips for ${MONTHS[m - 1]} ${y}? Staff will be notified and the month is locked.`) && go("p", () => api("/payroll/publish", { body: { year: y, month: m } }))}>4. Publish payslips</button>
+          onClick={() => confirm(`Publish ${rows.length} payslips for ${MONTHS[m - 1]} ${y}? Staff will be notified, and the month and its commission are locked.`) && go("p", () => api("/payroll/publish", { body: { year: y, month: m } }))}>4. Publish payslips</button>
+        <button className="btn p" disabled={!!busy || !published || allPaid} onClick={() => setPaying(true)}>{allPaid ? "5. All paid ✓" : "5. Mark salaries paid"}</button>
       </div>}
       {summary && rows.length > 0 && <>
         <div className="grid g3" style={{ marginBottom: 16 }}>
           {Object.entries(summary.to_pay).map(([k, v]: any) => <div key={k} className="card"><div className="small muted">{k}</div><b style={{ fontSize: 20 }}>{rm(v)}</b></div>)}
         </div>
         <div className="card flush">
-          <div className="card-head"><h3>Payslips · {MONTHS[m - 1]} {y} {published ? <Badge tone="green">Published</Badge> : <Badge tone="amber">Draft</Badge>}</h3>
+          <div className="card-head"><h3>Payslips · {MONTHS[m - 1]} {y} {allPaid ? <Badge tone="green">Paid</Badge> : published ? <Badge tone="blue">Published{summary.paid_count ? ` · ${summary.paid_count} paid` : ""}</Badge> : <Badge tone="amber">Draft</Badge>}</h3>
             <SearchBox value={slipFind} onChange={setSlipFind} placeholder="Search staff" width={180} />
-            <button className="btn sm" onClick={() => download(`/payroll/summary?year=${y}&month=${m}&export=csv`, `Payroll_${y}-${String(m).padStart(2, "0")}.csv`).catch(setErr)}><Download size={14} />Download CSV</button></div>
+            <button className="btn sm" onClick={() => download(`/payroll/summary?year=${y}&month=${m}&export=csv`, `Payroll_${y}-${String(m).padStart(2, "0")}.csv`).catch(setErr)}><Download size={14} />Download CSV</button>
+            <button className="btn sm" onClick={() => download(`/payroll/summary?year=${y}&month=${m}&export=csv&list=payment`, `Salary_payments_${y}-${String(m).padStart(2, "0")}.csv`).catch(setErr)}><Download size={14} />Payment list</button></div>
           <table className="t"><thead><tr><th>Staff</th><th className="num">Gross</th><th className="num">EPF<div className="small muted">staff / employer</div></th>
             <th className="num">SOCSO<div className="small muted">staff / employer</div></th><th className="num">LINDUNG 24J</th><th className="num">EIS<div className="small muted">staff / employer</div></th>
-            <th className="num">PCB</th><th className="num">Net pay</th><th /></tr></thead>
+            <th className="num">PCB</th><th className="num">Net pay</th><th>Status</th><th /></tr></thead>
             <tbody>{rows.filter((r: any) => matches({ n: r.name, c: r.staff_code }, slipFind)).map((r: any) => (
               <tr key={r.id} onClick={() => openSlip(r)} style={{ cursor: "pointer" }}>
                 <td className="b">{r.name}<div className="small muted">{r.staff_code}{r.notes?.length > 0 && <span style={{ color: "#A4452C" }}> · {r.notes.join(" ")}</span>}</div></td>
                 <td className="num">{rm(r.gross)}</td><td className="num">{rm(r.epf_employee)}<div className="small muted">{rm(r.epf_employer)}</div></td>
                 <td className="num">{rm(r.socso_employee)}<div className="small muted">{rm(r.socso_employer)}</div></td><td className="num">{rm(r.skbbk_employee)}</td>
                 <td className="num">{rm(r.eis_employee)}<div className="small muted">{rm(r.eis_employer)}</div></td><td className="num">{rm(r.pcb)}</td>
-                <td className="num b">{rm(r.net)}</td><td><button className="btn sm">View</button></td></tr>))}
+                <td className="num b">{rm(r.net)}</td>
+                <td className="small">{r.paid ? <><Badge tone="green">Paid</Badge><div className="muted">{r.paid_on}{r.paid_ref && ` · ${r.paid_ref}`}</div></> : r.published ? <Badge tone="blue">To pay</Badge> : <Badge tone="amber">Draft</Badge>}</td>
+                <td><button className="btn sm">View</button></td></tr>))}
               <tr style={{ background: "var(--blush)" }}><td className="b">Total</td><td className="num b">{rm(summary.totals.gross)}</td>
                 <td className="num">{rm(summary.totals.epf_employee)}<div className="small muted">{rm(summary.totals.epf_employer)}</div></td>
                 <td className="num">{rm(summary.totals.socso_employee)}<div className="small muted">{rm(summary.totals.socso_employer)}</div></td>
                 <td className="num">{rm(summary.totals.skbbk_employee)}</td><td className="num">{rm(summary.totals.eis_employee)}<div className="small muted">{rm(summary.totals.eis_employer)}</div></td>
-                <td className="num">{rm(summary.totals.pcb)}</td><td className="num b">{rm(summary.totals.net)}</td><td /></tr>
+                <td className="num">{rm(summary.totals.pcb)}</td><td className="num b">{rm(summary.totals.net)}</td><td className="small">{published && !allPaid && <>Still to pay <b>{rm(summary.unpaid_net)}</b></>}</td><td /></tr>
             </tbody></table></div>
       </>}
+      {paying && <MarkPaid y={y} m={m} rows={rows} onClose={(done) => { setPaying(false); if (done) refresh(); }} />}
       {summary && !rows.length && <div className="card muted">No payroll for {MONTHS[m - 1]} {y} yet.{manage && " Set up each person's salary below, then run payroll."}</div>}
 
       <div className="card flush" style={{ marginTop: 16 }}><div className="card-head"><h3>Pay items · {MONTHS[m - 1]} {y}</h3><span className="small muted">Bonus, overtime, claims, unpaid leave and deductions for this month</span></div>
@@ -340,6 +347,47 @@ function PayItemForm({ it, salaries, onClose }: { it: any; salaries: any[]; onCl
         <Field label={`Amount (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={d.amount} onChange={(e) => setD({ ...d, amount: e.target.value })} /></Field>
         <ErrorText error={err} />
         <button className="btn p" disabled={!d.staff || !d.label || !(Number(d.amount) > 0)} onClick={save}>Add</button>
+      </div>
+    </Modal>
+  );
+}
+
+/* Step 5: record that salaries have been paid (all, or chosen staff), with the bank batch reference. */
+function MarkPaid({ y, m, rows, onClose }: { y: number; m: number; rows: any[]; onClose: (done: boolean) => void }) {
+  const todo = rows.filter((r: any) => r.published && !r.paid);
+  const paid = rows.filter((r: any) => r.paid);
+  const [pick, setPick] = useState<number[]>(todo.map((r: any) => r.id));
+  const [method, setMethod] = useState("BANK");
+  const [ref, setRef] = useState("");
+  const [day, setDay] = useState(new Date().toISOString().slice(0, 10));
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const total = todo.filter((r: any) => pick.includes(r.id)).reduce((a: number, r: any) => a + Number(r.net), 0);
+  const go = async (body: any) => {
+    setErr(null); setBusy(true);
+    try { await api("/payroll/mark-paid", { body: { year: y, month: m, ...body } }); onClose(true); } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`Salaries paid · ${MONTHS[m - 1]} ${y}`} onClose={() => onClose(false)}>
+      <div className="col">
+        {todo.length > 0 ? <>
+          <span className="small">Tick who has been paid. Each staff member is notified and their payslip shows the payment date.</span>
+          <div style={{ maxHeight: 240, overflow: "auto" }}>
+            <label className="row small b" style={{ padding: "3px 0" }}><input type="checkbox" checked={pick.length === todo.length} onChange={(e) => setPick(e.target.checked ? todo.map((r: any) => r.id) : [])} />Everyone ({todo.length})</label>
+            {todo.map((r: any) => <label key={r.id} className="row small" style={{ padding: "3px 0" }}>
+              <input type="checkbox" checked={pick.includes(r.id)} onChange={(e) => setPick(e.target.checked ? [...pick, r.id] : pick.filter((x) => x !== r.id))} />
+              <span className="grow">{r.name}<span className="muted">{r.bank ? ` · ${r.bank}${r.account_last4 ? ` ••${r.account_last4}` : ""}` : ""}</span></span><b>{rm(r.net)}</b></label>)}
+          </div>
+          <Field label="Paid by"><div className="tabs">{[["BANK", "Bank transfer"], ["CASH", "Cash"], ["CHEQUE", "Cheque"]].map(([k, l]) => <button key={k} type="button" className={method === k ? "on" : ""} onClick={() => setMethod(k)}>{l}</button>)}</div></Field>
+          <div className="grid g2">
+            <Field label="Paid on"><input className="input" type="date" value={day} onChange={(e) => setDay(e.target.value)} /></Field>
+            <Field label="Bank batch / reference"><input className="input" value={ref} onChange={(e) => setRef(e.target.value)} placeholder="e.g. Maybank2E batch no." /></Field>
+          </div>
+          <ErrorText error={err} />
+          <button className="btn p" disabled={busy || !pick.length} onClick={() => go({ ids: pick, method, ref, paid_on: day })}>Mark {pick.length} paid · {rm(total)}</button>
+        </> : <div className="note">Everyone's salary for this month is marked paid.</div>}
+        {paid.length > 0 && <div className="small muted">Marked paid by mistake? <a href="#" onClick={(e) => { e.preventDefault(); confirm(`Undo "paid" for all ${paid.length} payslips this month?`) && go({ undo: true }); }}>Undo paid for this month</a></div>}
+        <p className="small muted">Logged in the audit trail.</p>
       </div>
     </Modal>
   );

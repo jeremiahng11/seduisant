@@ -97,6 +97,7 @@ api = [
     path("einvoice/consolidate", einv.einvoice_consolidate),
     path("payroll/run", comp.payroll_run),
     path("payroll/publish", comp.payroll_publish),
+    path("payroll/mark-paid", comp.payroll_mark_paid),
     path("payroll/summary", comp.payroll_summary),
     path("access/features", access.features),
     path("access/roles/<str:role>", access.set_role),

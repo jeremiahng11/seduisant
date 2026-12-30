@@ -29,6 +29,22 @@ def hrd_percent():
     return D(str(s.value)) if s is not None else D("1")
 
 
+def unpaid_leave_days(staff, year, month):
+    """Approved unpaid leave days in the month (half days count 0.5)."""
+    from workforce.models import LeaveRequest
+    first, last = date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
+    days = ZERO
+    for r in LeaveRequest.objects.filter(staff=staff, status="APPROVED", leave_type__paid=False,
+                                         starts__lte=last, ends__gte=first):
+        if r.starts >= first and r.ends <= last and r.days is not None:
+            days += D(r.days)                       # as counted when applied (working days, half days)
+        elif r.half_day or r.half:
+            days += D("0.5")
+        else:
+            days += D((min(r.ends, last) - max(r.starts, first)).days + 1)
+    return days
+
+
 def build(sal: SalaryProfile, year, month):
     """Work out one payslip (not saved): lines, gross, deductions, net, statutory amounts, employer cost."""
     staff = sal.staff
@@ -47,6 +63,14 @@ def build(sal: SalaryProfile, year, month):
         if stmt.tl_override:
             lines.append({"label": "Team-leader override", "amount": str(D(stmt.tl_override)), "type": "earning"})
     unpaid, other_deductions = ZERO, ZERO
+    manual_unpaid = PayItem.objects.filter(staff=staff, year=year, month=month, kind=PayItem.Kind.UNPAID_LEAVE).exists()
+    ul_days = unpaid_leave_days(staff, year, month)
+    if ul_days and not manual_unpaid:
+        # ordinary rate of pay (Employment Act s.60I): monthly wages / 26 per day
+        amt = ((earn["basic"] + earn["fixed"]) / D("26") * ul_days).quantize(TWO)
+        unpaid += amt
+        lines.append({"label": f"Unpaid leave ({ul_days.normalize():f} day{'s' if ul_days != 1 else ''})",
+                      "amount": str(-amt), "type": "earning", "auto": True})
     bucket = {PayItem.Kind.ALLOWANCE: "allowance", PayItem.Kind.COMMISSION: "commission", PayItem.Kind.BONUS: "bonus",
               PayItem.Kind.OVERTIME: "overtime", PayItem.Kind.REIMBURSEMENT: "claims"}
     for it in PayItem.objects.filter(staff=staff, year=year, month=month).order_by("pk"):
@@ -103,8 +127,13 @@ def run(year, month, by):
     if Payslip.objects.filter(year=year, month=month, published_at__isnull=False).exists():
         raise BusinessError("already_published", "This month's payslips are already published. Add a correction to "
                                                   "next month instead.")
+    from compensation.services import compute_statement
     made = 0
     for sal in SalaryProfile.objects.select_related("staff__user").filter(staff__user__is_active=True):
+        # commission on money received this month, refreshed unless already approved
+        stmt = CommissionStatement.objects.filter(staff=sal.staff, year=year, month=month).first()
+        if stmt is None or stmt.status != CommissionStatement.Status.APPROVED:
+            compute_statement(sal.staff, year, month, save=True)
         data = build(sal, year, month)
         Payslip.objects.update_or_create(staff=sal.staff, year=year, month=month,
                                          defaults={**data, "generated_at": timezone.now()})
@@ -120,6 +149,8 @@ def publish(year, month, by):
     if not slips:
         raise BusinessError("nothing_to_publish", "Run payroll for this month first.")
     now = timezone.now()
+    CommissionStatement.objects.filter(year=year, month=month, staff__in=[p.staff_id for p in slips]) \
+        .update(status=CommissionStatement.Status.APPROVED)      # commission is locked with the payslips
     for p in slips:
         p.published_at = now
         p.save(update_fields=["published_at"])
@@ -136,11 +167,14 @@ def summary(year, month):
             "eis_employee", "eis_employer", "pcb", "hrd_levy"]
     tot = {k: ZERO for k in keys}
     rows = []
-    for p in Payslip.objects.select_related("staff__user").filter(year=year, month=month).order_by("staff__user__name"):
+    for p in Payslip.objects.select_related("staff__user", "staff__salary").filter(year=year, month=month).order_by("staff__user__name"):
         s = p.statutory or {}
         r = {"id": p.pk, "staff": p.staff_id, "name": p.staff.user.name, "staff_code": p.staff.user.staff_code,
              "gross": str(p.gross), "net": str(p.net), "deductions": str(p.deductions),
-             "employer_cost": str(p.employer_cost), "published": bool(p.published_at), "notes": s.get("notes", [])}
+             "employer_cost": str(p.employer_cost), "published": bool(p.published_at), "notes": s.get("notes", []),
+             "paid": bool(p.paid_at), "paid_on": p.paid_on, "paid_method": p.paid_method, "paid_ref": p.paid_ref,
+             "bank": getattr(getattr(p.staff, "salary", None), "bank_name", ""),
+             "account_last4": getattr(getattr(p.staff, "salary", None), "bank_account_last4", "")}
         for k in keys[2:]:
             r[k] = s.get(k, "0")
         rows.append(r)
@@ -150,5 +184,50 @@ def summary(year, month):
            "SOCSO + LINDUNG 24 Jam (PERKESO)": tot["socso_employee"] + tot["skbbk_employee"] + tot["socso_employer"],
            "EIS (PERKESO)": tot["eis_employee"] + tot["eis_employer"], "PCB (LHDN)": tot["pcb"],
            "HRD Corp levy": tot["hrd_levy"], "Net salaries to staff": tot["net"]}
-    return {"rows": rows, "totals": {k: str(v) for k, v in tot.items()},
+    paid_n = sum(1 for r in rows if r["paid"])
+    return {"rows": rows, "totals": {k: str(v) for k, v in tot.items()}, "paid_count": paid_n,
+            "unpaid_net": str(sum((D(r["net"]) for r in rows if not r["paid"]), ZERO)),
             "to_pay": {k: str(v) for k, v in pay.items()}}
+
+
+PAY_METHODS = {"BANK": "Bank transfer", "CASH": "Cash", "CHEQUE": "Cheque"}
+
+
+@transaction.atomic
+def mark_paid(year, month, by, *, ids=None, method="BANK", ref="", paid_on=None, undo=False):
+    """Record that salaries were paid (published payslips only), or undo it for a mistake. Staff are told."""
+    from core.notify import notify
+    qs = Payslip.objects.select_for_update().select_related("staff__user").filter(year=year, month=month)
+    if ids:
+        qs = qs.filter(pk__in=ids)
+    if undo:
+        slips = list(qs.filter(paid_at__isnull=False))
+        for p in slips:
+            p.paid_at = p.paid_on = p.paid_by = None
+            p.paid_method = p.paid_ref = ""
+            p.save(update_fields=["paid_at", "paid_on", "paid_by", "paid_method", "paid_ref"])
+        audit.log("payroll.unpaid", actor=by, entity="Payroll", entity_id=f"{year}-{month:02d}",
+                  after={"payslips": [p.staff.user.name for p in slips]})
+        return len(slips)
+    if method not in PAY_METHODS:
+        raise BusinessError("bad_method", "Choose how the salaries were paid")
+    if qs.filter(published_at__isnull=True).exists():
+        raise BusinessError("not_published", "Publish the payslips before marking them paid.")
+    slips = list(qs.filter(paid_at__isnull=True))
+    if not slips:
+        raise BusinessError("nothing_to_pay", "Those payslips are already marked paid.")
+    now, day = timezone.now(), paid_on or timezone.localdate()
+    for p in slips:
+        p.paid_at, p.paid_on, p.paid_method, p.paid_ref, p.paid_by = now, day, method, (ref or "")[:80], by
+        p.save(update_fields=["paid_at", "paid_on", "paid_method", "paid_ref", "paid_by"])
+        notify(p.staff.user, "payslip", f"Salary for {calendar.month_name[month]} {year} paid",
+               f"{currency_fmt(p.net)} by {PAY_METHODS[method].lower()} on {day:%d %b %Y}.")
+    audit.log("payroll.paid", actor=by, entity="Payroll", entity_id=f"{year}-{month:02d}",
+              after={"payslips": len(slips), "method": method, "ref": ref, "paid_on": str(day),
+                     "net": str(sum((p.net for p in slips), ZERO))})
+    return len(slips)
+
+
+def currency_fmt(v):
+    from core import currency
+    return currency.fmt(v)

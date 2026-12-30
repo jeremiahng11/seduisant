@@ -81,3 +81,35 @@ def test_payroll_run_publish_and_payslip(api, owner, cindy, accounts):
     assert c.get("/api/payroll/summary?year=2026&month=12&export=csv").status_code == 200
     # Finance without the Payroll group can't see any of it
     assert api(accounts).get("/api/payroll/summary?year=2026&month=12").status_code == 403
+
+
+def test_payroll_commission_unpaid_leave_and_paid(api, owner, cindy):
+    from compensation.models import CommissionStatement, Payslip, SalaryProfile
+    from workforce.models import LeaveRequest, LeaveType
+    sp = cindy.staff_profile
+    SalaryProfile.objects.update_or_create(staff=sp, defaults=dict(basic_salary=D("2600"), fixed_allowance=D("0"),
+                                                                   effective_from=date(2026, 1, 1), bank_name="Maybank",
+                                                                   bank_account_last4="4417"))
+    ul = LeaveType.objects.get_or_create(code="UL", defaults={"name": "Unpaid leave", "paid": False})[0]
+    LeaveType.objects.filter(pk=ul.pk).update(paid=False)
+    LeaveRequest.objects.create(staff=sp, leave_type=ul, starts=date(2026, 11, 3), ends=date(2026, 11, 4), days=2, status="APPROVED")
+    c = api(owner)
+    assert c.post("/api/payroll/run", {"year": 2026, "month": 11}, format="json").status_code == 200
+    # commission worked out by the run itself
+    assert CommissionStatement.objects.filter(staff=sp, year=2026, month=11).exists()
+    p = Payslip.objects.get(staff=sp, year=2026, month=11)
+    ul_line = next(x for x in p.lines if x["label"].startswith("Unpaid leave"))
+    assert D(ul_line["amount"]) == D("-200.00") and p.gross == D("2400.00")     # 2600 / 26 × 2 days
+    # can't be paid before it's published
+    pay = {"year": 2026, "month": 11, "method": "BANK", "ref": "MBB-BATCH-11", "paid_on": "2026-11-30"}
+    assert c.post("/api/payroll/mark-paid", pay, format="json").status_code == 400
+    c.post("/api/payroll/publish", {"year": 2026, "month": 11}, format="json")
+    assert CommissionStatement.objects.get(staff=sp, year=2026, month=11).status == "APPROVED"
+    r = c.post("/api/payroll/mark-paid", pay, format="json")
+    assert r.status_code == 200, r.data
+    row = next(x for x in r.data["rows"] if x["staff"] == sp.pk)
+    assert row["paid"] and row["paid_ref"] == "MBB-BATCH-11" and row["account_last4"] == "4417"
+    assert c.post("/api/payroll/mark-paid", pay, format="json").status_code == 400          # already paid
+    assert c.get("/api/payroll/summary?year=2026&month=11&export=csv&list=payment").status_code == 200
+    assert api(cindy).get("/api/payroll/payslips?mine=1").data["results"][0]["paid_on"] == "2026-11-30"
+    assert c.post("/api/payroll/mark-paid", {**pay, "undo": True}, format="json").data["paid_count"] == 0
