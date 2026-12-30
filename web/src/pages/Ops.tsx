@@ -2,7 +2,7 @@ import { AuditTools } from "./Extra";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, RefreshCw, Send } from "lucide-react";
-import { api, fmtDateTime, isoDate, list, rm } from "../api";
+import { api, fmtDateTime, list } from "../api";
 import { ROLE_LABEL, useAuth } from "../auth";
 import { Avatar, Badge, Drawer, ErrorText, Field, Modal, Page, Status, Toggle } from "../components/ui";
 
@@ -424,30 +424,6 @@ function LeaveEntitlementEditor({ staffId, value, onChange }: { staffId?: number
   );
 }
 
-/* ---------------- Reports ---------------- */
-export function Reports() {
-  const today = new Date();
-  const [from, setFrom] = useState(isoDate(new Date(today.getFullYear(), today.getMonth(), 1)));
-  const [to, setTo] = useState(isoDate(today));
-  const { data } = useQuery({ queryKey: ["report", from, to], queryFn: () => api(`/reports/sales?from=${from}&to=${to}`) });
-  return (
-    <Page title="Sales reports" sub="Sales only — no salary or commission amounts."
-      actions={<><Field label="From"><input type="date" className="input" value={from} onChange={(e) => setFrom(e.target.value)} /></Field><Field label="To"><input type="date" className="input" value={to} onChange={(e) => setTo(e.target.value)} /></Field></>}>
-      <div className="grid g4">
-        <div className="card kpi"><div className="l">Gross sales</div><div className="v">{rm(data?.gross)}</div></div>
-        <div className="card kpi"><div className="l">Refunds</div><div className="v">{rm(data?.refunded)}</div></div>
-        <div className="card kpi"><div className="l">Net sales</div><div className="v">{rm(data?.net)}</div></div>
-        <div className="card kpi"><div className="l">Paid via app</div><div className="v">{data?.app_share ?? 0}%</div></div>
-      </div>
-      <div className="grid g2" style={{ marginTop: 16 }}>
-        {[["By outlet", "by_outlet"], ["Top items", "by_item"]].map(([t, k]) => (
-          <div key={k} className="card flush"><div className="card-head"><h3>{t}</h3></div>
-            <table className="t"><tbody>{(data?.[k] || []).map((r: any) => <tr key={r.name}><td>{r.name}</td><td className="num">{r.qty ?? ""}</td><td className="num b">{rm(r.amount)}</td></tr>)}</tbody></table></div>
-        ))}
-      </div>
-    </Page>
-  );
-}
 
 function OutletForm({ o, onClose, hq = true }: { o: any; onClose: () => void; hq?: boolean }) {
   const [d, setD] = useState<any>({ code: "", name: "", address: "", phone: "", latitude: "", longitude: "", geofence_m: 60, is_active: true, visible_in_app: true, ...o, network_ips: (o.network_ips || []).join(", ") });

@@ -35,7 +35,7 @@ function useNav(): { label: string; items: Item[] }[] {
     ["/users", UserCog, "Users & Roles", ["users.manage"]],
     ["/access", ShieldCheck, "Access Control", ["users.manage"]],
     ["/stock", Boxes, "Stock", ["stock.manage", "reports.outlet", "reports.group", "catalog.manage"]],
-    ["/reports", ChartColumn, "Reports", ["reports.group", "reports.outlet"]],
+    ["/reports", ChartColumn, "Reports", ["reports.group", "reports.outlet", "stock.manage", "attendance.all", "attendance.outlet", "hr.approve_all", "hr.approve_outlet", "payroll.view", "audit.all", "audit.outlet", "einvoice.manage"]],
     ["/audit", History, "Audit Trail", ["audit.all", "audit.outlet"]],
     ["/import", Upload, "Import Data", ["settings.manage"]],
     ["/settings", Settings2, "Settings", ["settings.manage"]],

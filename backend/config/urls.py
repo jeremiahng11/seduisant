@@ -18,6 +18,7 @@ from sales import payments_api as pay
 from sales import shop_api as shop
 from core import passkeys
 from catalog import stock_api
+from reports import api as reports_api
 from core import push_api
 from core.storage import serve as serve_file
 from workforce import api as wf
@@ -108,6 +109,9 @@ api = [
     path("transactions", tx.transactions),
     path("dashboard", core.dashboard),
     path("reports/sales", core.sales_report),
+    path("reports", reports_api.catalogue),
+    path("reports/<slug:key>", reports_api.run_report),
+    path("reports/<slug:key>/export", reports_api.export_report),
     path("health", core.health),
     path("config", core.config),
     path("pins/today", core.pins_today),
