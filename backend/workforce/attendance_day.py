@@ -15,6 +15,15 @@ def _t(v, fallback):
         return fallback
 
 
+def fmt_mins(m):
+    """380 → "6h 20m", 45 → "45 min"."""
+    m = int(m or 0)
+    if m < 60:
+        return f"{m} min"
+    h, r = divmod(m, 60)
+    return f"{h}h {r}m" if r else f"{h}h"
+
+
 def rules():
     return {"selfie_required": str(conf.get("CLOCK_SELFIE_REQUIRED")).lower() in ("1", "true"),
             "late_grace": int(conf.get("ATTENDANCE_LATE_GRACE_MIN")), "early_grace": int(conf.get("ATTENDANCE_EARLY_GRACE_MIN")),

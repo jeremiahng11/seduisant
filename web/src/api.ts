@@ -112,3 +112,11 @@ export async function download(path: string, filename: string) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
+
+/** 380 → "6h 20m", 45 → "45 min", 120 → "2h". */
+export function fmtMins(m: number | string | null | undefined) {
+  const n = Math.round(Number(m) || 0);
+  if (n < 60) return `${n} min`;
+  const h = Math.floor(n / 60), r = n % 60;
+  return r ? `${h}h ${r}m` : `${h}h`;
+}
