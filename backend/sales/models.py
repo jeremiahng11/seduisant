@@ -35,6 +35,8 @@ class Invoice(models.Model):
     notes = models.CharField(max_length=500, blank=True, help_text="Shown on the invoice")
     sent_at = models.DateTimeField(null=True, blank=True, help_text="When it was sent to the client's app")
     payment_method = models.CharField(max_length=20, blank=True)
+    rounding = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal("0"),
+                                   help_text="Cents rounded at payment (e.g. -0.02 for cash); already in the total")
     einvoice = models.ForeignKey("sales.EInvoice", null=True, blank=True, on_delete=models.SET_NULL,
                                  related_name="invoices", help_text="LHDN e-Invoice this sale is reported in")
 
@@ -72,6 +74,9 @@ class InvoiceLine(models.Model):
                                        related_name="+")
     balance = models.ForeignKey("people.PackageBalance", null=True, blank=True, on_delete=models.SET_NULL,
                                 related_name="payment_lines", help_text="Payment towards this package's unpaid balance")
+    voucher = models.ForeignKey("catalog.DiscountVoucher", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    discount_amount = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
+                                          help_text="RM off each unit (discount in ringgit or a voucher)")
     product_set = models.ForeignKey("catalog.ProductSet", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
                                     help_text="This line is one product of a set promo")
     set_group = models.PositiveSmallIntegerField(null=True, blank=True, help_text="Lines of the same set on the invoice")

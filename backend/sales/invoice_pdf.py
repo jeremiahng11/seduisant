@@ -83,6 +83,8 @@ def render(inv):
             name += (f"<br/><font size=8 color='#6B7075'>{_money(l.list_price, cur)} less "
                      f"{l.discount_percent.normalize():f}% discount</font>")
         rows.append([Paragraph(name, base), str(l.qty), _money(l.unit_price, cur), _money(l.amount, cur)])
+    if inv.rounding:
+        rows.append(["", "", P("Rounding", right), P(_money(inv.rounding, cur), right)])
     rows.append(["", "", P("<b>Total</b>", right), P(f"<b>{_money(inv.total, cur)}</b>", right)])
     if inv.refunded:
         rows.append(["", "", Paragraph("Refunded", right), Paragraph(_money(inv.refunded, cur), right)])

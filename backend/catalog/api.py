@@ -708,3 +708,64 @@ def app_sets(request):
     qs = ProductSet.objects.filter(show_in_app=True).prefetch_related("items__product__images", "outlets")
     rows = [s for s in qs if s.is_live(out)]
     return Response(ProductSetSerializer(rows, many=True, context={"app": True}).data)
+
+
+# ---------------------------------------------------------------- discount vouchers (birthday RM 80, treatment up to RM 200…)
+class DiscountVoucherSerializer(serializers.ModelSerializer):
+    live = serializers.SerializerMethodField()
+    scope_label = serializers.CharField(source="get_scope_display", read_only=True)
+
+    class Meta:
+        from catalog.models import DiscountVoucher
+        model = DiscountVoucher
+        fields = ["id", "name", "amount", "up_to", "scope", "scope_label", "is_active", "starts", "ends", "live"]
+
+    def get_live(self, v):
+        return v.is_live()
+
+    def validate(self, d):
+        if "amount" in d and d["amount"] <= 0:
+            raise serializers.ValidationError({"amount": "Enter the amount off"})
+        s, e = d.get("starts", getattr(self.instance, "starts", None)), d.get("ends", getattr(self.instance, "ends", None))
+        if s and e and e < s:
+            raise serializers.ValidationError({"ends": "Ends before it starts"})
+        return d
+
+
+class DiscountVoucherViewSet(viewsets.ModelViewSet):
+    """Vouchers staff apply on invoice items. Staff read the live ones (?live=1); HQ / promotion managers set them up."""
+    serializer_class = DiscountVoucherSerializer
+    pagination_class = None
+
+    def get_permissions(self):
+        if self.action in ("list", "retrieve"):
+            return [HasCap.of("invoices.create", "sales.pos", "catalog.manage", "promo.manage")()]
+        return [HasCap.of("catalog.manage", "promo.manage")()]
+
+    def get_queryset(self):
+        from catalog.models import DiscountVoucher
+        qs = DiscountVoucher.objects.all()
+        if self.request.query_params.get("live"):
+            return [v for v in qs if v.is_live()]
+        return qs
+
+    def perform_create(self, ser):
+        v = ser.save()
+        audit.log("catalog.voucher_create", actor=self.request.user, entity="DiscountVoucher", entity_id=v.pk, after=ser.data)
+
+    def perform_update(self, ser):
+        before = DiscountVoucherSerializer(ser.instance).data
+        v = ser.save()
+        audit.log("catalog.voucher_update", actor=self.request.user, entity="DiscountVoucher", entity_id=v.pk, before=before,
+                  after=DiscountVoucherSerializer(v).data)
+
+    def perform_destroy(self, v):
+        from sales.models import InvoiceLine
+        before = DiscountVoucherSerializer(v).data
+        if InvoiceLine.objects.filter(voucher=v).exists():
+            v.is_active = False
+            v.save(update_fields=["is_active"])
+            audit.log("catalog.voucher_switch_off", actor=self.request.user, entity="DiscountVoucher", entity_id=v.pk, before=before)
+        else:
+            v.delete()
+            audit.log("catalog.voucher_delete", actor=self.request.user, entity="DiscountVoucher", entity_id=before["id"], before=before)

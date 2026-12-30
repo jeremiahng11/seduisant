@@ -24,7 +24,7 @@ class LineSerializer(serializers.ModelSerializer):
     class Meta:
         model = InvoiceLine
         fields = ["id", "item_type", "name", "description", "qty", "unit_price", "min_price", "max_price",
-                  "list_price", "discount_percent", "promo_campaign", "combo", "product_set", "set_group", "units", "price_status", "refunded", "credits"]
+                  "list_price", "discount_percent", "discount_amount", "voucher", "promo_campaign", "combo", "product_set", "set_group", "units", "price_status", "refunded", "credits"]
 
     def to_representation(self, line):
         d = super().to_representation(line)
@@ -52,7 +52,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
         model = Invoice
         fields = ["id", "code", "outlet", "outlet_name", "client", "client_name", "client_code", "appointment", "channel",
                   "status", "currency", "total", "refunded", "created_at", "paid_at", "due_date", "notes", "sent_at",
-                  "payment_method", "lines", "einvoice", "paid_online", "paid_amount", "balance", "refund_status",
+                  "payment_method", "rounding", "lines", "einvoice", "paid_online", "paid_amount", "balance", "refund_status",
                   "instalments_allowed", "payments"]
 
     paid_online = serializers.SerializerMethodField()
@@ -271,7 +271,7 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
     def pay(self, request, pk=None):
         d = request.data
         inv = services.record_payment(self.get_object(), d.get("method", "CARD"), d.get("amount"), d.get("ref", ""),
-                                      by=request.user, items=d.get("payments") or None)
+                                      by=request.user, items=d.get("payments") or None, rounding=d.get("rounding"))
         return Response(InvoiceSerializer(inv, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], permission_classes=[HasCap.of("refund.direct", "refund.with_pin")])
