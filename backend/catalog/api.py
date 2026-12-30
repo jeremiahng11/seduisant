@@ -29,6 +29,14 @@ class PricedSerializer(serializers.ModelSerializer):
             d.pop("normal_price", None)
         return d
 
+    def validate(self, d):
+        d = super().validate(d)
+        mode = d.get("service_points_mode", getattr(self.instance, "service_points_mode", "RM"))
+        pts = d.get("service_points", getattr(self.instance, "service_points", 0))
+        if mode == "PCT" and pts is not None and not (0 <= pts <= 100):
+            raise serializers.ValidationError({"service_points": "A percentage must be from 0 to 100"})
+        return d
+
     def validate_max_discount(self, v):
         if v is not None and not (0 <= v <= 100):
             raise serializers.ValidationError("Enter a % from 0 to 100, or leave it empty for the company limit")

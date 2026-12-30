@@ -220,7 +220,7 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
         standin_requested=standin_requested, notes=notes[:500])
     for svc, bal in services:
         AppointmentItem.objects.create(appointment=appt, service=svc, package_balance=bal,
-                                       price=Decimal("0") if bal else svc.normal_price, service_points=svc.service_points)
+                                       price=Decimal("0") if bal else svc.normal_price, service_points=svc.points())
     transaction.on_commit(bump_availability)
     audit.log("booking.create" if not is_staff else "booking.create_by_staff", actor=by, outlet=outlet,
               entity="Appointment", entity_id=appt.pk,
