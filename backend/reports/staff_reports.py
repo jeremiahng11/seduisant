@@ -52,6 +52,8 @@ def attendance(c):
             if (lr.staff_id, day) not in days and day.weekday() < 6:
                 days[(lr.staff_id, day)]["name"] = lr.staff.user.name
             day += timedelta(days=1)
+    from workforce import attendance_day as A
+    dd = A.days(list({k[0] for k in days}), c.d_from, c.d_to) if days else {}
     rows = []
     tz = timezone.get_current_timezone()
     for (sid, day), d in sorted(days.items(), key=lambda kv: (kv[1].get("name", ""), kv[0][1])):
@@ -68,10 +70,10 @@ def attendance(c):
                 start = None
         worked = round(((last - first).total_seconds() - brk) / 3600, 2) if first and last and last > first else None
         s = d["shift"]
-        late = None
-        if s and s.kind == "WORK" and s.start and first:
-            planned = timezone.make_aware(datetime.combine(day, s.start), tz)
-            late = max(int((first - planned).total_seconds() // 60), 0)
+        a = dd.get((sid, day)) or {}
+        late, early = a.get("late_min") or 0, a.get("early_min") or 0
+        excused = ", ".join(x for x, ok in (("late", a.get("late_excused")), ("early", a.get("early_excused"))) if ok)
+        rm_ = a.get("remark")
         status = leave.get((sid, day)) or (
             "Off" if s and s.kind == "OFF" else
             "Present" if first else ("Absent" if s and s.kind in ("WORK", "STAND_IN") and day < timezone.localdate() else
@@ -79,10 +81,13 @@ def attendance(c):
         rows.append({"date": day, "staff": d.get("name", ""), "outlet": d["outlet"],
                      "shift": f"{s.start:%H:%M}–{s.end:%H:%M}" if s and s.start and s.end else (s.get_kind_display() if s else ""),
                      "in": local(first).strftime("%H:%M") if first else "", "out": local(last).strftime("%H:%M") if last else "",
-                     "breaks": round(brk / 60) if brk else 0, "hours": worked, "late": late or 0, "status": status})
+                     "breaks": round(brk / 60) if brk else 0, "hours": worked, "late": late or 0, "early": early,
+                     "excused": excused, "remark": rm_.remark if rm_ else "", "status": status})
     return Table([Col("date", "Date", "date"), Col("staff", "Staff"), Col("outlet", "Outlet"), Col("shift", "Rostered"),
                   Col("in", "First in"), Col("out", "Last out"), Col("breaks", "Break mins", "int", True),
-                  Col("hours", "Hours worked", "num", True), Col("late", "Late (mins)", "int", True), Col("status", "Status")], rows)
+                  Col("hours", "Hours worked", "num", True), Col("late", "Late (mins)", "int", True),
+                  Col("early", "Left early (mins)", "int", True), Col("excused", "Excused"), Col("remark", "Manager's remark"),
+                  Col("status", "Status")], rows)
 
 
 @report("clock_events", "Staff & payroll", "Clock-In & Clock-Out Report", caps=HR, all_caps=HR_ALL, filters="dros",

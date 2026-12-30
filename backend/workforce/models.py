@@ -45,6 +45,21 @@ class ClockEvent(models.Model):
         indexes = [models.Index(fields=["staff", "at"]), models.Index(fields=["outlet", "at"])]
 
 
+class AttendanceRemark(models.Model):
+    """Outlet manager / admin note on a staff member's day, e.g. "came late — took her child to the clinic, agreed".
+    Ticking excused means the lateness or early leaving isn't counted against her."""
+    staff = models.ForeignKey("people.StaffProfile", on_delete=models.CASCADE, related_name="attendance_remarks")
+    date = models.DateField()
+    remark = models.CharField(max_length=300)
+    excuse_late = models.BooleanField(default=False)
+    excuse_early = models.BooleanField(default=False)
+    by = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")
+    at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("staff", "date")
+
+
 class AttendanceCorrection(models.Model):
     class Status(models.TextChoices):
         PENDING = "PENDING"
