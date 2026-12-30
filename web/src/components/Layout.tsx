@@ -1,11 +1,11 @@
 import { createContext, ReactNode, useContext, useEffect, useRef, useState } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Boxes, ScanLine,
   BadgeCheck, Bell, Briefcase, CalendarDays, CalendarRange, ChartColumn, Clock, Fingerprint, History, KeyRound,
   ArrowLeftRight, CalendarClock, LayoutDashboard, LogOut, Percent, Upload, Plane, Receipt, ReceiptText, Settings2, ShieldCheck,
-  Sparkles, Store, Tag, UserCog, Users, UsersRound, Wallet, FileCheck2, CreditCard } from "lucide-react";
+  Sparkles, Store, Tag, UserCog, Users, UsersRound, Wallet, FileCheck2, CreditCard, Menu as MenuIcon, Smartphone } from "lucide-react";
 import { api, fmtDateTime, list } from "../api";
 import { ROLE_LABEL, useAuth } from "../auth";
 import { Avatar, ErrorText, Field, Modal, PinInput } from "./ui";
@@ -186,13 +186,18 @@ function Notifications() {
 }
 
 export default function Layout() {
-  const { me, logout } = useAuth();
+  const { me, logout, can } = useAuth();
   const groups = useNav();
+  const [menu, setMenu] = useState(false);       // phones: the menu slides in from the left
+  const loc = useLocation();
+  useEffect(() => setMenu(false), [loc.pathname]);
   return (
     <PinProvider>
       <div className="shell">
-        <aside className="side">
+        {menu && <div className="side-backdrop" onClick={() => setMenu(false)} />}
+        <aside className={`side ${menu ? "open" : ""}`}>
           <img src="/logo-white.png" alt="Séduisant" className="logo" />
+          <NavLink to="/staff" className="nav" style={{ background: "rgba(216,180,138,.14)", color: "#D8B48A", marginBottom: 10 }}><Smartphone size={17} />Staff app · Clock in</NavLink>
           {groups.map((g) => (
             <div key={g.label} style={{ marginBottom: 10 }}>
               <div className="label">{g.label}</div>
@@ -211,7 +216,8 @@ export default function Layout() {
         </aside>
         <div className="main">
           <div className="top">
-            <span className="badge s-bronze"><Store size={13} />{me?.outlet_name || "All outlets"}</span>
+            <button className="btn sm menu-btn" onClick={() => setMenu(true)} aria-label="Menu"><MenuIcon size={18} /></button>
+            <span className="badge s-bronze"><Store size={13} />{me?.outlet_name || (can("bookings.all", "reports.group") ? "All outlets" : "No outlet set")}</span>
             <span className="grow" />
             <Notifications />
           </div>

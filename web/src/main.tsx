@@ -42,7 +42,7 @@ function Need({ caps, children }: { caps: string[]; children: React.ReactNode })
 
 function Home() {
   const { me } = useAuth();
-  return me?.role === "STAFF" ? <Navigate to="/me/day" replace /> : <Dashboard />;
+  return me?.role === "STAFF" ? <Navigate to={window.innerWidth < 760 ? "/staff" : "/me/day"} replace /> : <Dashboard />;
 }
 
 // the staff app (/staff) installs as its own app, opening straight on Clock in / out

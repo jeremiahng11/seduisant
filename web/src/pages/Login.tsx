@@ -29,7 +29,7 @@ export default function Login({ home }: { home?: string }) {
     localStorage.setItem("access", r.access);
     localStorage.setItem("refresh", r.refresh);
     setMe(r.user);
-    nav(home || (r.user.role === "STAFF" ? "/me/day" : "/"));
+    nav(home || (r.user.role === "STAFF" ? (window.innerWidth < 760 ? "/staff" : "/me/day") : "/"));
   };
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
