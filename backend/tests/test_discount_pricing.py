@@ -88,3 +88,65 @@ def test_zero_limit_means_no_discount(api, hq, frontdesk, jb, svc):
     r = _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_percent="0")
     assert r.status_code == 201 and r.data["lines"][0]["unit_price"] == str(s.max_price)
     assert api(hq).get(f"/api/services/{s.pk}").data["discount_cap"] == "0"
+
+
+@pytest.fixture
+def limit35(db):
+    from core.models import SystemSetting
+    for k in ("SERVICE", "PACKAGE", "PRODUCT"):
+        SystemSetting.objects.update_or_create(key=f"MAX_DISCOUNT_{k}", defaults={"value": "35"})
+    from django.core.cache import cache
+    cache.clear()
+
+
+def test_discount_in_ringgit_capped(api, frontdesk, jb, svc, limit35):
+    s = svc["FC-024"]
+    from catalog.models import Service
+    Service.objects.filter(pk=s.pk).update(max_price=D("288"))
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_amount="80")
+    assert r.status_code == 201, r.data
+    line = r.data["lines"][0]
+    assert line["unit_price"] == "208.00" and line["discount_amount"] == "80.00"
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_amount="120")          # 41.7% > 35%
+    assert r.status_code == 400 and r.data["code"] == "over_max_discount"
+
+
+def test_vouchers(api, owner, frontdesk, jb, svc, limit35):
+    s = svc["FC-024"]
+    from catalog.models import Service
+    Service.objects.filter(pk=s.pk).update(max_price=D("400"))
+    bday = api(owner).post("/api/vouchers", {"name": "Birthday voucher", "amount": "80", "scope": "ANY"}, format="json").data
+    tv = api(owner).post("/api/vouchers", {"name": "Treatment voucher", "amount": "200", "up_to": True, "scope": "SERVICE"}, format="json").data
+    assert api(frontdesk).post("/api/vouchers", {"name": "x", "amount": "1"}, format="json").status_code == 403
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, voucher_id=bday["id"])
+    assert r.status_code == 201, r.data
+    assert r.data["lines"][0]["unit_price"] == "320.00" and r.data["lines"][0]["voucher"] == bday["id"]
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, voucher_id=tv["id"], discount_amount="120")
+    assert r.data["lines"][0]["unit_price"] == "280.00"
+    assert _inv(api(frontdesk), jb, "SERVICE", s.pk, voucher_id=tv["id"], discount_amount="250").data["code"] == "voucher_too_much"
+    # RM 200 off RM 400 is 50%: above the 35% limit
+    assert _inv(api(frontdesk), jb, "SERVICE", s.pk, voucher_id=tv["id"], discount_amount="200").data["code"] == "over_max_discount"
+
+
+def test_rounding_at_payment(api, frontdesk, jb, svc, limit35):
+    s = svc["FC-024"]
+    from catalog.models import Service
+    Service.objects.filter(pk=s.pk).update(max_price=D("288"))
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_percent="30.12")
+    inv = r.data
+    total = D(inv["total"])
+    assert total == D("201.25")
+    r = api(frontdesk).post(f"/api/invoices/{inv['id']}/pay", {"method": "CASH", "amount": "201.25", "rounding": "-0.05"}, format="json")
+    assert r.status_code == 400                      # must pay the rounded amount
+    r = api(frontdesk).post(f"/api/invoices/{inv['id']}/pay", {"method": "CASH", "amount": "201.20", "rounding": "-0.05"}, format="json")
+    assert r.status_code == 200, r.data
+    assert r.data["status"] == "PAID" and r.data["total"] == "201.20" and r.data["rounding"] == "-0.05"
+
+
+def test_fixed_voucher_limited_to_cap(api, owner, frontdesk, jb, svc, limit35):
+    s = svc["FC-024"]
+    from catalog.models import Service
+    Service.objects.filter(pk=s.pk).update(max_price=D("100"))
+    v = api(owner).post("/api/vouchers", {"name": "Birthday voucher", "amount": "80"}, format="json").data
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, voucher_id=v["id"])
+    assert r.status_code == 201 and r.data["lines"][0]["unit_price"] == "65.00"      # 35% of RM 100

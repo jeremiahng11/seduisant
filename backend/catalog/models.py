@@ -92,6 +92,36 @@ class Product(PricedItem):
     is_backbar = models.BooleanField(default=False)
 
 
+class DiscountVoucher(models.Model):
+    """A voucher staff apply on an invoice item, e.g. Birthday voucher RM 80 off, Treatment voucher up to RM 200 off.
+    It never takes more off than the item's discount limit (e.g. 35%) unless management allows it."""
+
+    class Scope(models.TextChoices):
+        ANY = "ANY", "Any item"
+        SERVICE = "SERVICE", "Treatments"
+        PACKAGE = "PACKAGE", "Packages"
+        PRODUCT = "PRODUCT", "Products"
+
+    name = models.CharField(max_length=80)
+    amount = models.DecimalField(max_digits=10, decimal_places=2, help_text="RM off")
+    up_to = models.BooleanField(default=False, help_text="Staff enter any amount up to this (else exactly this)")
+    scope = models.CharField(max_length=8, choices=Scope.choices, default=Scope.ANY)
+    is_active = models.BooleanField(default=True)
+    starts = models.DateField(null=True, blank=True)
+    ends = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+    def is_live(self, on=None):
+        on = on or timezone.localdate()
+        return self.is_active and not (self.starts and on < self.starts) and not (self.ends and on > self.ends)
+
+
 class ProductSet(models.Model):
     """A set promo of different products at one price, e.g. Cleanser + Toner = RM 298, or A + B + C + D = RM 488."""
 

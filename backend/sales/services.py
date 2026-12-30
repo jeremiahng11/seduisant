@@ -59,13 +59,39 @@ def _discounted_price(kind, item, spec, by):
     if list_price <= 0:
         raise BusinessError("no_price", f"{item.name} has no price yet. Ask HQ to set its maximum price.")
     raw = spec.get("discount_percent")
+    amt_raw = spec.get("discount_amount")
+    voucher = None
+    if spec.get("voucher_id"):
+        from catalog.models import DiscountVoucher
+        voucher = DiscountVoucher.objects.filter(pk=spec["voucher_id"]).first()
+        if voucher is None or not voucher.is_live():
+            raise BusinessError("voucher_not_live", "That voucher isn't available")
+        if voucher.scope != "ANY" and voucher.scope != kind:
+            raise BusinessError("voucher_scope", f"{voucher.name} is for {voucher.get_scope_display().lower()} only")
+        if int(spec.get("qty", 1)) != 1:
+            raise BusinessError("voucher_qty", "A voucher is for one item: put other units on a separate line")
+        if not voucher.up_to or amt_raw in (None, ""):
+            amt_raw = voucher.amount
+            cap_amt = (list_price * disc.cap_for(kind, item) / Decimal("100")).quantize(disc.CENT, rounding="ROUND_DOWN")
+            if Decimal(str(amt_raw)) > cap_amt and not disc.can_exceed_cap(by):
+                amt_raw = cap_amt               # a fixed voucher never takes more than the discount limit
+        elif Decimal(str(amt_raw)) > voucher.amount:
+            raise BusinessError("voucher_too_much", f"{voucher.name} is up to {currency.fmt(voucher.amount)}")
     try:
-        if raw not in (None, ""):
+        if amt_raw not in (None, ""):          # discount in ringgit off each unit
+            amt = Decimal(str(amt_raw)).quantize(disc.CENT)
+            if amt < 0 or amt >= list_price:
+                raise BusinessError("bad_discount", f"The discount must be less than {currency.fmt(list_price)}")
+            price = list_price - amt
+            pct = disc.pct_off(list_price, price)
+        elif raw not in (None, ""):
             pct = Decimal(str(raw)).quantize(disc.CENT)
             price = disc.price_after(list_price, pct)
         else:
             price = Decimal(str(spec.get("unit_price") or list_price)).quantize(disc.CENT)
             pct = disc.pct_off(list_price, price)
+    except BusinessError:
+        raise
     except Exception:
         raise BusinessError("bad_discount", "Enter the discount as a number, e.g. 10 for 10%")
     if price > list_price:
@@ -80,7 +106,7 @@ def _discounted_price(kind, item, spec, by):
                              f"({currency.fmt(disc.price_after(list_price, cap))})") if cap > 0 else
                             f"No discount is allowed on {item.name}. It sells at {currency.fmt(list_price)}.",
                             extra={"max_discount": str(cap), "lowest_price": str(disc.price_after(list_price, cap))})
-    return price, pct
+    return price, pct, voucher
 
 
 def _credit(line, credits):
@@ -177,7 +203,7 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
         if not item.outlets.filter(pk=outlet.pk).exists():
             raise BusinessError("not_at_outlet", f"{item.name} is not sold at {outlet.name}")
         promo = PromoCampaign.objects.filter(pk=spec.get("promo_campaign_id")).first() if spec.get("promo_campaign_id") else None
-        combo = None
+        combo = voucher = None
         if spec.get("combo_id"):
             from catalog.models import ProductCombo
             combo = ProductCombo.objects.filter(pk=spec["combo_id"], product_id=item.pk if it == "PRODUCT" else None).first()
@@ -189,7 +215,7 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
         if combo is not None:
             price, status, pct = combo.price, InvoiceLine.PriceStatus.OK, Decimal("0")
         elif staff_pricing and disc.rule() == "DISCOUNT" and promo is None:
-            price, pct = _discounted_price(it, item, spec, by)
+            price, pct, voucher = _discounted_price(it, item, spec, by)
             status = InvoiceLine.PriceStatus.OK
         else:
             price = Decimal(str(spec.get("unit_price", item.normal_price)))
@@ -198,7 +224,8 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
         line = InvoiceLine.objects.create(invoice=inv, item_type=it, qty=int(spec.get("qty", 1)), unit_price=price,
                                           min_price=item.min_price, max_price=item.max_price, promo_campaign=promo,
                                           list_price=item.max_price * combo.units if combo else item.max_price,
-                                          discount_percent=pct, combo=combo,
+                                          discount_percent=pct, combo=combo, voucher=voucher,
+                                          discount_amount=(item.max_price - price) if voucher or spec.get("discount_amount") not in (None, "") else Decimal("0"),
                                           description=(f"{combo.title} · {combo.units} units" if combo else ""),
                                           price_status=status, **{ITEM_FIELD[it]: item})
         _credit(line, spec.get("credits") or [])
@@ -213,7 +240,8 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
     audit.log("invoice.create", actor=by, outlet=outlet, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "client": getattr(client, "code", None), "total": total, "status": inv.status,
                      "due_date": due_date, "lines": [{"type": l.item_type, "item": l.item.name, "qty": l.qty,
-                                                      "price": l.unit_price, "combo": l.combo_id, "set": l.product_set_id} for l in inv.lines.all()]})
+                                                      "price": l.unit_price, "combo": l.combo_id, "set": l.product_set_id,
+                                                      "voucher": l.voucher_id} for l in inv.lines.all()]})
     if needs_approval:
         from core.models import Role, User
         for u in User.objects.filter(role__in=[Role.OWNER, Role.HQ_ADMIN], is_active=True):
@@ -306,7 +334,7 @@ def _issue_packages(inv, by):
 
 
 @transaction.atomic
-def record_payment(inv, method, amount, provider_ref="", by=None, items=None):
+def record_payment(inv, method, amount, provider_ref="", by=None, items=None, rounding=None):
     """Money received for an invoice (at the outlet terminal, cash, DuitNow…). The full balance marks it paid;
     a smaller amount is an instalment, which only package-only invoices allow. `items` pays it with several
     payment types at once (e.g. part cash, part card): [{payment_type, amount, card_type, bank, ref, ...}]."""
@@ -322,6 +350,19 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None):
     if not parsed:
         raise BusinessError("bad_amount", "Enter the amount received")
     amount = sum((a for a, _ in parsed), Decimal("0"))
+    if rounding not in (None, "", 0, "0"):
+        try:
+            r = Decimal(str(rounding)).quantize(Decimal("0.01"))
+        except Exception:
+            raise BusinessError("bad_rounding", "Rounding must be a few sen, e.g. -0.02")
+        if r and inv.rounding:
+            raise BusinessError("bad_rounding", "This invoice was already rounded")
+        if abs(r) > Decimal("0.50"):
+            raise BusinessError("bad_rounding", "Rounding is for the cents only (up to RM 0.50)")
+        if r:
+            inv.total += r
+            inv.rounding = r
+            inv.save(update_fields=["total", "rounding"])
     remaining = inv.total - inv.paid_amount
     if amount > remaining:
         raise BusinessError("amount_mismatch", f"The balance to pay is {currency.fmt(remaining)}")

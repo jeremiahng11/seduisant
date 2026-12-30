@@ -265,7 +265,7 @@ def _tax(amount, cur, tax_type, reason=""):
 
 
 def build_invoice(*, code, issued, supplier, buyer, lines, currency="MYR", payment_method="", period=None,
-                  tax_type="06", tax_reason="", version="1.0"):
+                  tax_type="06", tax_reason="", version="1.0", rounding=Decimal("0")):
     """lines: [{id, description, qty, unit_price, amount, classification, unit}] — amounts are what the client paid.
     Séduisant isn't charging SST on these invoices, so tax is 0 with category 06 (not applicable) by default."""
     total = sum((Decimal(str(ln["amount"])) for ln in lines), Decimal("0"))
@@ -286,7 +286,8 @@ def build_invoice(*, code, issued, supplier, buyer, lines, currency="MYR", payme
     inv["TaxTotal"] = _tax(total, currency, tax_type, tax_reason)
     inv["LegalMonetaryTotal"] = [{
         "LineExtensionAmount": money(total, currency), "TaxExclusiveAmount": money(total, currency),
-        "TaxInclusiveAmount": money(total, currency), "PayableAmount": money(total, currency)}]
+        "TaxInclusiveAmount": money(total, currency), "PayableAmount": money(total + Decimal(str(rounding or 0)), currency),
+        **({"PayableRoundingAmount": money(Decimal(str(rounding)), currency)} if rounding else {})}]
     inv["InvoiceLine"] = []
     for ln in lines:
         amt = Decimal(str(ln["amount"]))

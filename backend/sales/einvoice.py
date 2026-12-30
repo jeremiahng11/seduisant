@@ -133,7 +133,7 @@ def issue_for_invoice(inv, buyer, by):
     doc_json = M.build_invoice(code=code, issued=issued, supplier=s, buyer=b, lines=lines, currency=inv.currency,
                                payment_method=inv.payment_method, tax_type=s.get("tax_type") or "06",
                                tax_reason=s.get("tax_reason") or "",
-                               version="1.1" if M.signing_enabled() else "1.0")
+                               version="1.1" if M.signing_enabled() else "1.0", rounding=inv.rounding)
     doc = EInvoice.objects.create(kind=EInvoice.Kind.INDIVIDUAL, code=code, env=M.env(), buyer=b,
                                   version="1.1" if M.signing_enabled() else "1.0",
                                   total=sum((l["amount"] for l in lines), Decimal("0")), line_count=len(lines),

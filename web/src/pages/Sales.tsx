@@ -169,6 +169,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const { data: products = [] } = useQuery(search("products", "PRODUCT"));
   const { data: packages = [] } = useQuery(search("packages", "PACKAGE"));
   const { data: promos = [] } = useQuery({ queryKey: ["promos"], queryFn: () => list("/promos").catch(() => []) });
+  const { data: vouchers = [] } = useQuery({ queryKey: ["vouchers", "live"], queryFn: () => api("/vouchers?live=1").catch(() => []) });
   const { data: staff = [] } = useQuery({ queryKey: ["staff", outlet], queryFn: () => list(`/staff?limit=200${outlet ? `&outlet=${outlet}` : ""}`) });
   const { data: sets = [] } = useQuery({ queryKey: ["live-sets", outlet], enabled: !!outlet,
     queryFn: () => api(`/product-sets?live=1&outlet=${outlet}`).catch(() => []) });
@@ -184,9 +185,15 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const combosFor = (it: any) => (it.combos || []).filter((c: any) => !c.outlets?.length || c.outlets.includes(Number(outlet)));
   const isDisc = (l: any) => discMode && l.it.t !== "CUSTOM" && l.it.t !== "SET" && !l.promo && !l.combo;
   const capOf = (l: any) => Number(l.it.discount_cap ?? 0);
-  const linePrice = (l: any) => l.it.t === "SET" ? Number(l.it.price) : l.combo ? Number(comboOf(l)?.price || 0) : isDisc(l) ? Math.round(Number(l.it.max_price) * (100 - Number(l.disc || 0))) / 100 : Number(l.price || 0);
-  const overCap = (l: any) => isDisc(l) && Number(l.disc || 0) > capOf(l);
-  const badDisc = (l: any) => isDisc(l) && (Number(l.disc || 0) < 0 || Number(l.disc || 0) >= 100 || (overCap(l) && !canExceed));
+  // a discount is entered as a %, as ringgit off (RM), as the price the client pays, or with a voucher
+  const hasAmt = (l: any) => l.discAmt !== undefined && l.discAmt !== "" && l.discAmt !== null;
+  const pctOf = (l: any) => hasAmt(l) ? (Number(l.discAmt) / Number(l.it.max_price)) * 100 : Number(l.disc || 0);
+  const linePrice = (l: any) => l.it.t === "SET" ? Number(l.it.price) : l.combo ? Number(comboOf(l)?.price || 0)
+    : isDisc(l) ? (hasAmt(l) ? Math.round((Number(l.it.max_price) - Number(l.discAmt)) * 100) / 100 : Math.round(Number(l.it.max_price) * (100 - Number(l.disc || 0))) / 100) : Number(l.price || 0);
+  const overCap = (l: any) => isDisc(l) && pctOf(l) > capOf(l) + 0.0001;
+  const voucherOf = (l: any) => (vouchers as any[]).find((v: any) => String(v.id) === String(l.voucher));
+  const badDisc = (l: any) => isDisc(l) && (pctOf(l) < 0 || pctOf(l) >= 100 || (overCap(l) && !canExceed)
+    || (!!voucherOf(l) && (Number(l.discAmt) > Number(voucherOf(l).amount) || l.qty !== 1)));
   const add = (it: any) => {
     setLines([...lines, { it: it.t === "PACKAGE" ? { ...it, name: `${it.name} (package)` } : it, price: discMode ? it.max_price : it.normal_price, disc: "0", qty: 1, promo: "", credits: saleCredits.length ? saleCredits : me?.staff_id ? [{ staff: String(me.staff_id), share: "100" }] : [], reason: "" }]);
     setIq("");
@@ -203,7 +210,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
         ? { item_type: "CUSTOM", description: l.description, unit_price: l.price, qty: l.qty }
         : l.combo ? { item_type: l.it.t, item_id: l.it.id, qty: l.qty, combo_id: Number(l.combo),
           credits: creditsBody(l) }
-        : { item_type: l.it.t, item_id: l.it.id, qty: l.qty, ...(isDisc(l) ? { discount_percent: l.disc || "0" } : { unit_price: l.promo && discMode && !l.priceTouched ? l.it.max_price : l.price }),
+        : { item_type: l.it.t, item_id: l.it.id, qty: l.qty, ...(isDisc(l) ? (l.voucher ? { voucher_id: Number(l.voucher), discount_amount: l.discAmt } : hasAmt(l) ? { discount_amount: l.discAmt } : { discount_percent: l.disc || "0" }) : { unit_price: l.promo && discMode && !l.priceTouched ? l.it.max_price : l.price }),
           promo_campaign_id: l.promo || undefined, reason: l.reason,
           credits: creditsBody(l) })) } });
       const r = booking && bk.date === isoDate(new Date()) ? await runPin("Same-day booking", go) : await go();
@@ -293,12 +300,25 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
                   : <div className="small muted">Allowed: {rm(l.it.min_price)} – {rm(l.it.max_price)} · normal {rm(l.it.normal_price)}</div>}
                 <div className="row">
                   {isDisc(l) ? <>
-                    <Field label="Discount %"><input className="input" type="number" min={0} max={canExceed ? 99 : capOf(l)} step="0.5" value={l.disc} onChange={(e) => upd(i, "disc", e.target.value)} style={{ width: 90 }} /></Field>
-                    <Field label={`Client pays (${CURRENCY.symbol})`}><input className="input" readOnly value={linePrice(l).toFixed(2)} style={{ width: 110 }} /></Field></>
+                    <Field label="Discount %"><input className="input" type="number" min={0} max={canExceed ? 99 : capOf(l)} step="0.5" disabled={!!l.voucher}
+                      value={hasAmt(l) ? String(Math.round(pctOf(l) * 100) / 100) : l.disc} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, disc: e.target.value, discAmt: "" } : x)))} style={{ width: 84 }} /></Field>
+                    <Field label={`Discount ${CURRENCY.symbol}`}><input className="input" type="number" min={0} step="0.01" disabled={!!voucherOf(l) && !voucherOf(l).up_to}
+                      value={hasAmt(l) ? l.discAmt : (Math.round(Number(l.it.max_price) * Number(l.disc || 0)) / 100).toFixed(2)} onChange={(e) => upd(i, "discAmt", e.target.value)} style={{ width: 96 }} /></Field>
+                    <Field label={`Client pays (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" disabled={!!voucherOf(l) && !voucherOf(l).up_to} value={linePrice(l).toFixed(2)}
+                      onChange={(e) => upd(i, "discAmt", String(Math.round((Number(l.it.max_price) - Number(e.target.value || 0)) * 100) / 100))} style={{ width: 110 }} /></Field></>
                     : <Field label={`Price (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={l.price} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, price: e.target.value, priceTouched: true } : x)))} /></Field>}
                   <Field label="Qty"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 70 }} /></Field>
                 </div>
                 <CreditSplit l={l} staff={staff} amount={linePrice(l) * l.qty} client={client} onChange={(c) => upd(i, "credits", c)} />
+                {isDisc(l) && vouchers.filter((v: any) => v.scope === "ANY" || v.scope === l.it.t).length > 0 && <Field label="Voucher">
+                  <select className="input" value={l.voucher || ""} onChange={(e) => {
+                    const v = (vouchers as any[]).find((x: any) => String(x.id) === e.target.value);
+                    setLines(lines.map((x, j) => (j === i ? { ...x, voucher: e.target.value, discAmt: v ? String(canExceed ? Math.min(Number(v.amount), Number(l.it.max_price) - 0.01) : Math.floor(Math.min(Number(v.amount), Number(l.it.max_price) * capOf(l) / 100) * 100) / 100) : "", disc: v ? x.disc : "0" } : x)));
+                  }}>
+                    <option value="">None</option>{vouchers.filter((v: any) => v.scope === "ANY" || v.scope === l.it.t).map((v: any) => <option key={v.id} value={v.id}>{v.name} · {v.up_to ? "up to " : ""}{rm(v.amount)} off</option>)}</select></Field>}
+                {voucherOf(l) && !voucherOf(l).up_to && Number(voucherOf(l).amount) > Number(l.discAmt || 0) && <div className="small muted">{voucherOf(l).name} is {rm(voucherOf(l).amount)}, limited to {capOf(l)}% ({rm(l.discAmt)}) on this item.</div>}
+                {voucherOf(l) && l.qty !== 1 && <div className="error">A voucher is for one item: set the quantity to 1 and add the others as a separate line.</div>}
+                {voucherOf(l) && Number(l.discAmt) > Number(voucherOf(l).amount) && <div className="error">{voucherOf(l).name} is up to {rm(voucherOf(l).amount)}.</div>}
                 <Field label="Promotion"><select className="input" value={l.promo} onChange={(e) => {
                   const pr = promos.find((p: any) => String(p.id) === e.target.value);
                   const f = ({ SERVICE: "service", PACKAGE: "package", PRODUCT: "product" } as any)[l.it.t];
@@ -404,12 +424,14 @@ export function Pricing() {
           <button className={tab === "packages" ? "on" : ""} onClick={() => setTab("packages")}>Packages</button>
           <button className={tab === "combos" ? "on" : ""} onClick={() => setTab("combos")}>Combo prices</button>
           <button className={tab === "sets" ? "on" : ""} onClick={() => setTab("sets")}>Set promos</button></>}
+        {can("catalog.manage", "promo.manage") && <button className={tab === "vouchers" ? "on" : ""} onClick={() => setTab("vouchers")}>Vouchers</button>}
         {can("pricing.approve") && <button className={tab === "approvals" ? "on" : ""} onClick={() => setTab("approvals")}>Below-minimum approvals</button>}
         {can("promo.manage") && <button className={tab === "promos" ? "on" : ""} onClick={() => setTab("promos")}>Promotions</button>}
       </div>
       {["services", "products", "packages"].includes(tab) && <PriceTable kind={tab} />}
       {tab === "combos" && <Combos />}
       {tab === "sets" && <ProductSets />}
+      {tab === "vouchers" && <Vouchers />}
       {tab === "approvals" && <Approvals />}
       {tab === "promos" && <Promos />}
     </Page>
@@ -783,6 +805,49 @@ function Promos() {
               : <button className="btn sm ghost" onClick={() => run(() => api(`/promos/${p.id}`, { method: "PATCH", body: { is_active: true } }))}>Switch on</button>}</div>}
         </div>
       ))}</div></div>
+  );
+}
+
+/* Vouchers staff apply on an invoice item: Birthday voucher RM 80, Treatment voucher up to RM 200… */
+function Vouchers() {
+  const qc = useQueryClient();
+  const { data = [] } = useQuery({ queryKey: ["vouchers", "all"], queryFn: () => api("/vouchers") });
+  const [err, setErr] = useState<any>(null);
+  const [form, setForm] = useState<any>(null);
+  const run = async (fn: () => Promise<any>) => { setErr(null); try { await fn(); qc.invalidateQueries({ queryKey: ["vouchers"] }); return true; } catch (e) { setErr(e); return false; } };
+  const save = async () => {
+    const body = { name: form.name, amount: form.amount, up_to: form.up_to, scope: form.scope, starts: form.starts || null, ends: form.ends || null, is_active: form.is_active };
+    if (await run(() => form.id ? api(`/vouchers/${form.id}`, { method: "PATCH", body }) : api("/vouchers", { body }))) setForm(null);
+  };
+  return (
+    <div className="col">
+      <ErrorText error={err} />
+      <span className="small muted">A voucher takes ringgit off one item on the invoice. It never takes more than the item's discount limit (e.g. 35%): a fixed voucher is reduced to the limit, and an "up to" amount above it is refused. HQ and the Owner may go beyond.</span>
+      {!form && <button className="btn p" style={{ alignSelf: "flex-start" }} onClick={() => setForm({ name: "", amount: "", up_to: false, scope: "ANY", starts: "", ends: "", is_active: true })}><Plus size={15} /> New voucher</button>}
+      {form && <div className="card col" style={{ gap: 10 }}>
+        <div className="row wrap" style={{ gap: 10, alignItems: "flex-end" }}>
+          <Field label="Name"><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Birthday voucher" style={{ width: 240 }} /></Field>
+          <Field label="Amount off (RM)"><input className="input" type="number" step="0.01" min={0.01} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} style={{ width: 120 }} /></Field>
+          <Field label="Staff give"><div className="tabs"><button type="button" className={!form.up_to ? "on" : ""} onClick={() => setForm({ ...form, up_to: false })}>Exactly this</button>
+            <button type="button" className={form.up_to ? "on" : ""} onClick={() => setForm({ ...form, up_to: true })}>Up to this</button></div></Field>
+          <Field label="For"><select className="input" value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>
+            <option value="ANY">Any item</option><option value="SERVICE">Treatments</option><option value="PACKAGE">Packages</option><option value="PRODUCT">Products</option></select></Field>
+          <Field label="Starts (optional)"><input className="input" type="date" value={form.starts || ""} onChange={(e) => setForm({ ...form, starts: e.target.value })} /></Field>
+          <Field label="Ends (optional)"><input className="input" type="date" value={form.ends || ""} onChange={(e) => setForm({ ...form, ends: e.target.value })} /></Field>
+        </div>
+        <div className="row" style={{ gap: 8 }}>
+          <button className="btn p" disabled={!form.name.trim() || !(Number(form.amount) > 0)} onClick={save}>Save voucher</button>
+          <button className="btn ghost" onClick={() => setForm(null)}>Cancel</button></div>
+      </div>}
+      <div className="card flush"><table className="t"><thead><tr><th>Voucher</th><th className="num">Off</th><th>For</th><th>Dates</th><th>Status</th><th /></tr></thead><tbody>
+        {data.map((v: any) => <tr key={v.id} style={{ opacity: v.is_active ? 1 : 0.55 }}><td className="b">{v.name}</td><td className="num">{v.up_to ? "up to " : ""}{rm(v.amount)}</td>
+          <td className="small">{v.scope_label}</td><td className="small">{v.starts || v.ends ? `${v.starts || "…"} → ${v.ends || "…"}` : "Always"}</td>
+          <td><Badge tone={v.live ? "green" : "grey"}>{v.live ? "Live" : v.is_active ? "Not running now" : "Off"}</Badge></td>
+          <td><div className="row" style={{ gap: 6 }}><button className="btn sm" onClick={() => setForm({ ...v, starts: v.starts || "", ends: v.ends || "" })}>Edit</button>
+            {v.is_active ? <button className="btn sm ghost" onClick={() => confirm(`Remove ${v.name}? (Switched off if it was already used.)`) && run(() => api(`/vouchers/${v.id}`, { method: "DELETE" }))}>Remove</button>
+              : <button className="btn sm ghost" onClick={() => run(() => api(`/vouchers/${v.id}`, { method: "PATCH", body: { is_active: true } }))}>Switch on</button>}</div></td></tr>)}
+        {!data.length && <tr><td className="empty" colSpan={6}>No vouchers yet</td></tr>}</tbody></table></div>
+    </div>
   );
 }
 
@@ -1243,7 +1308,13 @@ export function Clients() {
 
 /* Record a payment at the counter: pick how the client paid. */
 export function PayModal({ inv, onClose }: { inv: any; onClose: () => void }) {
-  const balance = Number(inv.balance ?? inv.total);
+  const due = Number(inv.balance ?? inv.total);
+  const [rounding, setRounding] = useState("");
+  const canRound = !Number(inv.rounding);
+  const r = canRound ? Math.round(Number(rounding || 0) * 100) / 100 : 0;
+  const balance = Math.round((due + r) * 100) / 100;
+  const to5 = Math.round((Math.round(due * 20) / 20 - due) * 100) / 100;      // nearest 5 sen (cash)
+  const setRound = (v: string) => { setRounding(v); const b = Math.round((due + (Number(v) || 0)) * 100) / 100; setLines((ls) => ls.length === 1 ? [{ ...ls[0], amount: b.toFixed(2) }] : ls); };
   const { types } = usePaymentSetup();
   const [lines, setLines] = useState<PayLine[]>([]);
   useEffect(() => { if (types.length && !lines.length) setLines([newLine(types, balance.toFixed(2))]); }, [types.length]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1255,13 +1326,17 @@ export function PayModal({ inv, onClose }: { inv: any; onClose: () => void }) {
     || (amount > balance ? `That's more than the ${rm(balance)} due` : partial && !inv.instalments_allowed ? `Payments must add up to ${rm(balance)} (instalments are for packages only)` : "");
   const pay = async () => {
     setErr(null); setBusy(true);
-    try { await api(`/invoices/${inv.id}/pay`, { body: { payments: toBody(lines) } }); onClose(); }
+    try { await api(`/invoices/${inv.id}/pay`, { body: { payments: toBody(lines), rounding: r || undefined } }); onClose(); }
     catch (e) { setErr(e); } finally { setBusy(false); }
   };
   return (
     <Modal title={`Take payment · ${inv.code}`} onClose={onClose}>
       <div className="muted small">{inv.client_name || "Walk-in"} · {Number(inv.paid_amount) > 0 ? `paid ${rm(inv.paid_amount)} so far · balance` : "amount due"}</div>
       <div style={{ fontSize: 28, fontWeight: 600 }}>{rm(balance)}</div>
+      {canRound && <div className="row" style={{ gap: 8, alignItems: "flex-end" }}>
+        <Field label="Rounding (RM)"><input className="input" type="number" step="0.01" min={-0.5} max={0.5} value={rounding} placeholder="0.00" onChange={(e) => setRound(e.target.value)} style={{ width: 100 }} /></Field>
+        {to5 !== 0 && <button type="button" className="btn ghost sm" onClick={() => setRound(to5.toFixed(2))}>Round to nearest 5 sen ({to5 > 0 ? "+" : ""}{to5.toFixed(2)})</button>}
+        {r !== 0 && <span className="small muted">{rm(due)} {r > 0 ? "+" : "−"} {rm(Math.abs(r))} rounding</span>}</div>}
       {inv.instalments_allowed && <span className="small muted">Packages can be paid in instalments: enter what she pays today.</span>}
       <PaymentLines lines={lines} onChange={setLines} balance={balance} />
       {partial && inv.instalments_allowed && !problem && <div className="note small">Instalment: sessions unlock in proportion to what's paid; free gifts are given once it's fully paid.</div>}
