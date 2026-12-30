@@ -163,6 +163,57 @@ def _assert_free(staff, start, end, exclude_id=None):
 # Create, pay, cancel, reschedule
 # =====================================================================
 @transaction.atomic
+def book_for_invoice(inv, therapist, start, end, by, pin=None, notes=""):
+    """Staff book a slot together with an invoice: the treatments (and package sessions) on the invoice, at a time
+    range they choose in 5-minute steps. The invoice is paid at the outlet, so the booking itself owes nothing."""
+    from sales.models import InvoiceLine
+    if inv.client is None:
+        raise BusinessError("client_required", "Choose the client to book for")
+    start, end = timezone.localtime(start), timezone.localtime(end)
+    if end <= start:
+        raise BusinessError("bad_time", "The end time must be after the start time")
+    if start.minute % 5 or end.minute % 5 or start.second or end.second:
+        raise BusinessError("bad_time", "Times go in 5-minute steps (e.g. 2:05, 2:10)")
+    if (end - start) > timedelta(hours=10):
+        raise BusinessError("bad_time", "A booking can't be longer than 10 hours")
+    if start <= timezone.now():
+        raise BusinessError("in_past", "That time has already passed")
+    outlet = inv.outlet
+    if not (by.has_cap("bookings.all") or (by.has_cap("bookings.outlet") and by.outlet_id == outlet.pk)
+            or by.has_cap("bookings.own")):
+        raise BusinessError("forbidden", "You cannot book at this outlet", 403)
+    same_day = start.date() == timezone.localdate()
+    if same_day:
+        pins.authorise(by, outlet.pk, pin, "bookings.all", "same_day_booking")
+    services_ = []
+    for l in inv.lines.select_related("service", "package__service"):
+        if l.item_type == InvoiceLine.ItemType.SERVICE:
+            services_ += [(l.service, l.unit_price)] * max(l.qty, 1)
+        elif l.item_type == InvoiceLine.ItemType.PACKAGE:
+            services_.append((l.package.service, Decimal("0")))       # first session of the package
+    if not services_:
+        raise BusinessError("nothing_to_book", "Add a treatment or package to the invoice to book a slot")
+    StaffProfile.objects.select_for_update().get(pk=therapist.pk)
+    _assert_free(therapist, start, end)
+    appt = Appointment.objects.create(
+        code=_code(), client=inv.client, outlet=outlet, therapist=therapist, start=start, end=end, status=S.CONFIRMED,
+        source=Appointment.Source.STAFF, created_by=by, same_day=same_day, amount_due=Decimal("0"),
+        notes=(notes or f"Booked with invoice {inv.code}")[:500])
+    for svc, price in services_:
+        AppointmentItem.objects.create(appointment=appt, service=svc, price=price, service_points=svc.points())
+    type(inv).objects.filter(pk=inv.pk).update(appointment=appt)
+    transaction.on_commit(bump_availability)
+    audit.log("booking.create_with_invoice", actor=by, outlet=outlet, entity="Appointment", entity_id=appt.pk,
+              after={"invoice": inv.code, "client": f"{inv.client.user.name} ({inv.client.code})",
+                     "services": [s.name for s, _ in services_], "beautician": therapist.user.name,
+                     "start": start, "end": end, "same_day": same_day},
+              pin_used=same_day and not by.has_cap("bookings.all"))
+    notify(inv.client.user, "booking_confirmed", "Booking confirmed",
+           f"{outlet.name} · {start:%a %d %b, %I:%M %p}–{end:%I:%M %p} with {therapist.user.name}", appointment=appt.pk)
+    notify_staff(appt, "booking_new", "New booking", exclude=by)
+    return appt
+
+@transaction.atomic
 def create_booking(*, client, outlet, therapist, start, items, by, pin=None, standin_requested=False, notes=""):
     """items: [{"service_id", "package_balance_id"?}]. Client bookings can never be same-day."""
     is_staff = by.role != Role.CLIENT

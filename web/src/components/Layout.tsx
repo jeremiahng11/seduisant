@@ -18,6 +18,7 @@ function useNav(): { label: string; items: Item[] }[] {
   const mgmt: Item[] = [
     ["/", LayoutDashboard, me?.outlet ? "Outlet Dashboard" : "Dashboard", ["reports.group", "reports.outlet", "bookings.all", "bookings.outlet"]],
     ["/appointments", CalendarDays, "Appointments", ["bookings.all", "bookings.outlet"], dash?.awaiting_payment],
+    ["/board", CalendarClock, "Today & Upcoming", ["bookings.all", "bookings.outlet", "bookings.own", "roster.view"]],
     ["/reviews", BadgeCheck, "Treatment Reviews", ["confirmations.review"], dash?.flagged_treatments],
     ["/pos", Receipt, can("bookings.all", "bookings.outlet", "reports.group") ? "Sales & Invoices" : "Invoices", ["sales.pos", "reports.group", "invoices.create"]],
     ["/transactions", ArrowLeftRight, "Transactions", ["bookings.all", "bookings.outlet", "reports.group"]],
