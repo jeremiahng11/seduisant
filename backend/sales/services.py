@@ -428,6 +428,12 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
         return inv
     inv.status, inv.paid_at = Invoice.Status.PAID, timezone.now()
     inv.save(update_fields=["status", "paid_at", "paid_amount", "payment_method"])
+    if inv.appointment_id:
+        # The booking this bill is for is paid too (no "Unpaid" left on the calendar, no second bill).
+        from bookings.models import Appointment
+        Appointment.objects.filter(pk=inv.appointment_id, paid_at__isnull=True).update(paid_at=inv.paid_at)
+        Appointment.objects.filter(pk=inv.appointment_id, status=Appointment.Status.AWAITING_PAYMENT) \
+            .update(status=Appointment.Status.CONFIRMED)
     _issue_packages(inv, by)
     if inv.channel == "APP" and inv.appointment_id is None and inv.client_id:
         _fulfil_app_shop(inv, by)
@@ -465,11 +471,75 @@ def _fulfil_app_shop(inv, by):
 # =====================================================================
 # Refunds: full or partial, only by HQ (direct) or with today's outlet PIN
 # =====================================================================
+def full_refund_lines(inv, back_in_stock=True):
+    """Everything not refunded yet: unused package sessions are taken back, products back in stock if asked.
+    Never more than the money actually received (a rounded-down invoice pays a few sen less than its lines)."""
+    from people.models import PackageBalance
+    left = inv.paid_amount - inv.refunded
+    out = []
+    for l in inv.lines.all().order_by("-pk"):
+        amt = min(l.amount - l.refunded, left)
+        if amt <= 0:
+            continue
+        spec = {"line_id": l.pk, "amount": amt}
+        if l.item_type == InvoiceLine.ItemType.PACKAGE:
+            spec["return_sessions"] = sum(b.sessions_left + b.sessions_locked
+                                          for b in PackageBalance.objects.filter(invoice_line=l))
+        elif l.item_type == InvoiceLine.ItemType.PRODUCT and back_in_stock and str(back_in_stock).lower() not in ("0", "false"):
+            spec["return_units"] = l.units - sum(r.return_units for r in l.refund_lines.all())
+        out.append(spec)
+        left -= amt
+    return out
+
+
+def _take_back_sessions(line, n, by):
+    """A refunded package: the sessions she no longer has (locked ones first, then usable ones)."""
+    from people.models import PackageBalance
+    bals = list(PackageBalance.objects.select_for_update().filter(invoice_line=line).order_by("pk"))
+    if n > sum(b.sessions_left + b.sessions_locked for b in bals):
+        raise BusinessError("bad_sessions", f"{line.item.name}: only "
+                            f"{sum(b.sessions_left + b.sessions_locked for b in bals)} unused sessions to take back")
+    for b in bals:
+        if not n:
+            break
+        lock = min(b.sessions_locked, n)
+        b.sessions_locked -= lock
+        n -= lock
+        use = min(b.sessions_left, n)
+        b.sessions_left -= use
+        n -= use
+        if lock or use:
+            b.save(update_fields=["sessions_locked", "sessions_left"])
+            SessionLedger.objects.create(balance=b, delta=-(lock + use), kind=SessionLedger.Kind.ADJUST, by=by)
+
+
+def _return_units(inv, line, n, by):
+    """Products refunded: not yet collected → no longer owed; taken home → back on the outlet's shelf."""
+    from catalog import stock
+    from sales.models import ProductOwed
+    done = sum(r.return_units for r in line.refund_lines.all())
+    if n > line.units - done:
+        raise BusinessError("bad_units", f"{line.item.name}: only {line.units - done} to return")
+    for o in ProductOwed.objects.select_for_update().filter(invoice=inv, product=line.product,
+                                                             status=ProductOwed.Status.ACTIVE, quantity__gt=0):
+        take = min(o.quantity, n)
+        o.quantity -= take
+        n -= take
+        if not o.quantity:
+            o.status = ProductOwed.Status.CANCELLED
+        o.save(update_fields=["quantity", "status"])
+        if not n:
+            return
+    if n:
+        stock.move(line.product, inv.outlet, n, stock.K.RETURN, by, reference=inv.code, note="Refund", invoice=inv)
+
+
 @transaction.atomic
 def refund(inv, by, *, lines, method, reason, pin=None):
-    """lines: [{line_id, amount, return_sessions}]. Commission reverses automatically (statements use net)."""
+    """lines: [{line_id, amount, return_sessions, return_units}]. Commission reverses automatically (statements
+    use net). Package sessions refunded are taken off her balance; products can go back into stock."""
     inv = Invoice.objects.select_for_update().get(pk=inv.pk)
-    if inv.status != Invoice.Status.PAID:
+    if inv.status == Invoice.Status.VOID or inv.paid_amount <= 0:
         raise BusinessError("not_paid", "Only paid invoices can be refunded")
     if not (by.has_cap("refund.direct") or by.has_cap("refund.with_pin")):
         raise BusinessError("forbidden", "You are not allowed to refund", 403)
@@ -477,6 +547,8 @@ def refund(inv, by, *, lines, method, reason, pin=None):
         raise BusinessError("reason_required", "A reason is required")
     if not by.has_cap("bookings.all") and by.outlet_id != inv.outlet_id:
         raise BusinessError("forbidden", "Refunds can only be made at the invoice's outlet", 403)
+    if not lines:
+        raise BusinessError("bad_amount", "Enter what to refund")
     how = pins.authorise(by, inv.outlet_id, pin, "refund.direct", "refund", "Invoice", inv.pk)
     total = Decimal("0")
     rf = Refund.objects.create(invoice=inv, amount=0, method=method, reason=reason[:200], authorised_by=by,
@@ -487,11 +559,18 @@ def refund(inv, by, *, lines, method, reason, pin=None):
         if amt <= 0 or amt > line.amount - line.refunded:
             raise BusinessError("bad_amount", f"Refund for line {line.pk} exceeds what was paid")
         sessions = int(spec.get("return_sessions") or 0)
-        RefundLine.objects.create(refund=rf, line=line, amount=amt, return_sessions=sessions)
+        units = int(spec.get("return_units") or 0)
+        if sessions and line.item_type == InvoiceLine.ItemType.PACKAGE:
+            _take_back_sessions(line, sessions, by)
+        if units and line.item_type == InvoiceLine.ItemType.PRODUCT and line.product_id:
+            _return_units(inv, line, units, by)
+        RefundLine.objects.create(refund=rf, line=line, amount=amt, return_sessions=sessions, return_units=units)
         InvoiceLine.objects.filter(pk=line.pk).update(refunded=F("refunded") + amt)
         total += amt
+    if total > inv.paid_amount - inv.refunded:
+        raise BusinessError("bad_amount", f"Only {currency.fmt(inv.paid_amount - inv.refunded)} was received and not refunded yet")
     rf.amount = total
-    rf.is_full = (inv.refunded + total) >= inv.total
+    rf.is_full = (inv.refunded + total) >= inv.paid_amount
     rf.save(update_fields=["amount", "is_full"])
     inv.refunded += total
     inv.save(update_fields=["refunded"])

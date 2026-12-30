@@ -367,7 +367,7 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
 
 
 @transaction.atomic
-def pay_booking(appt, by, method="FPX", provider_ref=""):
+def pay_booking(appt, by, method="FPX", provider_ref="", items=None, rounding=None):
     """Client pays (or staff records payment). Creates the invoice and confirms the slot."""
     from sales import services as sales
     appt = Appointment.objects.select_for_update().get(pk=appt.pk)
@@ -377,12 +377,18 @@ def pay_booking(appt, by, method="FPX", provider_ref=""):
         raise BusinessError("not_awaiting_payment", "This booking is not waiting for payment")
     if appt.payment_due_at and appt.payment_due_at < timezone.now() and appt.source == Appointment.Source.APP:
         raise BusinessError("hold_expired", "Your slot hold expired. Please choose the time again.", 410)
-    lines = [{"item_type": "SERVICE", "item_id": i.service_id, "qty": 1, "unit_price": i.price,
-              "credits": [{"staff_id": appt.doer.pk, "share": 100}]}
-             for i in appt.items.filter(package_balance__isnull=True)]
-    inv = sales.create_invoice(outlet=appt.outlet, client=appt.client, channel="APP" if by.role == Role.CLIENT else "POS",
-                               lines=lines, by=by, appointment=appt)
-    sales.mark_paid(inv, method, inv.total, provider_ref, by=by)
+    # An invoice already made for this booking (e.g. at the desk) is the one paid; never a second bill.
+    inv = appt.invoices.filter(status="UNPAID").order_by("pk").first()
+    if inv is None:
+        lines = [{"item_type": "SERVICE", "item_id": i.service_id, "qty": 1, "unit_price": i.price,
+                  "credits": [{"staff_id": appt.doer.pk, "share": 100}]}
+                 for i in appt.items.filter(package_balance__isnull=True)]
+        inv = sales.create_invoice(outlet=appt.outlet, client=appt.client, channel="APP" if by.role == Role.CLIENT else "POS",
+                                   lines=lines, by=by, appointment=appt)
+    due = inv.total - inv.paid_amount
+    if rounding not in (None, "", 0, "0") and not items:
+        due += Decimal(str(rounding))
+    sales.record_payment(inv, method, due, provider_ref, by=by, items=items, rounding=rounding)
     if unpaid_confirmed:
         appt.paid_at = timezone.now()
         appt.save(update_fields=["paid_at"])

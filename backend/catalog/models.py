@@ -232,6 +232,7 @@ class StockMovement(models.Model):
         CONSUME = "CONSUME", "Used in treatments (cabin)"
         SALE = "SALE", "Sold / handed to client"
         OPENING = "OPENING", "Opening balance"
+        RETURN = "RETURN", "Returned by client (refund)"
 
     product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name="movements")
     outlet = models.ForeignKey("core.Outlet", on_delete=models.PROTECT, related_name="+")

@@ -241,6 +241,7 @@ class RefundLine(models.Model):
     line = models.ForeignKey(InvoiceLine, on_delete=models.PROTECT, related_name="refund_lines")
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     return_sessions = models.PositiveSmallIntegerField(default=0)
+    return_units = models.PositiveIntegerField(default=0, help_text="Product units back in stock / no longer owed")
 
 
 class ProductOwed(models.Model):
