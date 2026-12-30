@@ -90,6 +90,38 @@ def scan(request):
 
 
 @api_view(["GET"])
+@permission_classes([IsInternal])
+def my_attendance(request):
+    """A staff member's own clocks: now (in / out since when), today's clocks and her last ?days= days (default 14)."""
+    from datetime import timedelta
+    from workforce import attendance_day as A
+    sp = getattr(request.user, "staff_profile", None)
+    if sp is None:
+        raise BusinessError("not_staff", "Only staff clock in")
+    try:
+        n = max(1, min(int(request.query_params.get("days") or 14), 62))
+    except ValueError:
+        n = 14
+    today = timezone.localdate()
+    dd = A.days([sp.pk], today - timedelta(days=n - 1), today)
+    t = dd.get((sp.pk, today))
+    evs = [{"kind": e.kind, "at": e.at, "outlet": e.outlet.name, "result": e.result}
+           for e in ClockEvent.objects.filter(staff=sp, at__date=today).select_related("outlet").order_by("at")]
+    last = next((e for e in reversed(evs) if e["result"] in ("ACCEPTED", "CORRECTED")), None)
+    history = [A.as_json(d) for (sid, day), d in sorted(dd.items(), key=lambda kv: kv[0][1], reverse=True)
+               if d["events"] or d["leave"] or (d["shift"] is not None and day < today)]
+    for h, d in zip(history, [d for (sid, day), d in sorted(dd.items(), key=lambda kv: kv[0][1], reverse=True)
+                               if d["events"] or d["leave"] or (d["shift"] is not None and day < today)]):
+        ins = [e.at for e in d["events"] if e.kind == "IN"]
+        outs = [e.at for e in d["events"] if e.kind == "OUT"]
+        h["hours"] = round((max(outs) - min(ins)).total_seconds() / 3600, 2) if ins and outs and max(outs) > min(ins) else None
+        h["clocks"] = len(d["events"])
+    return Response({"in_now": bool(last and last["kind"] in ("IN", "BREAK_END", "BREAK_START")),
+                     "on_break": bool(last and last["kind"] == "BREAK_START"), "last": last, "today": evs,
+                     "next": services.next_kind(sp), "today_summary": A.as_json(t) if t else None, "history": history})
+
+
+@api_view(["GET"])
 @permission_classes([HasCap.of("attendance.outlet", "attendance.all")])
 def attendance_day_view(request):
     """Each staff member's day at an outlet: in / out, late, left early, leave, remark. ?date=&outlet="""

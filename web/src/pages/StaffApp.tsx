@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, CalendarPlus, Camera, CheckCircle2, ChevronRight, Clock as ClockIcon, FileText, LayoutGrid, LogOut, Menu, Plane, QrCode, Receipt, ScanLine, ShoppingBag, XCircle } from "lucide-react";
 import { api, fmtTime, list } from "../api";
 import { NewBooking } from "./Appointments";
@@ -92,6 +92,8 @@ const KIND: Record<string, string> = { IN: "Clocked in", OUT: "Clocked out", BRE
 
 /* Clock in / out: scan the front-desk QR yourself (location, Wi-Fi, registered phone, selfie), or show your code. */
 export function StaffClock() {
+  const qc = useQueryClient();
+  const { data: mine } = useQuery({ queryKey: ["my-attendance"], queryFn: () => api("/attendance/mine?days=14"), refetchInterval: 30000 });
   const [mode, setMode] = useState<"scan" | "code">("scan");
   const [qr, setQr] = useState("");
   const [scanning, setScanning] = useState(false);
@@ -109,11 +111,25 @@ export function StaffClock() {
     f.append("kind", kind); f.append("qr", qr);
     if (pos) { f.append("lat", String(pos.coords.latitude)); f.append("lng", String(pos.coords.longitude)); f.append("accuracy", String(pos.coords.accuracy)); }
     if (selfie) f.append("selfie", selfie);
-    try { setResult(await api("/attendance/clock", { form: f })); setQr(""); setSelfie(null); }
+    try { setResult(await api("/attendance/clock", { form: f })); setQr(""); setSelfie(null); qc.invalidateQueries({ queryKey: ["my-attendance"] }); }
     catch (e: any) { if (e.data?.checks) setResult(e.data); else setErr(e); } finally { setBusy(false); }
   };
+  const next = mine?.next;
   return (
     <div className="col" style={{ gap: 12 }}>
+      {mine && <div className="card row" style={{ gap: 12, background: mine.in_now ? "#E3F2EA" : "#fff", border: "1px solid #E6DCD5" }}>
+        <div style={{ width: 12, height: 12, borderRadius: 6, background: mine.on_break ? "#C8861C" : mine.in_now ? "#3E8E6A" : "#B9C1C6" }} />
+        <div className="grow">
+          <div className="b" style={{ fontSize: 17 }}>{mine.on_break ? "On a break" : mine.in_now ? "You're clocked in" : mine.last ? "You're clocked out" : "Not clocked in today"}</div>
+          <div className="small muted">{mine.last ? `${KIND[mine.last.kind] || mine.last.kind} at ${fmtTime(mine.last.at)} · ${mine.last.outlet}` : "Scan the front-desk QR or show your code to start your day."}</div>
+          {mine.today_summary?.late_min > 0 && <div className="small" style={{ color: "#A4452C" }}>Late {mine.today_summary.late_min} min (shift {mine.today_summary.planned}){mine.today_summary.late_excused ? " — excused" : ""}</div>}
+        </div>
+      </div>}
+      {mine?.today?.length > 0 && <div className="card col" style={{ gap: 4 }}>
+        <b className="small">Today</b>
+        {mine.today.map((e: any, i: number) => <div key={i} className="row small"><span style={{ width: 52 }} className="b">{fmtTime(e.at)}</span>
+          <span className="grow">{KIND[e.kind] || e.kind}{e.result === "BLOCKED" ? " — not recorded" : ""}</span><span className="muted">{e.outlet}</span></div>)}
+      </div>}
       <div className="tabs"><button className={mode === "scan" ? "on" : ""} onClick={() => setMode("scan")}>Scan front-desk QR</button>
         <button className={mode === "code" ? "on" : ""} onClick={() => setMode("code")}>Show my code</button></div>
       {mode === "code" ? <MyClockCode /> : <>
@@ -134,11 +150,21 @@ export function StaffClock() {
             <input type="file" accept="image/*" capture="user" style={{ display: "none" }} onChange={(e) => setSelfie(e.target.files?.[0] || null)} /></label>
           <ErrorText error={err} />
           <button className="btn p" style={{ justifyContent: "center", padding: 16, fontSize: 17 }} disabled={!qr || !selfie || busy} onClick={() => submit()}>
-            {busy ? "Recording…" : "Clock in / out"}</button>
+            {busy ? "Recording…" : next === "OUT" ? "Clock out" : next === "BREAK_END" ? "End break" : "Clock in"}</button>
           <span className="small muted">The first clock of the day clocks you in, the next clocks you out. Clocked out by mistake? Do it again to clock back in.
             Works inside the outlet, on the outlet Wi-Fi, with your registered phone.</span>
         </div>
       </>}
+      {mine?.history?.length > 0 && <div className="card flush">
+        <div className="card-head"><h3>My last 14 days</h3></div>
+        <table className="t"><thead><tr><th>Day</th><th>In</th><th>Out</th><th className="num">Hours</th><th /></tr></thead><tbody>
+          {mine.history.map((h: any) => <tr key={h.date}>
+            <td className="small b">{new Date(h.date + "T00:00:00").toLocaleDateString("en-MY", { weekday: "short", day: "numeric", month: "short" })}</td>
+            <td>{h.first_in || "—"}</td><td>{h.last_out || (h.first_in ? (h.date < new Date().toLocaleDateString("en-CA") ? <span className="small" style={{ color: "#A4452C" }}>no clock-out</span> : <span className="small muted">still in</span>) : "—")}</td>
+            <td className="num">{h.hours ?? ""}</td>
+            <td className="small">{h.leave ? <span className="badge s-blue">{h.leave}</span> : h.flags.length ? h.flags.map((f: string) => <div key={f} style={{ color: f.includes("excused") ? "#6B747A" : "#A4452C" }}>{f.startsWith("Late") ? f.replace("Late", `Late ${h.late_min}m`) : f.replace("Left early", `Left ${h.early_min}m early`)}</div>) : h.first_in ? <span style={{ color: "#3E8E6A" }}>On time</span> : h.rostered ? <span style={{ color: "#A4452C" }}>Absent</span> : ""}
+              {h.remark && <div className="muted">“{h.remark.text}”</div>}</td></tr>)}
+        </tbody></table></div>}
     </div>
   );
 }

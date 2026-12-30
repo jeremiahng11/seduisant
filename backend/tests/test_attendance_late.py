@@ -50,3 +50,15 @@ def test_scan_toggles_in_out_in(api, manager, cindy, jb):
     assert next_kind(sp) == "OUT"
     _ev(sp, jb, "OUT", today, 0, 2)
     assert next_kind(sp) == "IN"          # an accidental clock-out: the next scan clocks her in again
+
+
+def test_my_attendance(api, cindy, jb):
+    sp = cindy.staff_profile
+    today = timezone.localdate()
+    _ev(sp, jb, "IN", today - timedelta(days=1), 10, 2)
+    _ev(sp, jb, "OUT", today - timedelta(days=1), 19, 1)
+    _ev(sp, jb, "IN", today, 0, 1)
+    r = api(cindy).get("/api/attendance/mine").data
+    assert r["in_now"] is True and r["next"] == "OUT" and r["today"][0]["kind"] == "IN"
+    y = next(h for h in r["history"] if h["date"] == (today - timedelta(days=1)).isoformat())
+    assert (y["first_in"], y["last_out"], y["hours"]) == ("10:02", "19:01", 8.98)
