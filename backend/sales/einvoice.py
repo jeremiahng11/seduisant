@@ -148,8 +148,15 @@ def month_range(year, month):
     return date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
 
 
-def consolidation_candidates(year, month, with_big=False):
-    start, end = month_range(year, month)
+def week_range(day):
+    """Monday–Sunday week containing `day`, clipped to its month (a consolidated e-Invoice never spans two months)."""
+    start = max(day - timedelta(days=day.weekday()), day.replace(day=1))
+    end = min(day - timedelta(days=day.weekday()) + timedelta(days=6),
+              date(day.year, day.month, calendar.monthrange(day.year, day.month)[1]))
+    return start, end
+
+
+def consolidation_candidates(start, end, with_big=False):
     qs = (Invoice.objects.filter(status=Invoice.Status.PAID, paid_at__date__gte=start, paid_at__date__lte=end)
           .exclude(einvoice__status__in=OPEN).order_by("paid_at", "pk"))
     out, big = [], []
@@ -162,14 +169,14 @@ def consolidation_candidates(year, month, with_big=False):
     return (out, big) if with_big else out
 
 
-def consolidation_preview(year, month):
-    start, end = month_range(year, month)
-    cands, big = consolidation_candidates(year, month, with_big=True)
+def consolidation_preview(start, end):
+    cands, big = consolidation_candidates(start, end, with_big=True)
     done = EInvoice.objects.filter(kind=EInvoice.Kind.CONSOLIDATED, period_start=start, status__in=OPEN)
     deadline = end + timedelta(days=7)
-    return {"year": year, "month": month, "count": len(cands), "total": str(sum((n for _, n in cands), Decimal("0"))),
+    return {"start": start.isoformat(), "end": end.isoformat(), "year": start.year, "month": start.month,
+            "weekly": (start, end) != month_range(start.year, start.month), "count": len(cands), "total": str(sum((n for _, n in cands), Decimal("0"))),
             "document_count": (len(cands) + CHUNK - 1) // CHUNK, "already_sent": done.count(),
-            "deadline": deadline.isoformat(), "month_over": timezone.localdate() > end,
+            "deadline": deadline.isoformat(), "month_over": timezone.localdate() > end, "period_over": timezone.localdate() > end,
             "over_limit": [{"id": i.pk, "code": i.code, "client": i.client.user.name if i.client_id else "Walk-in",
                             "total": str(i.total)} for i in big],
             "individual": Invoice.objects.filter(status=Invoice.Status.PAID, paid_at__date__gte=start,
@@ -177,21 +184,21 @@ def consolidation_preview(year, month):
                                                  einvoice__status__in=OPEN).count()}
 
 
-def consolidate(year, month, by):
-    """Send the monthly consolidated e-Invoice(s) for every paid sale not yet reported."""
+def consolidate(start, end, by):
+    """Send the consolidated e-Invoice(s) — for a month or a week — for every paid sale not yet reported."""
     _ready()
-    start, end = month_range(year, month)
     if timezone.localdate() <= end:
-        raise BusinessError("month_not_over", "The consolidated e-Invoice is sent after the month ends")
-    cands = consolidation_candidates(year, month)
+        raise BusinessError("month_not_over", "The consolidated e-Invoice is sent after the period ends")
+    cands = consolidation_candidates(start, end)
     if not cands:
-        raise BusinessError("nothing_to_report", "Every paid sale in this month is already in an e-Invoice")
+        raise BusinessError("nothing_to_report", "Every paid sale in this period is already in an e-Invoice")
+    weekly = (start, end) != month_range(start.year, start.month)
     s = supplier()
     general = {"name": "General Public", "tin": M.GENERAL_PUBLIC_TIN, "id_type": "BRN", "id_value": "NA",
                "phone": "NA", "address": {"line1": "NA", "city": "NA", "state": "17", "country": "MYS"}}
     signed = M.signing_enabled()
     docs = []
-    base = f"CON-{year}{month:02d}"
+    base = f"CON-{start:%Y%m%d}" if weekly else f"CON-{start:%Y%m}"
     n0 = EInvoice.objects.filter(code__startswith=base).count()
     for i in range(0, len(cands), CHUNK):
         chunk = cands[i:i + CHUNK]
@@ -209,7 +216,8 @@ def consolidate(year, month, by):
                                           document=M.document_text(doc_json, sign=signed), created_by=by)
             Invoice.objects.filter(pk__in=[inv.pk for inv, _ in chunk]).update(einvoice=doc)
         audit.log("einvoice.consolidate", actor=by, entity="EInvoice", entity_id=doc.pk,
-                  after={"code": code, "month": f"{year}-{month:02d}", "receipts": len(chunk), "total": str(doc.total)})
+                  after={"code": code, "period": f"{start} – {end}", "weekly": weekly, "receipts": len(chunk),
+                         "total": str(doc.total)})
         docs.append(submit(doc, wait=False))
     for d in docs:
         if d.status == EInvoice.Status.SUBMITTED:

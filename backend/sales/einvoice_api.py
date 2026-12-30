@@ -133,8 +133,18 @@ def einvoice_company(request):
 @api_view(["GET", "POST"])
 @permission_classes([HasCap.of("einvoice.manage")])
 def einvoice_consolidate(request):
-    y, m = _ym(request)
+    """?year=&month= for the month, or ?week=YYYY-MM-DD for that week (Monday–Sunday, within its month)."""
+    wk = request.data.get("week") or request.query_params.get("week")
+    if wk:
+        from datetime import date as _date
+        try:
+            start, end = E.week_range(_date.fromisoformat(str(wk)[:10]))
+        except ValueError:
+            raise BusinessError("bad_week", "Choose a day in the week")
+    else:
+        y, m = _ym(request)
+        start, end = E.month_range(y, m)
     if request.method == "GET":
-        return Response(E.consolidation_preview(y, m))
-    docs = E.consolidate(y, m, request.user)
-    return Response({"documents": EInvoiceSerializer(docs, many=True).data, **E.consolidation_preview(y, m)})
+        return Response(E.consolidation_preview(start, end))
+    docs = E.consolidate(start, end, request.user)
+    return Response({"documents": EInvoiceSerializer(docs, many=True).data, **E.consolidation_preview(start, end)})

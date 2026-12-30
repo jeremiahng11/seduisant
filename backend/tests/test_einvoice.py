@@ -239,4 +239,27 @@ def test_sales_above_rm10k_are_left_out_of_consolidation(api, lhdn, accounts, fr
     Invoice.objects.filter(pk=big.pk).update(total=Decimal("12000.00"))
     prev = api(accounts).get(f"/api/einvoice/consolidate?year={last.year}&month={last.month}").data
     assert [x["code"] for x in prev["over_limit"]] == [big.code]
-    assert big.pk not in [i.pk for i, _ in E.consolidation_candidates(last.year, last.month)]
+    assert big.pk not in [i.pk for i, _ in E.consolidation_candidates(*E.month_range(last.year, last.month))]
+
+
+def test_weekly_consolidated(api, lhdn, accounts, frontdesk, tess, jb, svc):
+    from sales import einvoice as E
+    last = (timezone.localdate().replace(day=1) - timedelta(days=1))
+    day = last.replace(day=15)
+    start, end = E.week_range(day)
+    assert start.weekday() == 0 or start.day == 1
+    assert end.month == day.month and (end - start).days <= 6
+    when = timezone.make_aware(timezone.datetime(day.year, day.month, day.day, 12, 0))
+    a = _paid(frontdesk, tess, jb, svc, "120.00", when)
+    outside = _paid(frontdesk, tess, jb, svc, "90.00", when - timedelta(days=8))
+    cl = api(accounts)
+    prev = cl.get(f"/api/einvoice/consolidate?week={day.isoformat()}").data
+    assert prev["weekly"] and prev["start"] == start.isoformat() and prev["period_over"]
+    r = cl.post("/api/einvoice/consolidate", {"week": day.isoformat()}, format="json")
+    assert r.status_code == 200, r.content
+    a.refresh_from_db(); outside.refresh_from_db()
+    assert a.einvoice and a.einvoice.code.startswith(f"CON-{start:%Y%m%d}")
+    assert outside.einvoice is None or outside.einvoice.period_start != start
+    # the month's consolidation then only picks up what the weeks didn't
+    m = cl.get(f"/api/einvoice/consolidate?year={day.year}&month={day.month}").data
+    assert not m["weekly"]

@@ -43,7 +43,7 @@ export function Pos() {
               : i.status === "UNPAID" && Number(i.paid_amount) > 0 ? <Badge tone="amber">partly paid</Badge>
               : <Badge tone={tone(i.status)}>{i.status === "UNPAID" ? "awaiting payment" : i.status === "VOID" ? "cancelled" : i.status.replace("_", " ").toLowerCase()}</Badge>}
               {i.status === "UNPAID" && Number(i.paid_amount) > 0 && <div className="small muted">paid {rm(i.paid_amount)} · balance {rm(i.balance)}</div>}
-              {i.einvoice && <div className="small" style={{ marginTop: 4 }}>e-Invoice{i.einvoice.kind === "CONSOLIDATED" ? " (monthly)" : ""} <EStatus s={i.einvoice.status} /></div>}</td>
+              {i.einvoice && <div className="small" style={{ marginTop: 4 }}>e-Invoice{i.einvoice.kind === "CONSOLIDATED" ? " (consolidated)" : ""} <EStatus s={i.einvoice.status} /></div>}</td>
             <td><div className="row" style={{ gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
               <button className="btn sm" title="Download PDF" onClick={() => download(`/invoices/${i.id}/pdf`, `Seduisant_${i.code}.pdf`).catch(setErr)}><Download size={14} />PDF</button>
               {i.client && ["UNPAID", "PAID"].includes(i.status) && can("invoices.create", "sales.pos") && <button className="btn sm" onClick={() => send(i)}><Send size={14} />{i.sent_at ? "Resend" : "Send"}</button>}
