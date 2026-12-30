@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, FileText, ImagePlus, Plus, Send, Trash2 } from "lucide-react";
 import { CURRENCY, api, download, fmtDateTime, isoDate, list, rm } from "../api";
@@ -15,7 +15,11 @@ export function Pos() {
   const [refund, setRefund] = useState<any>(null);
   const [filter, setFilter] = useState("");
   const [err, setErr] = useState<any>(null);
-  const { data = [] } = useQuery({ queryKey: ["invoices", filter], queryFn: () => list(`/invoices?limit=200${filter ? `&status=${filter}` : ""}`) });
+  const [q, setQ] = useState("");
+  const [qLive, setQLive] = useState("");
+  useEffect(() => { const t = setTimeout(() => setQLive(q.trim()), 350); return () => clearTimeout(t); }, [q]);
+  const { data = [], isFetching } = useQuery({ queryKey: ["invoices", filter, qLive],
+    queryFn: () => list(`/invoices?limit=200${filter ? `&status=${filter}` : ""}${qLive ? `&q=${encodeURIComponent(qLive)}` : ""}`) });
   const refresh = () => qc.invalidateQueries({ queryKey: ["invoices"] });
   const act = async (fn: () => Promise<any>) => { setErr(null); try { await fn(); refresh(); } catch (e) { setErr(e); } };
   const send = (i: any) => act(async () => { await api(`/invoices/${i.id}/send`, { body: {} }); alert(`Sent to ${i.client_name}'s app. She'll get a notification and can view, download and pay it under Me → Invoices.`); });
@@ -31,6 +35,11 @@ export function Pos() {
         {can("sales.pos") && <button className="btn p" onClick={() => setSale("sale")}><Plus size={15} />New sale</button>}</>}>
       <div className="tabs" style={{ marginBottom: 12 }}>{[["", "All"], ["UNPAID", "Awaiting payment"], ["PAID", "Paid"], ["NEEDS_APPROVAL", "Needs approval"], ["VOID", "Cancelled"]].map(([k, l]) =>
         <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{l}</button>)}</div>
+      <div className="row" style={{ marginBottom: 12, gap: 8 }}>
+        <input className="input" style={{ maxWidth: 420 }} placeholder="Search invoice no., client name, code, mobile or payment ref" value={q} onChange={(e) => setQ(e.target.value)} />
+        {q && <button className="btn sm" onClick={() => setQ("")}>Clear</button>}
+        <span className="small muted">{isFetching ? "Searching…" : qLive ? `${data.length} found` : ""}</span>
+      </div>
       <ErrorText error={err} />
       <div className="card flush"><table className="t">
         <thead><tr><th>Invoice</th><th>Client</th><th>Outlet</th><th>Items</th><th className="num">Total</th><th>Status</th><th /></tr></thead>
@@ -52,7 +61,7 @@ export function Pos() {
               {["UNPAID", "NEEDS_APPROVAL", "DRAFT"].includes(i.status) && can("pricing.approve", "refund.direct") && <button className="btn sm" onClick={() => voidInv(i)}>Cancel</button>}
               {i.status === "PAID" && Number(i.refunded) < Number(i.total) && can("refund.direct", "refund.with_pin") && <button className="btn sm" onClick={() => setRefund(i)}>Refund</button>}
             </div></td></tr>
-        ))}{!data.length && <tr><td className="empty" colSpan={7}>Nothing here yet</td></tr>}</tbody></table></div>
+        ))}{!data.length && <tr><td className="empty" colSpan={7}>{qLive ? `Nothing matches "${qLive}"` : "Nothing here yet"}</td></tr>}</tbody></table></div>
       {sale && <NewSale mode={sale} onClose={() => { setSale(""); refresh(); }} />}
       {einv && <IssueEInvoice inv={einv} onClose={() => { setEinv(null); refresh(); }} />}
       {paying && <PayModal inv={paying} onClose={() => { setPaying(null); refresh(); }} />}

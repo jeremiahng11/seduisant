@@ -522,7 +522,10 @@ export function Invoices() {
     ["refunded", "Refunded", data.filter(isRefunded)],
     ["all", "All", data],
   ];
-  const rows = tabs.find((t) => t[0] === tab)?.[2] || [];
+  const [find, setFind] = useState("");
+  const needle = find.trim().toLowerCase();
+  const rows = (tabs.find((t) => t[0] === tab)?.[2] || []).filter((i: any) => !needle || i.code.toLowerCase().includes(needle)
+    || i.outlet_name?.toLowerCase().includes(needle) || i.lines.some((l: any) => l.name.toLowerCase().includes(needle)));
   const owed = due.reduce((s: number, i: any) => s + Number(i.balance ?? i.total), 0) + Number(prof?.outstanding || 0);
   const label = (i: any): [string, string] => i.refund_status === "REFUNDED" ? ["Refunded", "r"] : i.refund_status === "PARTLY_REFUNDED" ? ["Partly refunded", "a"]
     : i.status === "UNPAID" && Number(i.paid_amount) > 0 ? ["Partly paid", "a"] : ({ UNPAID: ["To pay", "a"], PAID: ["Paid", "g"], VOID: ["Cancelled", "r"] } as any)[i.status] || [i.status, "n"];
@@ -536,9 +539,11 @@ export function Invoices() {
       <div className="row" style={{ background: "#F1E9E4", borderRadius: 14, padding: 4, gap: 4 }}>
         {tabs.map(([k, l]) => <button key={k} className="grow b small" style={{ padding: 9, borderRadius: 11, border: "none", background: tab === k ? "#fff" : "transparent" }} onClick={() => setTab(k)}>{l}</button>)}
       </div>
+      <input className="input" placeholder="Search bill no., treatment or product" value={find} onChange={(e) => setFind(e.target.value)}
+        style={{ padding: 12, borderRadius: 12, border: "1px solid #E6DCD5", fontSize: 15 }} />
       <Err e={err} />
       {isLoading && <div className="small muted">Loading…</div>}
-      {!isLoading && !rows.length && <div className="card small muted">Nothing here.</div>}
+      {!isLoading && !rows.length && <div className="card small muted">{needle ? "No bills match your search." : "Nothing here."}</div>}
       {rows.map((i: any) => (
         <div key={i.id} className="card col" style={{ gap: 8 }}>
           <div className="row"><b className="grow">{i.code}</b><span className={`badge ${label(i)[1]}`}>{label(i)[0]}</span></div>
