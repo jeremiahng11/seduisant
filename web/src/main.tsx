@@ -23,6 +23,9 @@ import { Approvals, Attendance, HrSettings, Kiosk, Roster } from "./pages/People
 import { Commission, Payroll } from "./pages/Money";
 import { EInvoices } from "./pages/EInvoice";
 import { Clock, ExtraHours, MyClients, MyCommission, MyDay, MyLeave, MyPayslips } from "./pages/Mine";
+import { PrivacyNotice } from "./privacy";
+import { startMonitoring } from "./monitoring";
+startMonitoring(location.pathname.startsWith("/staff") ? "staff-app" : "console");
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 15000, retry: 1, refetchOnWindowFocus: false } } });
 
@@ -55,6 +58,7 @@ loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).re
         <BrowserRouter>
           <Routes>
             <Route path="/login" element={<Login />} />
+            <Route path="/privacy" element={<div style={{ background: "#fff", minHeight: "100vh" }}><PrivacyNotice /></div>} />
             <Route path="/staff/login" element={<Login home="/staff" />} />
             <Route path="/staff" element={<Guard login="/staff/login"><StaffShell /></Guard>}>
               <Route index element={<StaffClock />} />

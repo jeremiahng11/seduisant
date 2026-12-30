@@ -150,6 +150,7 @@ export default function Login({ home }: { home?: string }) {
           </button>
           {step !== "phone" && <button type="button" className="btn" style={{ justifyContent: "center" }} onClick={() => { setStep("phone"); setErr(null); }}>Use a different number</button>}
         </form>
+        <a className="small muted" style={{ display: "block", textAlign: "center", marginTop: 14 }} href="/privacy">Privacy Notice · Notis Privasi</a>
       </div>
     </div>
   );

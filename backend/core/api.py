@@ -974,3 +974,39 @@ def config(request):
     from core import conf
     return Response({**c, "currencies": list(currency.CURRENCIES.values()), "timezone": settings.TIME_ZONE,
                      "online_payments": bool(conf.get("ONLINE_PAYMENTS"))})
+
+
+PRIVACY_FIELDS = {"company": "Company name", "registration_no": "SSM registration no.", "address": "Address",
+                  "email": "Privacy contact email", "phone": "Privacy contact phone", "officer": "Data protection officer (name or role)",
+                  "updated": "Notice last updated (YYYY-MM-DD)"}
+
+
+@api_view(["GET", "PUT"])
+@permission_classes([AllowAny])
+def privacy(request):
+    """Who to contact about personal data, shown on the public privacy notice. PUT: HQ (settings.manage)."""
+    s = SystemSetting.objects.filter(key="PRIVACY_CONTACT").first()
+    cur = {k: str((s.value if s is not None and isinstance(s.value, dict) else {}).get(k, "") or "") for k in PRIVACY_FIELDS}
+    if request.method == "PUT":
+        u = request.user
+        if not (u.is_authenticated and u.has_cap("settings.manage")):
+            raise BusinessError("forbidden", "Only HQ can change system settings", 403)
+        new = {k: str(request.data.get(k, cur[k]) or "").strip()[:300] for k in PRIVACY_FIELDS}
+        SystemSetting.objects.update_or_create(key="PRIVACY_CONTACT", defaults={"value": new})
+        audit.log("settings.privacy", entity="SystemSetting", entity_id="PRIVACY_CONTACT", before=cur, after=new)
+        cur = new
+    if not cur["company"]:
+        e = SystemSetting.objects.filter(key="PAYROLL_EMPLOYER").first()
+        cur["company"] = (e.value.get("name") if e is not None and isinstance(e.value, dict) else "") or "Séduisant"
+    return Response({"values": cur, "labels": PRIVACY_FIELDS})
+
+
+@api_view(["POST"])
+@permission_classes([HasCap.of("settings.manage")])
+def sentry_test(request):
+    """HQ: send a test error to error monitoring (Sentry), to check it's connected."""
+    from django.conf import settings as dj
+    if not getattr(dj, "SENTRY_DSN", ""):
+        raise BusinessError("not_configured", "Error monitoring isn't connected: set SENTRY_DSN on Render first")
+    audit.log("settings.sentry_test", entity="SystemSetting", entity_id="SENTRY")
+    raise RuntimeError("Séduisant test error (sent on purpose from Settings)")

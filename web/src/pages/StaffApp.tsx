@@ -163,6 +163,7 @@ export function StaffMore() {
       {rows.filter((r) => r[4]).map(([to, Icon, label, sub]) => (
         <Link key={to} to={to} className="card row" style={{ textDecoration: "none", color: "inherit" }}>
           <Icon color="#8D571F" size={20} /><div className="grow"><b>{label}</b><div className="small muted">{sub}</div></div><ChevronRight size={18} /></Link>))}
+      <a href="/privacy" className="small muted" style={{ textAlign: "center", marginTop: 6 }}>Privacy Notice · Notis Privasi</a>
     </div>
   );
 }

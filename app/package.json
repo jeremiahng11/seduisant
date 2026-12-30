@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@sentry/react": "^9.47.2",
     "@tanstack/react-query": "^5.108.7",
     "lucide-react": "^1.91.0",
     "react": "^18.3.1",

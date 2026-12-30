@@ -240,6 +240,7 @@ export function Payroll() {
             </tbody></table></div>
       </>}
       {paying && <MarkPaid y={y} m={m} rows={rows} onClose={(done) => { setPaying(false); if (done) refresh(); }} />}
+      {manage && published && <StatutoryFiles y={y} m={m} />}
       {summary && !rows.length && <div className="card muted">No payroll for {MONTHS[m - 1]} {y} yet.{manage && " Set up each person's salary below, then run payroll."}</div>}
 
       <div className="card flush" style={{ marginTop: 16 }}><div className="card-head"><h3>Pay items · {MONTHS[m - 1]} {y}</h3><span className="small muted">Bonus, overtime, claims, unpaid leave and deductions for this month</span></div>
@@ -278,6 +279,53 @@ export function Payroll() {
   );
 }
 
+/* EPF Form A, PERKESO (SOCSO + EIS + LINDUNG 24 Jam) and LHDN PCB text files for the portals. */
+function StatutoryFiles({ y, m }: { y: number; m: number }) {
+  const [err, setErr] = useState<any>(null);
+  const [edit, setEdit] = useState(false);
+  const { data: ready, refetch } = useQuery({ queryKey: ["stat-files", y, m], queryFn: () => api(`/payroll/files?year=${y}&month=${m}`) });
+  const cm = m === 12 ? 1 : m + 1, cy = m === 12 ? y + 1 : y;
+  const files: [string, string, string][] = [
+    ["epf", "EPF Form A", `KWSP i-Akaun (Employer) → Contribution → choose ${MONTHS[cm - 1]} ${cy} (the month after the wages) → Upload file (TXT).`],
+    ["perkeso", "PERKESO: SOCSO + EIS + LINDUNG 24 Jam", `ASSIST portal → Contribution → upload the text file for ${MONTHS[m - 1]} ${y}.`],
+    ["pcb", "LHDN PCB (CP39)", `e-PCB Plus / e-Data PCB → upload the text file for ${MONTHS[m - 1]} ${y}.`]];
+  return (
+    <div className="card" style={{ marginTop: 16 }}>
+      <div className="row"><h3 className="grow" style={{ margin: 0 }}>Files for EPF, PERKESO and LHDN</h3>
+        <button className="btn sm" onClick={() => setEdit(true)}>Company details</button></div>
+      <div className="small muted" style={{ margin: "6px 0 10px" }}>Made from the published payslips. They hold MyKad numbers and wages: keep them off shared folders, and delete them after uploading. Check your first upload to each portal carefully.</div>
+      <ErrorText error={err} />
+      {files.map(([k, label, how]) => {
+        const r = ready?.[k];
+        return (
+          <div key={k} className="card" style={{ marginBottom: 8 }}>
+            <div className="row"><div className="grow"><b>{label}</b>{r?.ok && <span className="small muted"> · {r.count} staff · {rm(r.total)}</span>}<div className="small muted">{how}</div></div>
+              <button className="btn sm p" disabled={!r?.ok} onClick={() => download(`/payroll/files/${k}?year=${y}&month=${m}`, r.name).catch(setErr)}><Download size={14} />{r?.name || "Download"}</button></div>
+            {r && !r.ok && <ul className="small" style={{ color: "#A4452C", margin: "6px 0 0", paddingLeft: 18 }}>{r.problems.slice(0, 10).map((p: string) => <li key={p}>{p}</li>)}
+              {r.problems.length > 10 && <li>…and {r.problems.length - 10} more</li>}</ul>}
+          </div>);
+      })}
+      {edit && <EmployerForm onClose={() => { setEdit(false); refetch(); }} />}
+    </div>
+  );
+}
+
+function EmployerForm({ onClose }: { onClose: () => void }) {
+  const { data } = useQuery({ queryKey: ["pay-employer"], queryFn: () => api("/payroll/employer") });
+  const [d, setD] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const v = d || data?.values || {};
+  const save = async () => { setErr(null); try { await api("/payroll/employer", { method: "PUT", body: v }); onClose(); } catch (e) { setErr(e); } };
+  return (
+    <Drawer title="Company details for EPF, PERKESO and LHDN" onClose={onClose}>
+      {data && Object.entries(data.labels).map(([k, label]: any) => (
+        <Field key={k} label={label}><input className="input" value={v[k] || ""} onChange={(e) => setD({ ...v, [k]: e.target.value })} /></Field>))}
+      <ErrorText error={err} />
+      <button className="btn p" onClick={save}>Save</button>
+    </Drawer>
+  );
+}
+
 function PayslipDrawer({ slip, onClose }: { slip: any; onClose: () => void }) {
   const [err, setErr] = useState<any>(null);
   const part = (t: string) => (slip.lines || []).filter((l: any) => l.type === t);
@@ -304,7 +352,8 @@ function SalaryForm({ s, onClose }: { s: any; onClose: (saved: boolean) => void 
     const body = { staff: d.staff, basic_salary: d.basic_salary, fixed_allowance: d.fixed_allowance || 0, residency: d.residency,
       date_of_birth: d.date_of_birth || null, pcb_monthly: d.pcb_monthly || 0, epf_no: d.epf_no || "", socso_no: d.socso_no || "", tax_no: d.tax_no || "",
       bank_name: d.bank_name || "", bank_account_last4: d.bank_account_last4 || "", socso_first_insured_55_plus: !!d.socso_first_insured_55_plus,
-      skbbk_opted_out: !!d.skbbk_opted_out, eis_exempt: !!d.eis_exempt, effective_from: d.effective_from || isoDate(new Date()) };
+      skbbk_opted_out: !!d.skbbk_opted_out, eis_exempt: !!d.eis_exempt, effective_from: d.effective_from || isoDate(new Date()),
+      id_type: d.id_type || "NRIC", id_country: d.id_country || "", ...(d.id_number ? { id_number: d.id_number } : {}) };
     try { if (s.id) await api(`/payroll/salaries/${s.id}`, { method: "PATCH", body }); else await api("/payroll/salaries", { body }); onClose(true); }
     catch (e) { setErr(e); }
   };
@@ -319,6 +368,12 @@ function SalaryForm({ s, onClose }: { s: any; onClose: (saved: boolean) => void 
       <div className="grid g3"><Field label="EPF no."><input className="input" value={d.epf_no || ""} onChange={f("epf_no")} /></Field>
         <Field label="SOCSO no."><input className="input" value={d.socso_no || ""} onChange={f("socso_no")} /></Field>
         <Field label="Tax no."><input className="input" value={d.tax_no || ""} onChange={f("tax_no")} /></Field></div>
+      <div className="grid g3"><Field label="ID for EPF / SOCSO / LHDN"><select className="input" value={d.id_type || "NRIC"} onChange={f("id_type")}>
+          <option value="NRIC">MyKad</option><option value="PASSPORT">Passport</option></select></Field>
+        <Field label={d.id_type === "PASSPORT" ? "Passport no." : "MyKad no."}><input className="input" autoComplete="off" value={d.id_number || ""}
+          placeholder={s.id_number_last4 ? `${s.id_number_last4} (type to change)` : d.id_type === "PASSPORT" ? "A1234567" : "900615-10-5521"} onChange={f("id_number")} /></Field>
+        {d.id_type === "PASSPORT" ? <Field label="Passport country"><input className="input" maxLength={2} placeholder="ID, BD, NP…" value={d.id_country || ""} onChange={f("id_country")} /></Field> : <div />}</div>
+      <div className="small muted" style={{ marginTop: -8 }}>Only used in the EPF, PERKESO and LHDN upload files. Stored encrypted; screens show the last 4 digits only.{d.id_type === "PASSPORT" && " Foreign workers: put the SOCSO foreign worker no. (SF…) in SOCSO no."}</div>
       <div className="grid g2"><Field label="Bank"><input className="input" value={d.bank_name || ""} onChange={f("bank_name")} /></Field>
         <Field label="Account (last 4 digits)"><input className="input" maxLength={4} value={d.bank_account_last4 || ""} onChange={f("bank_account_last4")} /></Field></div>
       <label className="row small"><input type="checkbox" checked={!!d.socso_first_insured_55_plus} onChange={f("socso_first_insured_55_plus")} />First insured with SOCSO at 55 or older (Second Category)</label>

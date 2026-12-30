@@ -116,9 +116,34 @@ class SalarySerializer(serializers.ModelSerializer):
     staff_code = serializers.CharField(source="staff.user.staff_code", read_only=True)
     outlet = serializers.CharField(source="staff.user.outlet.code", read_only=True, default="")
 
+    id_number = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    id_number_last4 = serializers.SerializerMethodField()
+
     class Meta:
         model = SalaryProfile
-        fields = "__all__"
+        exclude = ["id_number_enc"]
+
+    def get_id_number_last4(self, s):
+        from compensation.statutory_files import _ident
+        num = _ident(s)[1]
+        return ("•••• " + num[-4:]) if num else ""
+
+    def validate(self, attrs):
+        import re
+        raw = attrs.pop("id_number", None)
+        kind = attrs.get("id_type") or getattr(self.instance, "id_type", "NRIC")
+        if raw is not None:
+            num = re.sub(r"[\s-]+", "", raw).upper()
+            if num and kind == "NRIC" and not re.fullmatch(r"\d{12}", num):
+                raise serializers.ValidationError({"id_number": "A MyKad number has 12 digits"})
+            if num and kind == "PASSPORT" and not re.fullmatch(r"[A-Z0-9]{5,12}", num):
+                raise serializers.ValidationError({"id_number": "Passport numbers are 5 to 12 letters and digits"})
+            from core import crypto
+            attrs["id_number_enc"] = crypto.encrypt(num) if num else ""
+            self._id_changed = True
+        if attrs.get("id_country"):
+            attrs["id_country"] = attrs["id_country"].strip().upper()[:2]
+        return attrs
 
 
 class SalaryViewSet(viewsets.ModelViewSet):
@@ -149,10 +174,14 @@ class SalaryViewSet(viewsets.ModelViewSet):
     def perform_update(self, ser):
         fields = ("basic_salary", "fixed_allowance", "effective_from", "residency", "date_of_birth", "pcb_monthly",
                   "socso_first_insured_55_plus", "skbbk_opted_out", "eis_exempt", "epf_no", "socso_no", "tax_no")
+        fields += ("id_type", "id_country")
         before = {f: getattr(ser.instance, f, None) for f in fields}
         s = ser.save()
+        after = {f: getattr(s, f, None) for f in fields}
+        if getattr(ser, "_id_changed", False):
+            after["id_number"] = "changed"            # never the number itself
         audit.log("salary.change", entity="SalaryProfile", entity_id=s.pk, outlet=s.staff.user.outlet_id,
-                  before={"staff": s.staff.user.name, **before}, after={f: getattr(s, f, None) for f in fields})
+                  before={"staff": s.staff.user.name, **before}, after=after)
 
 
 class PayslipSerializer(serializers.ModelSerializer):
@@ -300,3 +329,44 @@ def payroll_summary(request):
         resp["Content-Disposition"] = f'attachment; filename="Payroll_{y}-{m:02d}.csv"'
         return resp
     return Response(data)
+
+
+@api_view(["GET", "PUT"])
+@permission_classes([HasCap.of("payroll.view")])
+def payroll_employer(request):
+    """Company details printed on the EPF / PERKESO / LHDN files. PUT: payroll managers."""
+    from core.models import SystemSetting
+    from compensation import statutory_files as F
+    if request.method == "PUT":
+        if not request.user.has_cap("payroll.manage"):
+            raise BusinessError("forbidden", "Only payroll managers can change these", 403)
+        before = F.employer()
+        new = {k: str(request.data.get(k, before[k]) or "").strip()[:80] for k in F.EMPLOYER_FIELDS}
+        SystemSetting.objects.update_or_create(key="PAYROLL_EMPLOYER", defaults={"value": new})
+        audit.log("payroll.employer", actor=request.user, entity="SystemSetting", entity_id="PAYROLL_EMPLOYER",
+                  before=before, after=new)
+    return Response({"values": F.employer(), "labels": F.EMPLOYER_FIELDS})
+
+
+@api_view(["GET"])
+@permission_classes([HasCap.of("payroll.manage")])
+def payroll_files(request, kind=None):
+    """?year&month: what's ready / missing. /payroll/files/<epf|perkeso|pcb>?year&month downloads that file."""
+    from django.http import HttpResponse
+    from compensation import statutory_files as F
+    y, m = _ym(request)
+    if kind is None:
+        return Response(F.readiness(y, m))
+    if kind not in F.FILES:
+        raise BusinessError("not_found", "Unknown file", 404)
+    try:
+        f = F.FILES[kind](y, m)
+    except F.Problems as e:
+        raise BusinessError("file_problems", "Fix these first: " + " · ".join(e.problems[:8]),
+                            extra={"problems": e.problems})
+    audit.log("payroll.statutory_file", actor=request.user, entity="Payroll", entity_id=f"{y}-{m:02d}",
+              after={"file": kind, "name": f["name"], "people": f["count"]})
+    resp = HttpResponse(f["content"].encode("ascii", "replace"), content_type="text/plain; charset=us-ascii")
+    resp["Content-Disposition"] = f'attachment; filename="{f["name"]}"'
+    resp["Cache-Control"] = "no-store"
+    return resp

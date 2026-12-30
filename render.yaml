@@ -19,6 +19,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.13.5
+      - key: SENTRY_DSN               # error monitoring (sentry.io project DSN); empty = off
+        sync: false
       - key: STRIPE_SECRET_KEY        # sk_test_… while testing, sk_live_… for real payments — dashboard only
         sync: false
       - key: STRIPE_WEBHOOK_SECRET    # whsec_… from Stripe → Developers → Webhooks
@@ -80,6 +82,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.13.5
+      - key: SENTRY_DSN               # error monitoring (sentry.io project DSN); empty = off
+        sync: false
       - key: MYINVOIS_CLIENT_ID      # LHDN MyInvois ERP credentials — set in the dashboard, never in git
         sync: false
       - key: MYINVOIS_CLIENT_SECRET
@@ -114,6 +118,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.13.5
+      - key: SENTRY_DSN               # error monitoring (sentry.io project DSN); empty = off
+        sync: false
       - key: DATABASE_URL
         fromDatabase:
           name: seduisant-db
@@ -135,6 +141,8 @@ services:
     envVars:
       - key: VITE_API_URL
         sync: false            # e.g. https://seduisant-api.onrender.com (or https://api.seduisant.com)
+      - key: VITE_SENTRY_DSN    # error monitoring for the console and staff app; empty = off
+        sync: false
     routes:
       - type: rewrite
         source: /*
@@ -162,6 +170,8 @@ services:
     staticPublishPath: dist
     envVars:
       - key: VITE_API_URL
+        sync: false
+      - key: VITE_SENTRY_DSN    # error monitoring for the client app; empty = off
         sync: false
     routes:
       - type: rewrite
