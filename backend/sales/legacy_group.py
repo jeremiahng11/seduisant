@@ -86,7 +86,15 @@ def detect_xlsx(raw):
     except Exception:
         return None
     try:
-        return XLSX_KINDS.get(" ".join(wb.worksheets[0].title.split()).lower())
+        kind = XLSX_KINDS.get(" ".join(wb.worksheets[0].title.split()).lower())
+        if kind:
+            return kind
+        # Inventory Listing exported to Excel with MIN / NORMAL / MAXIMUM price columns added
+        for i, r in enumerate(wb.worksheets[0].iter_rows(max_row=15, values_only=True)):
+            heads = {_s(v).upper() for v in r}
+            if {"PRODUCT", "SKU", "MAXIMUM PRICE"} <= heads:
+                return "price_list"
+        return None
     finally:
         wb.close()
 
@@ -413,6 +421,101 @@ def import_inventory(raw, by, report):
                          "stock_value": str(value)}
     report["notes"].append("Free gifts and cabin (back-bar) products came in too. Products aren't shown in the app "
                            "shop until you switch them on in Services & Pricing.")
+
+
+# ---------------------------------------------------------------- product price list (.xlsx)
+def import_price_list(raw, by, report):
+    """Inventory Listing (.xlsx) with MIN PRICE / NORMAL SELLING PRICE / MAXIMUM PRICE columns.
+    Updates products by SKU (creates missing ones). CANCEL switches a product off. Stock and outlets are untouched."""
+    from catalog.models import Product
+    rows = list(xlsx_rows(raw))
+    hi = next((i for i, r in enumerate(rows) if r and r[0] == "Product" and "SKU" in r), None)
+    if hi is None:
+        raise ValueError("couldn't find the 'Product' / 'SKU' header row.")
+    ix = {}
+    for i, h in enumerate(rows[hi]):
+        ix.setdefault(h.upper(), i)
+
+    def col(r, name):
+        i = ix.get(name.upper())
+        return r[i] if i is not None and i < len(r) else ""
+
+    def price(v):
+        v = _blank(v)
+        if not v or v.upper() == "CANCEL":
+            return None
+        try:
+            return Decimal(v.replace(",", "")).quantize(Decimal("0.01"))
+        except InvalidOperation:
+            return None
+
+    cancelled, no_price, fixed, made_new = [], [], [], []
+    for r in rows[hi + 1:]:
+        if not r or not r[0] or r[0] == "Total":
+            continue
+        sku = _blank(col(r, "SKU")).upper()[:30]
+        if not sku:
+            continue
+        p = Product.objects.filter(sku=sku).first()
+        marks = [_blank(col(r, c)).upper() for c in ("MIN PRICE", "NORMAL SELLING PRICE", "MAXIMUM PRICE")]
+        if "CANCEL" in marks:
+            if p and (p.is_active or p.sold_in_eshop):
+                p.is_active, p.sold_in_eshop = False, False
+                p.save(update_fields=["is_active", "sold_in_eshop"])
+                report["updated"] += 1
+            else:
+                report["skipped"] += 1
+            cancelled.append(sku)
+            continue
+        lo, normal, hi_ = price(col(r, "MIN PRICE")), price(col(r, "NORMAL SELLING PRICE")), price(col(r, "MAXIMUM PRICE"))
+        if normal is None:
+            normal = price(col(r, "Selling Price"))
+        if normal is None and lo is None and hi_ is None:
+            normal = None
+        else:
+            normal = normal if normal is not None else (hi_ if hi_ is not None else lo)
+            lo = lo if lo is not None else normal
+            hi_ = hi_ if hi_ is not None else normal
+            if not (lo <= normal <= hi_):
+                fixed.append(sku)
+                lo, hi_ = min(lo, normal, hi_), max(lo, normal, hi_)
+        cat = _blank(col(r, "Category")).upper()
+        active = col(r, "Enabled?").lower() != "no"
+        fields = {"name": r[0][:120], "brand": _blank(col(r, "Brand"))[:80], "is_backbar": cat == "CABIN",
+                  "is_active": active}
+        bc = _blank(col(r, "Barcode"))[:40]
+        if bc:
+            fields["barcode"] = bc
+        if normal is not None:
+            fields.update(min_price=lo, normal_price=normal, max_price=hi_)
+        if cat != "FREE GIFT" and (fields.get("max_price") if normal is not None else (p.max_price if p else 0)) in (None, 0):
+            no_price.append(sku)
+        if p is None:
+            p = Product(sku=sku, sold_in_eshop=False, min_price=Decimal("0"), normal_price=Decimal("0"),
+                        max_price=Decimal("0"))
+            for k, v in fields.items():
+                setattr(p, k, v)
+            p.save()
+            report["created"] += 1
+            made_new.append(sku)
+        else:
+            for k, v in fields.items():
+                setattr(p, k, v)
+            p.save()
+            report["updated"] += 1
+    report["summary"] = {"products": report["created"] + report["updated"], "cancelled_switched_off": len(cancelled),
+                         "new": len(made_new)}
+    if cancelled:
+        report["notes"].append(f"{len(cancelled)} marked CANCEL were switched off: " + ", ".join(cancelled))
+    if no_price:
+        report["notes"].append(f"{len(no_price)} have no price in the file and were left at RM 0 (not shown in the app, "
+                               f"can't be invoiced until priced): " + ", ".join(no_price))
+    if fixed:
+        report["notes"].append(f"{len(fixed)} had minimum / normal / maximum out of order; the lowest was used as "
+                               f"minimum and the highest as maximum: " + ", ".join(fixed))
+    if made_new:
+        report["notes"].append(f"{len(made_new)} new products were added (sold at all outlets, not in the app shop "
+                               f"until switched on): " + ", ".join(made_new))
 
 
 # ---------------------------------------------------------------- promo packages
@@ -983,6 +1086,7 @@ def import_hist_statement(raw, by, report):
 
 IMPORTERS = {
     "customer_listing": import_customer_listing, "inventory": import_inventory, "promos": import_promos,
+    "price_list": import_price_list,
     "vouchers": import_vouchers, "hist_sale": import_hist_sale, "hist_payment": import_hist_payment,
     "hist_redemption": import_hist_redemption, "hist_treatment": import_hist_treatment,
     "hist_appointment": import_hist_appointment, "hist_manual": import_hist_manual,

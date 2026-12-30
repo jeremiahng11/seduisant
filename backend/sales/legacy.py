@@ -171,12 +171,13 @@ def _report(kind):
     return {"kind": kind, "created": 0, "updated": 0, "skipped": 0, "problems": [], "notes": [], "summary": {}}
 
 
-ORDER = ["customers", "customer_listing", "services", "inventory", "promos", "products_owed", "services_owed",
+ORDER = ["customers", "customer_listing", "services", "inventory", "price_list", "promos", "products_owed", "services_owed",
          "balances", "vouchers", "hist_sale", "hist_payment", "hist_redemption", "hist_treatment", "hist_appointment",
          "hist_manual", "hist_cross_redemption", "hist_cross_invoice", "hist_statement", "staff"]
 LABEL = {"customers": "Customer Creation", "services": "Service Listing", "products_owed": "Product Owed to Customer",
          "services_owed": "Service Value Owed to Customer", "staff": "Staff template",
          "customer_listing": "Customer Listing (all outlets)", "inventory": "Inventory Listing",
+         "price_list": "Product price list (min / normal / maximum)",
          "promos": "Promo Listing (packages)", "balances": "Treatment sessions owed (Pending Redemption + Service Owed)",
          "pending": "Pending Service Redemption", "owed_xlsx": "Service Owed to Customer",
          "vouchers": "Credit Voucher Balance (wallets)", "hist_sale": "Sales Detailed (history)",
