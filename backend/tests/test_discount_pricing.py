@@ -61,3 +61,13 @@ def test_hq_sets_limits_company_and_per_item(api, hq, frontdesk, jb, svc):
 def test_management_may_go_beyond(api, hq, jb, svc):
     r = _inv(api(hq), jb, "SERVICE", svc["FC-024"].pk, discount_percent="60")
     assert r.status_code == 201 and D(r.data["lines"][0]["discount_percent"]) == 60
+
+
+def test_zero_limit_means_no_discount(api, hq, frontdesk, jb, svc):
+    s = svc["FC-024"]
+    assert api(hq).patch(f"/api/services/{s.pk}", {"max_discount": "0"}, format="json").status_code == 200
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_percent="1")
+    assert r.status_code == 400 and "No discount" in r.data["detail"]
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_percent="0")
+    assert r.status_code == 201 and r.data["lines"][0]["unit_price"] == str(s.max_price)
+    assert api(hq).get(f"/api/services/{s.pk}").data["discount_cap"] == "0"

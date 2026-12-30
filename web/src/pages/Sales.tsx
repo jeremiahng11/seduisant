@@ -138,7 +138,7 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
                 {items.map((x) => (
                   <button key={`${x.t}:${x.id}`} type="button" className="btn" style={{ width: "100%", justifyContent: "space-between", border: "none", borderRadius: 0, borderBottom: "1px solid var(--line)" }} onClick={() => add(x)}>
                     <span style={{ textAlign: "left" }}><b>{x.name}</b> <span className="small muted">{KIND_LABEL[x.t]} · {x.sku}{x.t === "PACKAGE" && x.sessions ? ` · ${x.sessions} sessions` : ""}</span></span>
-                    {discMode ? <span className="small">{rm(x.max_price)} <span className="muted">· up to {x.discount_cap ?? 45}% off</span></span>
+                    {discMode ? <span className="small">{rm(x.max_price)} <span className="muted">· {Number(x.discount_cap ?? 45) > 0 ? `up to ${x.discount_cap ?? 45}% off` : "no discount"}</span></span>
                       : <span className="small">{rm(x.normal_price)}{Number(x.min_price) !== Number(x.max_price) && <span className="muted"> ({rm(x.min_price)}–{rm(x.max_price)})</span>}</span>}
                   </button>))}
                 {!items.length && <div className="small muted" style={{ padding: 10 }}>Nothing matches “{iq}”.</div>}
@@ -159,7 +159,7 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
             return (
               <div key={i} className="card col" style={{ gap: 8 }}>
                 <div className="row"><b className="grow">{l.it.name}</b><button className="btn sm" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={14} /></button></div>
-                {discMode ? <div className="small muted">Price {rm(l.it.max_price)} · you can give up to {capOf(l)}% off{canExceed ? " (you may go beyond it)" : ""}</div>
+                {discMode ? <div className="small muted">Price {rm(l.it.max_price)} · {capOf(l) > 0 ? `you can give up to ${capOf(l)}% off` : "no discount allowed on this item"}{canExceed ? " (you may go beyond it)" : ""}</div>
                   : <div className="small muted">Allowed: {rm(l.it.min_price)} – {rm(l.it.max_price)} · normal {rm(l.it.normal_price)}</div>}
                 <div className="row">
                   {isDisc(l) ? <>
@@ -173,7 +173,7 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
                   <option value="">None</option>{promos.filter((p: any) => p.live).map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
                 {above && <div className="error">Above the maximum price.</div>}
                 {overCap(l) && (canExceed ? <div className="note warn small">More than the {capOf(l)}% limit — allowed for management and recorded.</div>
-                  : <div className="error">The most you can give on this item is {capOf(l)}% off ({rm(Math.round(Number(l.it.max_price) * (100 - capOf(l))) / 100)}).</div>)}
+                  : <div className="error">{capOf(l) > 0 ? <>The most you can give on this item is {capOf(l)}% off ({rm(Math.round(Number(l.it.max_price) * (100 - capOf(l))) / 100)}).</> : <>No discount is allowed on this item — it sells at {rm(l.it.max_price)}.</>}</div>)}
                 {below && <><div className="note warn small">Below the minimum — this sale needs management approval before payment.</div>
                   <input className="input" placeholder="Reason for management" value={l.reason} onChange={(e) => upd(i, "reason", e.target.value)} /></>}
               </div>
@@ -272,7 +272,7 @@ function DiscountLimits() {
   return (
     <div className="card col" style={{ marginBottom: 14 }}>
       <h3>Most discount staff can give on an invoice</h3>
-      <span className="small muted">Off the maximum price. An item's own limit (the “Max off” column) beats these. HQ and the Owner can go beyond the limit; it's recorded.</span>
+      <span className="small muted">Off the maximum price. 0 = no discount. An item's own limit (the “Max off” column) beats these. HQ and the Owner can go beyond the limit; it's recorded.</span>
       <div className="row wrap">
         {[["SERVICE", "Treatments"], ["PACKAGE", "Packages"], ["PRODUCT", "Products"]].map(([k, label]) => (
           <Field key={k} label={`${label} (%)`}><input className="input" type="number" min={0} max={100} step="0.5" style={{ width: 110 }} value={v[k] ?? ""}

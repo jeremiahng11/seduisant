@@ -75,8 +75,10 @@ def _discounted_price(kind, item, spec, by):
         raise BusinessError("bad_discount", "The discount must be from 0% to below 100%")
     cap = disc.cap_for(kind, item)
     if pct > cap and not disc.can_exceed_cap(by):
-        raise BusinessError("over_max_discount", f"The most you can give on {item.name} is {cap.normalize():f}% off "
-                            f"({currency.fmt(disc.price_after(list_price, cap))})",
+        raise BusinessError("over_max_discount",
+                            (f"The most you can give on {item.name} is {disc.fmt(cap)}% off "
+                             f"({currency.fmt(disc.price_after(list_price, cap))})") if cap > 0 else
+                            f"No discount is allowed on {item.name}. It sells at {currency.fmt(list_price)}.",
                             extra={"max_discount": str(cap), "lowest_price": str(disc.price_after(list_price, cap))})
     return price, pct
 
