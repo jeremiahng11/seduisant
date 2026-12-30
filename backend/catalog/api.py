@@ -611,11 +611,11 @@ class ProductSetSerializer(serializers.ModelSerializer):
 
     def validate(self, d):
         if "price" in d and d["price"] <= 0:
-            raise serializers.ValidationError({"price": "The set price must be above zero"})
+            raise serializers.ValidationError({"price": "The combo price must be above zero"})
         items = d.get("items")
         if items is not None:
             if len(items) < 2 and sum(i.get("qty", 1) for i in items) < 2:
-                raise serializers.ValidationError({"items": "A set needs at least two products"})
+                raise serializers.ValidationError({"items": "A combo needs at least two units (one product × 2 or more, or several products)"})
             ids = [i["product"] for i in items]
             if len(set(ids)) != len(ids):
                 raise serializers.ValidationError({"items": "Each product once (use the quantity for more)"})

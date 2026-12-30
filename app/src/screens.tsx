@@ -674,7 +674,7 @@ export function Shop() {
             {Number(st.worth) > Number(st.price) && <div className="small muted">Worth {rm(st.worth)} · save {rm(Number(st.worth) - Number(st.price))}</div>}
             <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
               {q > 0 ? <><button className="pill" onClick={() => change("SET", st, -1)}>−</button><b>{q}</b><button className="pill" onClick={() => change("SET", st, 1)}>+</button></>
-                : <button className="pill on" onClick={() => change("SET", st, 1)}>Add set</button>}
+                : <button className="pill on" onClick={() => change("SET", st, 1)}>Add</button>}
             </div>
           </div>);
       })}
