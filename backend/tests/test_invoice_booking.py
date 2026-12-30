@@ -100,3 +100,47 @@ def test_staff_chooses_time_range_with_treatment(outlet_pay, api, frontdesk, cin
     assert timezone.localtime(a.end).strftime("%H:%M") == "10:50"
     assert api(frontdesk).post("/api/appointments", {"client": tess.client.pk, "outlet": jb.pk, "therapist": cindy.staff_profile.pk,
                                                      "start": _at(4, 14, 3), "end": _at(4, 15, 0), "items": []}, format="json").status_code == 400
+
+
+def test_take_payment_on_booking_with_card_details_and_split(outlet_pay, api, frontdesk, cindy, tess, jb, svc):
+    from sales.models import Invoice, PaymentType
+    s = svc["FC-024"]
+    r = api(frontdesk).post("/api/appointments", {"client": tess.client.pk, "outlet": jb.pk, "therapist": cindy.staff_profile.pk,
+                                                  "start": _at(4, 11, 0), "items": [{"service_id": s.pk}]}, format="json")
+    assert r.status_code == 201, r.data
+    a = Appointment.objects.get(pk=r.data["id"])
+    assert a.amount_due > 0 and a.paid_at is None
+    cc, cash = PaymentType.objects.get(name="CREDIT CARD"), PaymentType.objects.get(name="CASH")
+    half = (a.amount_due / 2).quantize(a.amount_due)
+    body = {"payments": [{"payment_type": cash.pk, "amount": str(half)},
+                         {"payment_type": cc.pk, "amount": str(a.amount_due - half), "card_type": "VISA", "bank_name": "Maybank"}]}
+    r = api(frontdesk).post(f"/api/appointments/{a.pk}/pay", body, format="json")
+    assert r.status_code == 200, r.data
+    inv = Invoice.objects.get(appointment=a)
+    assert inv.status == "PAID" and inv.payments.count() == 2 and inv.payment_method == "MIXED"
+    a.refresh_from_db()
+    assert a.paid_at is not None
+
+
+def test_invoice_made_for_booking_is_the_one_paid(outlet_pay, api, frontdesk, cindy, tess, jb, svc):
+    """A bill made at the desk for a booking: paying it marks the booking paid; no second bill."""
+    from sales.models import Invoice
+    s = svc["FC-024"]
+    r = api(frontdesk).post("/api/appointments", {"client": tess.client.pk, "outlet": jb.pk, "therapist": cindy.staff_profile.pk,
+                                                  "start": _at(4, 14, 0), "items": [{"service_id": s.pk}]}, format="json")
+    a = Appointment.objects.get(pk=r.data["id"])
+    inv = api(frontdesk).post("/api/invoices", {"outlet": jb.pk, "client": tess.client.pk, "appointment": a.pk,
+                                                "lines": [{"item_type": "SERVICE", "item_id": s.pk, "qty": 1}]}, format="json").data
+    r = api(frontdesk).post(f"/api/appointments/{a.pk}/pay", {"method": "CASH"}, format="json")
+    assert r.status_code == 200, r.data
+    assert Invoice.objects.filter(appointment=a).count() == 1 and Invoice.objects.get(pk=inv["id"]).status == "PAID"
+    # and the other way round: paying the bill from Sales also clears the booking
+    r = api(frontdesk).post("/api/appointments", {"client": tess.client.pk, "outlet": jb.pk, "therapist": cindy.staff_profile.pk,
+                                                  "start": _at(4, 16, 0), "items": [{"service_id": s.pk}]}, format="json")
+    b = Appointment.objects.get(pk=r.data["id"])
+    inv = api(frontdesk).post("/api/invoices", {"outlet": jb.pk, "client": tess.client.pk, "appointment": b.pk,
+                                                "lines": [{"item_type": "SERVICE", "item_id": s.pk, "qty": 1}]}, format="json").data
+    api(frontdesk).post(f"/api/invoices/{inv['id']}/pay", {"method": "CASH", "amount": inv["total"]}, format="json")
+    b.refresh_from_db()
+    assert b.paid_at is not None
+    assert api(frontdesk).post(f"/api/appointments/{b.pk}/pay", {"method": "CASH"}, format="json").status_code == 400

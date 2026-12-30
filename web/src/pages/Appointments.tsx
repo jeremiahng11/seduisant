@@ -6,7 +6,7 @@ import { api, fmtDateTime, fmtTime, isoDate, list, rm, STATUS } from "../api";
 import { useAuth } from "../auth";
 import { SelectOutlet, useProtected } from "../components/Layout";
 import { Avatar, Drawer, ErrorText, Field, Page, SearchBox, Status } from "../components/ui";
-import { NewSale } from "./Sales";
+import { NewSale, PayModal } from "./Sales";
 
 const H = 64; // px per hour
 const OPEN = 9, CLOSE = 21;
@@ -141,6 +141,7 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
   const [standin, setStandin] = useState("");
   const [newStart, setNewStart] = useState("");
   const [invFor, setInvFor] = useState(false);
+  const [paying, setPaying] = useState(false);
   const act = async (label: string, fn: (pin?: string) => Promise<any>) => {
     setErr(null);
     try { const r = await run(label, fn); if (r) onClose(); } catch (e) { setErr(e); }
@@ -175,8 +176,9 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
         {a.status === "CONFIRMED" && isToday && <button className="btn" onClick={() => act("Check in", () => api(`/appointments/${a.id}/checkin`, { body: {} }))}>Check in client</button>}
         {(a.status === "AWAITING_PAYMENT" || (!a.paid_at && Number(a.amount_due) > 0 && !["CANCELLED", "RELEASED", "NO_SHOW"].includes(a.status))) && <>
           <span className="small b" style={{ color: "#A4452C" }}>Unpaid · {rm(a.amount_due)} to pay at the outlet</span>
-          <button className="btn" onClick={() => act("Mark paid", () => api(`/appointments/${a.id}/pay`, { body: { method: "CARD" } }))}>Mark paid (card terminal)</button>
-          <button className="btn" onClick={() => act("Mark paid", () => api(`/appointments/${a.id}/pay`, { body: { method: "CASH" } }))}>Paid in cash</button></>}
+          <button className="btn p" onClick={() => setPaying(true)}>Take payment</button></>}
+        {paying && <PayModal path={`/appointments/${a.id}/pay`} onClose={() => { setPaying(false); onClose(); }}
+          inv={{ id: 0, code: a.code, total: a.amount_due, balance: a.amount_due, client_name: a.client_name, rounding: 0 }} />}
         {["AWAITING_PAYMENT", "CONFIRMED"].includes(a.status) && (
           <>
             <Field label="Move to"><input type="datetime-local" className="input" value={newStart} onChange={(e) => setNewStart(e.target.value)} /></Field>

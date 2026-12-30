@@ -84,7 +84,7 @@ export function Pos() {
               {i.status === "UNPAID" && can("sales.pos") && <button className="btn sm" onClick={() => takePay(i)}>Take payment</button>}
               {i.status === "PAID" && can("einvoice.issue") && (!i.einvoice || !["SUBMITTED", "VALID"].includes(i.einvoice.status)) && <button className="btn sm" onClick={() => setEinv(i)}>e-Invoice</button>}
               {["UNPAID", "NEEDS_APPROVAL", "DRAFT"].includes(i.status) && can("pricing.approve", "refund.direct") && <button className="btn sm" onClick={() => voidInv(i)}>Cancel</button>}
-              {i.status === "PAID" && Number(i.refunded) < Number(i.total) && can("refund.direct", "refund.with_pin") && <button className="btn sm" onClick={() => setRefund(i)}>Refund</button>}
+              {Number(i.paid_amount ?? (i.status === "PAID" ? i.total : 0)) > Number(i.refunded) && i.status !== "VOID" && can("refund.direct", "refund.with_pin") && <button className="btn sm" onClick={() => setRefund(i)}>Refund</button>}
               {i.status !== "VOID" && can("bookings.all", "staff.outlet") && i.lines.some((l: any) => l.item_type !== "CUSTOM") && <button className="btn sm" onClick={() => setSharing(i)}>Staff sharing</button>}
             </div></td></tr>
         ))}{!data.length && <tr><td className="empty" colSpan={7}>{qLive ? `Nothing matches "${qLive}"` : "Nothing here yet"}</td></tr>}</tbody></table></div>}
@@ -422,30 +422,58 @@ function RefundDrawer({ inv, onClose }: { inv: any; onClose: () => void }) {
   const run = useProtected();
   const [full, setFull] = useState(false);
   const [amounts, setAmounts] = useState<Record<number, string>>({});
+  const [sessions, setSessions] = useState<Record<number, string>>({});
+  const [units, setUnits] = useState<Record<number, string>>({});
+  const [backInStock, setBackInStock] = useState(true);
   const [method, setMethod] = useState("WALLET");
   const [reason, setReason] = useState("");
   const [err, setErr] = useState<any>(null);
-  const total = full ? Number(inv.total) - Number(inv.refunded) : Object.values(amounts).reduce((s, v) => s + Number(v || 0), 0);
+  const received = Number(inv.paid_amount ?? inv.total) - Number(inv.refunded);
+  const total = full ? received : Object.values(amounts).reduce((s, v) => s + Number(v || 0), 0);
+  const pkgs = inv.lines.filter((l: any) => l.item_type === "PACKAGE" && Number(l.sessions_unused) > 0);
+  const prods = inv.lines.filter((l: any) => l.item_type === "PRODUCT" && l.units - (l.units_returned || 0) > 0);
   const submit = async () => {
     setErr(null);
-    const body: any = { method, reason, full };
-    if (!full) body.lines = Object.entries(amounts).filter(([, v]) => Number(v) > 0).map(([id, v]) => ({ line_id: Number(id), amount: v }));
+    const body: any = { method, reason, full, back_in_stock: backInStock };
+    if (!full) body.lines = Object.entries(amounts).filter(([, v]) => Number(v) > 0).map(([id, v]) => ({
+      line_id: Number(id), amount: v, return_sessions: Number(sessions[Number(id)] || 0), return_units: Number(units[Number(id)] || 0) }));
     try { const r = await run(`Refund of ${rm(total)}`, (pin) => api(`/invoices/${inv.id}/refund`, { body: { ...body, pin } })); if (r) onClose(); }
     catch (e) { setErr(e); }
   };
   return (
     <Drawer title={`Refund ${inv.code}`} onClose={onClose}>
       <div className="tabs"><button className={!full ? "on" : ""} onClick={() => setFull(false)}>Partial refund</button><button className={full ? "on" : ""} onClick={() => setFull(true)}>Full refund</button></div>
-      {!full && inv.lines.map((l: any) => (
-        <div key={l.id} className="row card"><div className="grow"><b>{l.name}</b><div className="small muted">Paid {rm(Number(l.unit_price) * l.qty)} · already refunded {rm(l.refunded)}</div></div>
-          <input className="input" style={{ width: 120 }} type="number" step="0.01" placeholder={CURRENCY.symbol} value={amounts[l.id] || ""} onChange={(e) => setAmounts({ ...amounts, [l.id]: e.target.value })} /></div>
-      ))}
+      <div className="small muted" style={{ marginBottom: 8 }}>Received {rm(Number(inv.paid_amount ?? inv.total))}{Number(inv.refunded) > 0 && <> · already refunded {rm(inv.refunded)}</>}</div>
+      {!full && inv.lines.map((l: any) => {
+        const left = Number(l.amount ?? Number(l.unit_price) * l.qty) - Number(l.refunded);
+        return (
+          <div key={l.id} className="card" style={{ marginBottom: 8 }}>
+            <div className="row"><div className="grow"><b>{l.name}</b><div className="small muted">Paid {rm(l.amount ?? Number(l.unit_price) * l.qty)} · already refunded {rm(l.refunded)}</div></div>
+              <input className="input" style={{ width: 120 }} type="number" step="0.01" max={left} placeholder={CURRENCY.symbol} disabled={left <= 0}
+                value={amounts[l.id] || ""} onChange={(e) => setAmounts({ ...amounts, [l.id]: e.target.value })} /></div>
+            {Number(amounts[l.id]) > 0 && l.item_type === "PACKAGE" && Number(l.sessions_unused) > 0 &&
+              <div className="row small" style={{ marginTop: 6 }}><span className="grow">Sessions to take off her package ({l.sessions_unused} unused)</span>
+                <input className="input" style={{ width: 80 }} type="number" min={0} max={l.sessions_unused} value={sessions[l.id] || ""}
+                  onChange={(e) => setSessions({ ...sessions, [l.id]: e.target.value })} /></div>}
+            {Number(amounts[l.id]) > 0 && l.item_type === "PRODUCT" && l.units - (l.units_returned || 0) > 0 &&
+              <div className="row small" style={{ marginTop: 6 }}><span className="grow">Units returned (back in stock, or no longer to collect)</span>
+                <input className="input" style={{ width: 80 }} type="number" min={0} max={l.units - (l.units_returned || 0)} value={units[l.id] || ""}
+                  onChange={(e) => setUnits({ ...units, [l.id]: e.target.value })} /></div>}
+          </div>
+        );
+      })}
+      {full && <div className="note small">
+        {pkgs.length > 0 && <div>Unused sessions are taken off her package: {pkgs.map((l: any) => `${l.name} (${l.sessions_unused})`).join(", ")}.</div>}
+        {prods.length > 0 && <label className="row" style={{ marginTop: 6 }}><input type="checkbox" checked={backInStock} onChange={(e) => setBackInStock(e.target.checked)} />
+          Products come back (into stock, or no longer to collect)</label>}
+        {!pkgs.length && !prods.length && <div>The whole amount received is refunded.</div>}
+      </div>}
       <Field label="Refund to"><select className="input" value={method} onChange={(e) => setMethod(e.target.value)}><option value="WALLET">Client wallet (instant)</option><option value="ORIGINAL">Original payment method</option></select></Field>
       {method === "ORIGINAL" && <div className="small muted">{inv.paid_online ? "Paid online: the money goes back to her card, bank or e-wallet through Stripe automatically (usually 5–10 working days)." : "Paid at the outlet: hand the money back the same way it was paid (cash, card terminal or transfer)."}</div>}
       <Field label="Reason (required)"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
       <div className="note small">Commission on refunded amounts is reversed automatically in the commission statement.</div>
       <ErrorText error={err} />
-      <button className="btn p" disabled={!reason || total <= 0} onClick={submit}>Refund {rm(total)}</button>
+      <button className="btn p" disabled={!reason || total <= 0 || total > received + 0.001} onClick={submit}>Refund {rm(total)}</button>
     </Drawer>
   );
 }
@@ -1359,7 +1387,7 @@ export function Clients() {
 }
 
 /* Record a payment at the counter: pick how the client paid. */
-export function PayModal({ inv, onClose }: { inv: any; onClose: () => void }) {
+export function PayModal({ inv, onClose, path }: { inv: any; onClose: () => void; path?: string }) {
   const due = Number(inv.balance ?? inv.total);
   const [rounding, setRounding] = useState("");
   const canRound = !Number(inv.rounding);
@@ -1378,7 +1406,7 @@ export function PayModal({ inv, onClose }: { inv: any; onClose: () => void }) {
     || (amount > balance ? `That's more than the ${rm(balance)} due` : partial && !inv.instalments_allowed ? `Payments must add up to ${rm(balance)} (instalments are for packages only)` : "");
   const pay = async () => {
     setErr(null); setBusy(true);
-    try { await api(`/invoices/${inv.id}/pay`, { body: { payments: toBody(lines), rounding: r || undefined } }); onClose(); }
+    try { await api(path || `/invoices/${inv.id}/pay`, { body: { payments: toBody(lines), rounding: r || undefined } }); onClose(); }
     catch (e) { setErr(e); } finally { setBusy(false); }
   };
   return (

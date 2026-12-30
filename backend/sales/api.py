@@ -20,11 +20,15 @@ class LineSerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
     units = serializers.IntegerField(read_only=True)
     credits = serializers.SerializerMethodField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    sessions_unused = serializers.SerializerMethodField()
+    units_returned = serializers.SerializerMethodField()
 
     class Meta:
         model = InvoiceLine
         fields = ["id", "item_type", "name", "description", "qty", "unit_price", "min_price", "max_price",
-                  "list_price", "discount_percent", "discount_amount", "voucher", "promo_campaign", "combo", "product_set", "set_group", "units", "price_status", "refunded", "credits"]
+                  "list_price", "discount_percent", "discount_amount", "voucher", "promo_campaign", "combo", "product_set", "set_group", "units", "price_status", "refunded", "credits",
+                  "amount", "sessions_unused", "units_returned"]
 
     def to_representation(self, line):
         d = super().to_representation(line)
@@ -36,6 +40,15 @@ class LineSerializer(serializers.ModelSerializer):
 
     def get_name(self, line):
         return line.item.name
+
+    def get_sessions_unused(self, line):
+        if line.item_type != InvoiceLine.ItemType.PACKAGE:
+            return None
+        from people.models import PackageBalance
+        return sum(b.sessions_left + b.sessions_locked for b in PackageBalance.objects.filter(invoice_line=line))
+
+    def get_units_returned(self, line):
+        return sum(r.return_units for r in line.refund_lines.all())
 
     def get_credits(self, line):
         return [{"staff": c.staff_id, "name": c.staff.user.name, "share": c.share} for c in line.credits.all()]
@@ -289,7 +302,7 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
         inv = self.get_object()
         lines = request.data.get("lines")
         if request.data.get("full"):
-            lines = [{"line_id": l.pk, "amount": l.amount - l.refunded} for l in inv.lines.all() if l.amount > l.refunded]
+            lines = services.full_refund_lines(inv, back_in_stock=request.data.get("back_in_stock", True))
         rf = services.refund(inv, request.user, lines=lines or [], method=request.data.get("method", Refund.Method.WALLET),
                              reason=request.data.get("reason", ""), pin=request.data.get("pin"))
         return Response({"refund": rf.pk, "amount": rf.amount, "is_full": rf.is_full, "authorisation": rf.authorisation})
