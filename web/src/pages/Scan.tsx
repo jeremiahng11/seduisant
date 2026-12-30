@@ -24,7 +24,7 @@ export function Scan() {
     setBusy(true);
     try {
       const r: any = await api("/attendance/scan", { body: { token, kind: kind || undefined, outlet: all ? outlet : undefined } });
-      setRes({ ok: true, text: `${r.staff} ${LABEL[r.kind] || r.kind}`, at: r.at });
+      setRes({ ok: true, text: `${r.staff} ${LABEL[r.kind] || r.kind}${r.note ? ` — ${r.note}` : ""}`, at: r.at });
       setLog((l) => [{ ...r, id: Date.now() }, ...l].slice(0, 20));
       try { navigator.vibrate?.(120); } catch { /* */ }
     } catch (e: any) {
@@ -48,9 +48,9 @@ export function Scan() {
             background: res.ok ? "#E3F2EA" : "#F8E1DF", color: res.ok ? "#1F5E43" : "#8E2C25", display: "flex", gap: 10, alignItems: "center", fontWeight: 600 }}>
             {res.ok ? <CheckCircle2 /> : <XCircle />}<span>{res.text}{res.at ? ` · ${fmtTime(res.at)}` : ""}</span></div>}
         </div>
-        <p className="small muted" style={{ textAlign: "center", marginTop: 8 }}>{kind ? `Every scan records: ${KINDS.find((k) => k[0] === kind)?.[1]}` : "Auto: clock in if she isn't in yet, otherwise clock out (or back from break)."}</p>
+        <p className="small muted" style={{ textAlign: "center", marginTop: 8 }}>{kind ? `Every scan records: ${KINDS.find((k) => k[0] === kind)?.[1]}` : "Auto: the first scan clocks her in, the next clocks her out. Clocked out by mistake? Scan again to clock her back in."}</p>
         {log.length > 0 && <div className="card flush" style={{ marginTop: 12 }}><table className="t"><tbody>{log.map((r) => (
-          <tr key={r.id}><td className="b">{r.staff}</td><td>{LABEL[r.kind] || r.kind}</td><td className="small muted">{fmtTime(r.at)}</td></tr>))}</tbody></table></div>}
+          <tr key={r.id}><td className="b">{r.staff}</td><td>{LABEL[r.kind] || r.kind}</td><td className="small muted">{fmtTime(r.at)}</td><td className="small" style={{ color: "#A4452C" }}>{r.note}</td></tr>))}</tbody></table></div>}
       </>}
     </Page>
   );

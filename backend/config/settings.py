@@ -224,6 +224,11 @@ SEDUISANT = {
     "KIOSK_QR_WINDOW_SECONDS": 30,              # the front-desk clock-in QR changes every 30 seconds
     "KIOSK_QR_GRACE_SECONDS": 3,                # a scan sent just as the code changed still counts
     "STAFF_QR_SECONDS": 30,                     # a staff member's own clock-in QR works for 30 seconds, once
+    # Late / leaving early: compared with her rostered shift (or these times when she has no shift that day)
+    "ATTENDANCE_LATE_GRACE_MIN": 5,             # clocking in more than this after the start counts as late
+    "ATTENDANCE_EARLY_GRACE_MIN": 0,            # clocking out more than this before the end counts as leaving early
+    "ATTENDANCE_DEFAULT_START": "10:00",
+    "ATTENDANCE_DEFAULT_END": "19:00",
     "OTP_DEV_ECHO": env_bool("OTP_DEV_ECHO", DEBUG),
     # Staff console second factor: "required" (authenticator app for every staff login), "optional" or "off".
     "STAFF_MFA": env("STAFF_MFA", "required"),

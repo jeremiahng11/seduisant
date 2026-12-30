@@ -6,7 +6,7 @@ import { ChevronLeft, ChevronRight, Download, MonitorSmartphone, Upload } from "
 import { CURRENCY, api, download, fmtDateTime, fmtTime, isoDate, list } from "../api";
 import { useAuth } from "../auth";
 import { SelectOutlet } from "../components/Layout";
-import { Avatar, Badge, ErrorText, matches, Modal, Page, SearchBox } from "../components/ui";
+import { Avatar, Badge, ErrorText, Field, matches, Modal, Page, SearchBox } from "../components/ui";
 
 /* ---------------- Duty roster: day / week / month ---------------- */
 const KINDS: Record<string, [string, string]> = { WORK: ["Work", "green"], OFF: ["Off", "grey"], LEAVE: ["Leave", "amber"], STAND_IN: ["Stand-in", "plum"] };
@@ -206,8 +206,9 @@ export function Attendance() {
   return (
     <Page title="Attendance" sub="Clock-in only works at the outlet: location, outlet Wi-Fi, live QR, registered phone and selfie must all pass."
       actions={<a className="btn" href="/kiosk" target="_blank"><MonitorSmartphone size={15} />Open front-desk QR kiosk</a>}>
+      <AttendanceDay />
       <div className="grid g2">
-        <div className="card flush"><div className="card-head"><h3>Today</h3><SearchBox value={find} onChange={setFind} placeholder="Search staff" width={180} /></div>
+        <div className="card flush"><div className="card-head"><h3>Clock events today</h3><SearchBox value={find} onChange={setFind} placeholder="Search staff" width={180} /></div>
           <table className="t"><tbody>{events.filter((e: any) => matches({ n: e.staff_name, k: e.kind, r: e.result }, find)).map((e: any) => (
             <tr key={e.id}><td><b>{e.staff_name}</b></td><td>{e.kind}</td><td>{fmtTime(e.at)}</td>
               <td><Badge tone={e.result === "BLOCKED" ? "red" : e.result === "CORRECTED" ? "amber" : "green"}>{e.result.toLowerCase()}</Badge></td>
@@ -228,6 +229,85 @@ export function Attendance() {
         </div>
       </div>
     </Page>
+  );
+}
+
+/* Each staff member's day: in / out against her shift, late and leaving early, leave / MC, and the manager's remark. */
+function AttendanceDay() {
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const all = can("attendance.all");
+  const [day, setDay] = useState(isoDate(new Date()));
+  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets"), enabled: all });
+  const [outlet, setOutlet] = useState("");
+  const { data } = useQuery({ queryKey: ["att-day", day, outlet], refetchInterval: 30000,
+    queryFn: () => api(`/attendance/day?date=${day}${outlet ? `&outlet=${outlet}` : ""}`) });
+  const [find, setFind] = useState("");
+  const [note, setNote] = useState<any>(null);
+  const [rules, setRules] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const saveNote = async () => {
+    setErr(null);
+    try { await api("/attendance/remark", { body: { staff: note.staff, date: day, remark: note.text, excuse_late: note.excuse_late, excuse_early: note.excuse_early } });
+      setNote(null); qc.invalidateQueries({ queryKey: ["att-day"] }); } catch (e) { setErr(e); }
+  };
+  const saveRules = async () => {
+    setErr(null);
+    try { await api("/hr/attendance-rules", { method: "PUT", body: rules }); setRules(null); qc.invalidateQueries({ queryKey: ["att-day"] }); } catch (e) { setErr(e); }
+  };
+  const r = data?.rules;
+  const rows = (data?.rows || []).filter((x: any) => matches({ n: x.name }, find));
+  const issues = rows.filter((x: any) => (x.late_min && !x.late_excused) || (x.early_min && !x.early_excused)).length;
+  return (
+    <div className="card flush" style={{ marginBottom: 16 }}>
+      <div className="card-head" style={{ flexWrap: "wrap", gap: 8 }}>
+        <h3>Day record{issues ? <span className="badge s-red" style={{ marginLeft: 8 }}>{issues} late / left early</span> : null}</h3>
+        <input type="date" className="input" style={{ width: 160 }} value={day} max={isoDate(new Date())} onChange={(e) => setDay(e.target.value)} />
+        {all && <select className="input" style={{ width: 200 }} value={outlet} onChange={(e) => setOutlet(e.target.value)}>
+          <option value="">All outlets</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>}
+        <SearchBox value={find} onChange={setFind} placeholder="Search staff" width={180} />
+      </div>
+      {r && <div className="small muted" style={{ padding: "0 16px 8px" }}>
+        Late = clocking in more than <b>{r.late_grace} min</b> after the shift starts · Leaving early = clocking out more than <b>{r.early_grace} min</b> before it ends ·
+        no shift that day: {r.default_start}–{r.default_end}. Approved leave / MC, or a remark marked excused, clears it.
+        {can("hr.manage", "attendance.all") && <> <a href="#" onClick={(e) => { e.preventDefault(); setRules({ ...r }); }}>Change</a></>}</div>}
+      <ErrorText error={err} />
+      <table className="t"><thead><tr><th>Staff</th><th>Shift</th><th>In</th><th>Out</th><th>Status</th><th>Remark</th><th /></tr></thead>
+        <tbody>{rows.map((x: any) => (
+          <tr key={x.staff}><td className="b">{x.name}<div className="small muted">{x.outlet}</div></td>
+            <td className="small">{x.leave || (x.rostered ? x.planned : <span className="muted">{x.planned} (no shift)</span>)}</td>
+            <td>{x.first_in || "—"}</td><td>{x.last_out || (x.clocked_in_now ? <span className="small muted">still in</span> : "—")}</td>
+            <td className="small">
+              {x.late_min > 0 && <div><Badge tone={x.late_excused ? "grey" : "red"}>Late {x.late_min} min{x.late_excused ? " · excused" : ""}</Badge></div>}
+              {x.early_min > 0 && <div style={{ marginTop: 2 }}><Badge tone={x.early_excused ? "grey" : "red"}>Left {x.early_min} min early{x.early_excused ? " · excused" : ""}</Badge></div>}
+              {!x.late_min && !x.early_min && (x.first_in ? <Badge tone="green">On time</Badge> : x.leave ? <Badge tone="blue">{x.leave}</Badge>
+                : x.rostered ? (day < isoDate(new Date()) ? <Badge tone={x.remark ? "grey" : "red"}>Absent{x.remark ? " · noted" : " · no leave"}</Badge> : <span className="muted">Not clocked in yet</span>)
+                : <span className="muted">No shift</span>)}</td>
+            <td className="small">{x.remark ? <>{x.remark.text}<div className="muted">— {x.remark.by}</div></> : ""}</td>
+            <td><button className="btn sm" onClick={() => setNote({ staff: x.staff, name: x.name, text: x.remark?.text || "", excuse_late: x.remark?.excuse_late ?? x.late_min > 0, excuse_early: x.remark?.excuse_early ?? x.early_min > 0, late: x.late_min, early: x.early_min })}>{x.remark ? "Edit remark" : "Remark"}</button></td></tr>))}
+          {!rows.length && <tr><td className="empty" colSpan={7}>No staff</td></tr>}</tbody></table>
+      {note && <Modal title={`Remark · ${note.name} · ${day}`} onClose={() => setNote(null)}>
+        <div className="col">
+          <Field label="Remark"><input className="input" value={note.text} onChange={(e) => setNote({ ...note, text: e.target.value })} placeholder="e.g. Traffic jam, informed manager at 9:50" autoFocus /></Field>
+          <label className="row small"><input type="checkbox" checked={note.excuse_late} onChange={(e) => setNote({ ...note, excuse_late: e.target.checked })} /> Excuse coming in late{note.late ? ` (${note.late} min)` : ""}</label>
+          <label className="row small"><input type="checkbox" checked={note.excuse_early} onChange={(e) => setNote({ ...note, excuse_early: e.target.checked })} /> Excuse leaving early{note.early ? ` (${note.early} min)` : ""}</label>
+          <ErrorText error={err} />
+          <button className="btn p" disabled={!note.text.trim()} onClick={saveNote}>Save remark</button>
+          <p className="small muted">Kept in the audit trail. Not excused = counted as late / leaving early without leave.</p>
+        </div></Modal>}
+      {rules && <Modal title="Late and leaving early" onClose={() => setRules(null)}>
+        <div className="col">
+          <div className="grid g2">
+            <Field label="Late after (minutes past shift start)"><input className="input" type="number" min={0} value={rules.late_grace} onChange={(e) => setRules({ ...rules, late_grace: e.target.value })} /></Field>
+            <Field label="Early if before (minutes before shift end)"><input className="input" type="number" min={0} value={rules.early_grace} onChange={(e) => setRules({ ...rules, early_grace: e.target.value })} /></Field>
+            <Field label="No shift: work starts"><input className="input" type="time" value={rules.default_start} onChange={(e) => setRules({ ...rules, default_start: e.target.value })} /></Field>
+            <Field label="No shift: work ends"><input className="input" type="time" value={rules.default_end} onChange={(e) => setRules({ ...rules, default_end: e.target.value })} /></Field>
+          </div>
+          <span className="small muted">E.g. shift 10:00–19:00, late after 5 min: clocking in at 10:06 is late; leaving at 18:59 with 0 min is early.</span>
+          <ErrorText error={err} />
+          <button className="btn p" onClick={saveRules}>Save</button>
+        </div></Modal>}
+    </div>
   );
 }
 

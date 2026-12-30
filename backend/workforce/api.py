@@ -73,8 +73,116 @@ def scan(request):
     if outlet is None:
         raise BusinessError("outlet_required", "Choose the outlet you're scanning at")
     ev = services.clock_by_scan(u, outlet, request.data.get("token"), request.data.get("kind") or None, ip=client_ip(request))
+    from workforce import attendance_day as A
+    day = timezone.localtime(ev.at).date()
+    d = A.days([ev.staff_id], day, day).get((ev.staff_id, day))
+    note = ""
+    if d and ev.kind == "IN" and d["late_min"] and ev.at == d["first_in"]:
+        note = f"{d['late_min']} min late (shift {d['planned_start']:%H:%M})" + (" — excused" if d["late_excused"] else "")
+    elif d and ev.kind == "OUT" and d["early_min"]:
+        note = f"Leaving {d['early_min']} min early (shift ends {d['planned_end']:%H:%M})" + (" — excused" if d["early_excused"] else "")
     return Response({"result": ev.result, "at": ev.at, "kind": ev.kind, "staff": ev.staff.user.name,
-                     "outlet": outlet.name}, status=201)
+                     "outlet": outlet.name, "note": note}, status=201)
+
+
+@api_view(["GET"])
+@permission_classes([HasCap.of("attendance.outlet", "attendance.all")])
+def attendance_day_view(request):
+    """Each staff member's day at an outlet: in / out, late, left early, leave, remark. ?date=&outlet="""
+    from datetime import date as _date
+    from people.models import StaffProfile
+    from workforce import attendance_day as A
+    u = request.user
+    try:
+        day = _date.fromisoformat(request.query_params.get("date") or timezone.localdate().isoformat())
+    except ValueError:
+        raise BusinessError("bad_date", "Dates look like 2026-12-31")
+    outlet_id = request.query_params.get("outlet") if u.has_cap("attendance.all") else u.outlet_id
+    staff = StaffProfile.objects.filter(user__is_active=True).select_related("user", "user__outlet")
+    if outlet_id:
+        from people.models import Shift
+        rostered = Shift.objects.filter(date=day, outlet_id=outlet_id).values("staff_id")
+        staff = staff.filter(Q(user__outlet_id=outlet_id) | Q(pk__in=rostered))
+    elif not u.has_cap("attendance.all"):
+        raise BusinessError("no_outlet", "You're not attached to an outlet", 403)
+    staff = list(staff.order_by("user__name"))
+    dd = A.days([s.pk for s in staff], day, day)
+    rows = []
+    for s in staff:
+        d = dd.get((s.pk, day))
+        if d is None:
+            d = {"staff": s.pk, "date": day, "events": [], "shift": None, "remark": None, "leave": None, "first_in": None,
+                 "last_out": None, "planned_start": A._t(A.rules()["default_start"], None), "planned_end": A._t(A.rules()["default_end"], None),
+                 "late_min": 0, "early_min": 0, "late_excused": False, "early_excused": False, "clocked_in_now": False, "leave_name": ""}
+        rows.append(A.as_json(d, s.user.name, getattr(s.user.outlet, "name", "")))
+    return Response({"date": day.isoformat(), "rules": A.rules(), "rows": rows})
+
+
+@api_view(["POST"])
+@permission_classes([HasCap.of("attendance.outlet", "attendance.all")])
+def attendance_remark(request):
+    """Outlet manager / admin note on a staff member's day; can excuse lateness or leaving early.
+    {staff, date, remark, excuse_late, excuse_early}. Audited."""
+    from datetime import date as _date
+    from people.models import StaffProfile
+    from workforce.models import AttendanceRemark
+    u = request.user
+    d = request.data
+    sp = StaffProfile.objects.select_related("user").filter(pk=d.get("staff")).first()
+    if sp is None:
+        raise BusinessError("staff_required", "Choose the staff member")
+    if sp.user_id == u.pk and not u.has_cap("attendance.all"):
+        raise BusinessError("own_record", "Your own record is noted by another manager or HQ", 403)
+    if not u.has_cap("attendance.all") and sp.user.outlet_id != u.outlet_id:
+        raise BusinessError("forbidden", "Not a staff member of your outlet", 403)
+    try:
+        day = _date.fromisoformat(str(d.get("date")))
+    except ValueError:
+        raise BusinessError("bad_date", "Choose the date")
+    text = (d.get("remark") or "").strip()
+    if not text:
+        raise BusinessError("remark_required", "Write the remark (why she was late / left early)")
+    m, made = AttendanceRemark.objects.get_or_create(staff=sp, date=day, defaults={"remark": text[:300], "by": u})
+    before = None if made else {"remark": m.remark, "excuse_late": m.excuse_late, "excuse_early": m.excuse_early}
+    m.remark, m.by = text[:300], u
+    m.excuse_late = str(d.get("excuse_late")).lower() in ("1", "true")
+    m.excuse_early = str(d.get("excuse_early")).lower() in ("1", "true")
+    m.save()
+    audit.log("attendance.remark", actor=u, outlet=sp.user.outlet_id, entity="AttendanceRemark", entity_id=m.pk, before=before,
+              after={"staff": sp.user.name, "date": str(day), "remark": m.remark, "excuse_late": m.excuse_late,
+                     "excuse_early": m.excuse_early})
+    return Response({"ok": True})
+
+
+@api_view(["GET", "PUT"])
+@permission_classes([HasCap.of("attendance.outlet", "attendance.all", "hr.manage")])
+def attendance_rules(request):
+    """When clocking in counts as late and clocking out as leaving early. PUT (HR / HQ):
+    {late_grace, early_grace, default_start, default_end}."""
+    from django.core.cache import cache
+    from core.models import SystemSetting
+    from workforce import attendance_day as A
+    if request.method == "PUT":
+        if not (request.user.has_cap("hr.manage") or request.user.has_cap("attendance.all")):
+            raise BusinessError("forbidden", "Only HR or HQ can change these", 403)
+        d, before = request.data, A.rules()
+        keys = {"late_grace": "ATTENDANCE_LATE_GRACE_MIN", "early_grace": "ATTENDANCE_EARLY_GRACE_MIN",
+                "default_start": "ATTENDANCE_DEFAULT_START", "default_end": "ATTENDANCE_DEFAULT_END"}
+        for k, key in keys.items():
+            if k not in d:
+                continue
+            v = str(d[k]).strip()
+            if k.endswith("grace"):
+                if not v.isdigit() or int(v) > 240:
+                    raise BusinessError("bad_minutes", "Minutes must be a whole number from 0 to 240")
+                v = int(v)
+            elif A._t(v, None) is None:
+                raise BusinessError("bad_time", "Times look like 10:00")
+            SystemSetting.objects.update_or_create(key=key, defaults={"value": v})
+            cache.delete(f"setting:{key}")
+        audit.log("attendance.rules", actor=request.user, entity="SystemSetting", entity_id="ATTENDANCE", before=before,
+                  after=A.rules())
+    return Response(A.rules())
 
 
 @api_view(["POST"])
