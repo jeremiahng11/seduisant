@@ -425,9 +425,33 @@ class ProductViewSet(CatalogViewSet):
 
 
 class PromoItemSerializer(serializers.ModelSerializer):
+    name = serializers.SerializerMethodField()
+    kind = serializers.SerializerMethodField()
+    max_price = serializers.SerializerMethodField()
+
     class Meta:
         model = PromoItem
         exclude = ["campaign"]
+
+    def _it(self, i):
+        return i.service or i.package or i.product
+
+    def get_name(self, i):
+        return getattr(self._it(i), "name", "")
+
+    def get_kind(self, i):
+        return "SERVICE" if i.service_id else "PACKAGE" if i.package_id else "PRODUCT"
+
+    def get_max_price(self, i):
+        it = self._it(i)
+        return str(it.max_price) if it else None
+
+    def validate(self, d):
+        if sum(1 for k in ("service", "package", "product") if d.get(k)) != 1:
+            raise serializers.ValidationError("Each promotion item is one treatment, package or product")
+        if d.get("promo_price") is None or d["promo_price"] <= 0:
+            raise serializers.ValidationError({"promo_price": "Enter the promotional price"})
+        return d
 
 
 class PromoSerializer(serializers.ModelSerializer):
@@ -441,6 +465,29 @@ class PromoSerializer(serializers.ModelSerializer):
 
     def get_live(self, c):
         return bool(c.authorised_by_id and c.is_active and c.starts <= timezone.localdate() <= c.ends)
+
+    def validate(self, d):
+        s, e = d.get("starts", getattr(self.instance, "starts", None)), d.get("ends", getattr(self.instance, "ends", None))
+        if s and e and e < s:
+            raise serializers.ValidationError({"ends": "Ends before it starts"})
+        if "items" in d and not d["items"]:
+            raise serializers.ValidationError({"items": "Add at least one item"})
+        return d
+
+    def update(self, c, data):
+        items = data.pop("items", None)
+        outlets = data.pop("outlets", None)
+        for k, v in data.items():
+            setattr(c, k, v)
+        c.authorised_by, c.authorised_at = None, None      # a changed campaign must be authorised again
+        c.save()
+        if outlets is not None:
+            c.outlets.set(outlets)
+        if items is not None:
+            c.items.all().delete()
+            for it in items:
+                PromoItem.objects.create(campaign=c, **it)
+        return c
 
     def create(self, data):
         items = data.pop("items")
@@ -460,6 +507,26 @@ class PromoViewSet(viewsets.ModelViewSet):
         if self.action in ("list", "retrieve"):
             return [HasCap.of("sales.pos", "promo.manage")()]
         return [HasCap.of("promo.manage")()]
+
+    def perform_create(self, ser):
+        c = ser.save()
+        audit.log("promo.create", entity="PromoCampaign", entity_id=c.pk, after=ser.data)
+
+    def perform_update(self, ser):
+        before = PromoSerializer(ser.instance).data
+        c = ser.save()
+        audit.log("promo.update", entity="PromoCampaign", entity_id=c.pk, before=before, after=PromoSerializer(c).data)
+
+    def perform_destroy(self, c):
+        from sales.models import InvoiceLine
+        before = PromoSerializer(c).data
+        if InvoiceLine.objects.filter(promo_campaign=c).exists():
+            c.is_active = False
+            c.save(update_fields=["is_active"])
+            audit.log("promo.switch_off", entity="PromoCampaign", entity_id=c.pk, before=before)
+        else:
+            c.delete()
+            audit.log("promo.delete", entity="PromoCampaign", entity_id=before["id"], before=before)
 
     @action(detail=True, methods=["post"])
     def authorise(self, request, pk=None):
@@ -506,3 +573,138 @@ class ProductComboViewSet(viewsets.ModelViewSet):
             c.delete()
             audit.log("catalog.combo_delete", actor=self.request.user, entity="ProductCombo", entity_id=before["id"], before=before)
         bump("catalog")
+
+
+# ---------------------------------------------------------------- set promos (several products, one price)
+class ProductSetItemSerializer(serializers.Serializer):
+    product = serializers.IntegerField()
+    qty = serializers.IntegerField(min_value=1, max_value=99, default=1)
+
+
+class ProductSetSerializer(serializers.ModelSerializer):
+    items = ProductSetItemSerializer(many=True, write_only=True)
+    products = serializers.SerializerMethodField()
+    worth = serializers.SerializerMethodField()
+    live = serializers.SerializerMethodField()
+    used = serializers.SerializerMethodField()
+
+    class Meta:
+        from catalog.models import ProductSet
+        model = ProductSet
+        fields = ["id", "name", "price", "is_active", "show_in_app", "starts", "ends", "outlets", "items", "products",
+                  "worth", "live", "used"]
+
+    def get_products(self, s):
+        return [{"product": i.product_id, "name": i.product.name, "sku": i.product.sku, "qty": i.qty,
+                 "max_price": str(i.product.max_price), "images": _images(i.product)[:1] if self.context.get("app") else []}
+                for i in s.items.all()]
+
+    def get_worth(self, s):
+        return str(s.worth)
+
+    def get_live(self, s):
+        return s.is_live()
+
+    def get_used(self, s):
+        from sales.models import InvoiceLine
+        return InvoiceLine.objects.filter(product_set=s).exists() if self.context.get("manage") else None
+
+    def validate(self, d):
+        if "price" in d and d["price"] <= 0:
+            raise serializers.ValidationError({"price": "The set price must be above zero"})
+        items = d.get("items")
+        if items is not None:
+            if len(items) < 2 and sum(i.get("qty", 1) for i in items) < 2:
+                raise serializers.ValidationError({"items": "A set needs at least two products"})
+            ids = [i["product"] for i in items]
+            if len(set(ids)) != len(ids):
+                raise serializers.ValidationError({"items": "Each product once (use the quantity for more)"})
+            if Product.objects.filter(pk__in=ids).count() != len(ids):
+                raise serializers.ValidationError({"items": "Unknown product"})
+        s, e = d.get("starts", getattr(self.instance, "starts", None)), d.get("ends", getattr(self.instance, "ends", None))
+        if s and e and e < s:
+            raise serializers.ValidationError({"ends": "Ends before it starts"})
+        return d
+
+    def _save_items(self, st, items):
+        from catalog.models import ProductSetItem
+        if items is None:
+            return
+        st.items.all().delete()
+        for i in items:
+            ProductSetItem.objects.create(set=st, product_id=i["product"], qty=i.get("qty", 1))
+
+    def create(self, d):
+        items, outlets = d.pop("items", None), d.pop("outlets", [])
+        st = super().create(d)
+        st.outlets.set(outlets)
+        self._save_items(st, items)
+        return st
+
+    def update(self, st, d):
+        items = d.pop("items", None)
+        st = super().update(st, d)
+        self._save_items(st, items)
+        return st
+
+
+class ProductSetViewSet(viewsets.ModelViewSet):
+    """Set promos: staff read the live ones (?live=1&outlet=); HQ / catalogue managers set them up. Audited."""
+    serializer_class = ProductSetSerializer
+    pagination_class = None
+
+    def get_permissions(self):
+        if self.action in ("list", "retrieve"):
+            return [HasCap.of("invoices.create", "sales.pos", "catalog.manage")()]
+        return [HasCap.of("catalog.manage")()]
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), "manage": self.request.user.has_cap("catalog.manage")}
+
+    def get_queryset(self):
+        from catalog.models import ProductSet
+        qs = ProductSet.objects.prefetch_related("items__product", "outlets")
+        p = self.request.query_params
+        if p.get("q"):
+            from django.db.models import Q
+            qs = qs.filter(Q(name__icontains=p["q"]) | Q(items__product__name__icontains=p["q"]) |
+                           Q(items__product__sku__icontains=p["q"])).distinct()
+        if p.get("live"):
+            out = int(p["outlet"]) if p.get("outlet") else None
+            return [s for s in qs if s.is_live(out)]
+        return qs
+
+    def perform_create(self, ser):
+        s = ser.save()
+        bump("catalog")
+        audit.log("catalog.set_create", actor=self.request.user, entity="ProductSet", entity_id=s.pk, after=ser.data)
+
+    def perform_update(self, ser):
+        before = ProductSetSerializer(ser.instance).data
+        s = ser.save()
+        bump("catalog")
+        audit.log("catalog.set_update", actor=self.request.user, entity="ProductSet", entity_id=s.pk, before=before,
+                  after=ProductSetSerializer(s).data)
+
+    def perform_destroy(self, s):
+        from sales.models import InvoiceLine
+        before = ProductSetSerializer(s).data
+        if InvoiceLine.objects.filter(product_set=s).exists():
+            s.is_active = False
+            s.save(update_fields=["is_active"])
+            audit.log("catalog.set_switch_off", actor=self.request.user, entity="ProductSet", entity_id=s.pk, before=before)
+        else:
+            s.delete()
+            audit.log("catalog.set_delete", actor=self.request.user, entity="ProductSet", entity_id=before["id"], before=before)
+        bump("catalog")
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def app_sets(request):
+    """Set promos shown in the client app at ?outlet=."""
+    from catalog.models import ProductSet
+    out = int(request.query_params["outlet"]) if request.query_params.get("outlet") else None
+    qs = ProductSet.objects.filter(show_in_app=True).prefetch_related("items__product__images", "outlets")
+    rows = [s for s in qs if s.is_live(out)]
+    return Response(ProductSetSerializer(rows, many=True, context={"app": True}).data)

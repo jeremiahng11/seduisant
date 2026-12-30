@@ -72,6 +72,9 @@ class InvoiceLine(models.Model):
                                        related_name="+")
     balance = models.ForeignKey("people.PackageBalance", null=True, blank=True, on_delete=models.SET_NULL,
                                 related_name="payment_lines", help_text="Payment towards this package's unpaid balance")
+    product_set = models.ForeignKey("catalog.ProductSet", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+                                    help_text="This line is one product of a set promo")
+    set_group = models.PositiveSmallIntegerField(null=True, blank=True, help_text="Lines of the same set on the invoice")
     combo = models.ForeignKey("catalog.ProductCombo", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
                               help_text="Sold as a combo: qty = number of combos, unit_price = combo price")
     price_status = models.CharField(max_length=15, choices=PriceStatus.choices, default=PriceStatus.OK)

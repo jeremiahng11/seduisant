@@ -555,7 +555,7 @@ export function Invoices() {
         <div key={i.id} className="card col" style={{ gap: 8 }}>
           <div className="row"><b className="grow">{i.code}</b><span className={`badge ${label(i)[1]}`}>{label(i)[0]}</span></div>
           <div className="small muted">{i.outlet_name} · {fmtDate(i.created_at)}{i.status === "UNPAID" && i.due_date ? ` · due ${fmtDate(i.due_date)}` : ""}{i.status === "PAID" && i.paid_at ? ` · paid ${fmtDate(i.paid_at)}` : ""}</div>
-          {i.lines.map((l: any) => <div key={l.id} className="row small"><span className="grow">{l.qty}× {l.name}{l.description && l.combo ? ` (${l.description})` : ""}</span><span>{rm(Number(l.unit_price) * l.qty)}</span></div>)}
+          {i.lines.map((l: any) => <div key={l.id} className="row small"><span className="grow">{l.qty}× {l.name}{l.description && (l.combo || l.product_set) ? ` (${l.description})` : ""}</span><span>{rm(Number(l.unit_price) * l.qty)}</span></div>)}
           {i.notes && <div className="small muted">{i.notes}</div>}
           <div className="row"><b className="grow">Total</b><b>{rm(i.total)}</b></div>
           {i.status === "UNPAID" && Number(i.paid_amount) > 0 && <div className="row small"><span className="grow">Paid so far</span><span>{rm(i.paid_amount)}</span></div>}
@@ -586,7 +586,7 @@ function Find({ value, onChange, placeholder }: { value: string; onChange: (v: s
 const has = (q: string, ...xs: any[]) => !q.trim() || xs.some((x) => String(x ?? "").toLowerCase().includes(q.trim().toLowerCase()));
 
 /* ---------------- Shop: buy treatments, packages and products ---------------- */
-type CartItem = { item_type: "SERVICE" | "PACKAGE" | "PRODUCT"; item_id: number; name: string; price: number; qty: number; sub?: string; combo_id?: number };
+type CartItem = { item_type: "SERVICE" | "PACKAGE" | "PRODUCT" | "SET"; item_id: number; name: string; price: number; qty: number; sub?: string; combo_id?: number };
 const CART_KEY = "sed-cart";
 const loadCart = (): { outlet: number | null; items: CartItem[] } => {
   try { return JSON.parse(sessionStorage.getItem(CART_KEY) || "") || { outlet: null, items: [] }; } catch { return { outlet: null, items: [] }; }
@@ -607,6 +607,7 @@ export function Shop() {
   const outlet = cart.outlet || prof?.home_outlet || (outlets.length === 1 ? outlets[0].id : null);
   const path = { SERVICE: "/services", PACKAGE: "/packages", PRODUCT: "/products" }[tab];
   const { data: rows = [], isLoading } = useQuery({ queryKey: ["shop", tab, outlet], enabled: !!outlet, queryFn: () => list(`${path}?outlet=${outlet}&limit=300`) });
+  const { data: sets = [] } = useQuery({ queryKey: ["shop-sets", outlet], enabled: !!outlet, queryFn: () => api(`/shop/sets?outlet=${outlet}`).catch(() => []) });
   const update = (c: any) => { setCart(c); saveCart(c); };
   const setOutlet = (id: number) => update({ outlet: id, items: id === outlet ? cart.items : [] });
   const same = (i: CartItem, t: string, id: number, combo?: any) => i.item_type === t && i.item_id === id && (i.combo_id || 0) === (combo?.id || 0);
@@ -614,7 +615,9 @@ export function Shop() {
   const change = (t: CartItem["item_type"], r: any, d: number, combo?: any) => {
     const items = [...cart.items];
     const k = items.findIndex((i) => same(i, t, r.id, combo));
-    if (k < 0 && d > 0) items.push(combo
+    if (k < 0 && d > 0) items.push(t === "SET"
+      ? { item_type: t, item_id: r.id, name: r.name, price: Number(r.price), qty: 1, sub: r.products.map((p: any) => `${p.qty > 1 ? `${p.qty}× ` : ""}${p.name}`).join(" + ") }
+      : combo
       ? { item_type: t, item_id: r.id, name: r.name, price: Number(combo.price), qty: 1, combo_id: combo.id, sub: `${combo.title} · ${combo.units} pcs` }
       : { item_type: t, item_id: r.id, name: r.name, price: Number(r.normal_price), qty: 1,
       sub: t === "PACKAGE" ? `${r.sessions} sessions` : t === "SERVICE" ? `${r.duration_min} min` : r.brand });
@@ -661,6 +664,20 @@ export function Shop() {
       {outlet && !isLoading && !rows.length && <div className="card small muted">No products for sale at this outlet yet.</div>}
       <div className="small muted">Treatments and packages are arranged with your beautician at the outlet.</div>
       {rows.length > 4 && <Find value={find} onChange={setFind} placeholder="Search products" />}
+      {sets.filter((st: any) => has(find, st.name, ...st.products.map((p: any) => p.name))).map((st: any) => {
+        const q = qtyOf("SET", st.id);
+        return (
+          <div key={`set${st.id}`} className="card col" style={{ gap: 6, border: "1px solid #E8D6C2" }}>
+            {st.products.find((p: any) => p.images?.[0]) && <img src={st.products.find((p: any) => p.images?.[0]).images[0].url} alt={st.name} loading="lazy" style={{ width: "100%", aspectRatio: "4 / 3", objectFit: "cover", borderRadius: 12, background: "#F3ECE6" }} />}
+            <div className="row"><Gift size={16} color="#8D571F" /><b className="grow">{st.name}</b><b>{rm(st.price)}</b></div>
+            <div className="small">{st.products.map((p: any) => `${p.qty > 1 ? `${p.qty}× ` : ""}${p.name}`).join(" + ")}</div>
+            {Number(st.worth) > Number(st.price) && <div className="small muted">Worth {rm(st.worth)} · save {rm(Number(st.worth) - Number(st.price))}</div>}
+            <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+              {q > 0 ? <><button className="pill" onClick={() => change("SET", st, -1)}>−</button><b>{q}</b><button className="pill" onClick={() => change("SET", st, 1)}>+</button></>
+                : <button className="pill on" onClick={() => change("SET", st, 1)}>Add set</button>}
+            </div>
+          </div>);
+      })}
       {rows.filter((r: any) => has(find, r.name, r.brand, r.description)).map((r: any) => {
         const q = qtyOf(tab, r.id);
         return (
