@@ -105,7 +105,47 @@ export function Settings() {
         {saved && <div className="note" style={{ marginTop: 12 }}>Saved. Reloading…</div>}
         <p className="small muted" style={{ marginTop: 12 }}>Every change is recorded in the audit trail.</p>
       </div>
+      <InvoiceBranding />
     </Page>
+  );
+}
+
+/* Logo and Terms & Conditions printed on every invoice PDF (all outlets, all staff). */
+function InvoiceBranding() {
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ["invoice-settings"], queryFn: () => api("/settings/invoice") });
+  const [terms, setTerms] = useState<string | null>(null);
+  const [err, setErr] = useState<any>(null);
+  const [msg, setMsg] = useState("");
+  const send = async (f: FormData, done: string) => {
+    setErr(null); setMsg("");
+    try { await api("/settings/invoice", { form: f }); await qc.invalidateQueries({ queryKey: ["invoice-settings"] }); setMsg(done); } catch (e) { setErr(e); }
+  };
+  const upload = (file?: File | null) => { if (!file) return; const f = new FormData(); f.append("logo", file); send(f, "Logo saved — it's on every invoice from now on."); };
+  const t = terms ?? data?.terms ?? "";
+  return (
+    <div className="card col" style={{ maxWidth: 640, marginTop: 16, gap: 12 }}>
+      <h3>Invoices</h3>
+      <span className="small muted">Printed on every invoice PDF, for all outlets and all staff.</span>
+      <div className="row" style={{ gap: 14, alignItems: "center" }}>
+        <div style={{ width: 220, height: 90, border: "1px dashed #D8C8BA", borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center", background: "#fff" }}>
+          {data?.logo ? <img src={data.logo} alt="Invoice logo" style={{ maxWidth: 200, maxHeight: 76 }} /> : <span className="small muted">No logo — shows "SÉDUISANT"</span>}</div>
+        <div className="col" style={{ gap: 6 }}>
+          <label className="btn" style={{ cursor: "pointer" }}>{data?.logo ? "Change logo" : "Upload logo"}
+            <input type="file" accept="image/png,image/jpeg,image/webp" style={{ display: "none" }} onChange={(e) => upload(e.target.files?.[0])} /></label>
+          {data?.logo && <button className="btn ghost sm" onClick={() => { const f = new FormData(); f.append("remove_logo", "1"); send(f, "Logo removed."); }}>Remove</button>}
+          <span className="small muted">PNG with a transparent background looks best.</span>
+        </div>
+      </div>
+      <Field label="Terms & Conditions (printed at the bottom of every invoice)">
+        <textarea className="input" rows={7} value={t} maxLength={4000} onChange={(e) => setTerms(e.target.value)}
+          placeholder={"e.g.\n1. Packages are non-refundable and non-transferable.\n2. Packages are valid for 12 months from purchase.\n3. Please give 24 hours' notice to change an appointment."} /></Field>
+      <div className="row" style={{ gap: 8 }}>
+        <button className="btn p" disabled={terms === null || terms === (data?.terms ?? "")} onClick={() => { const f = new FormData(); f.append("terms", t); send(f, "Terms & Conditions saved."); setTerms(null); }}>Save Terms &amp; Conditions</button>
+        <span className="small muted">{t.length}/4000</span></div>
+      <ErrorText error={err} />
+      {msg && <div className="note small">{msg}</div>}
+    </div>
   );
 }
 
