@@ -50,7 +50,7 @@ CAPS = {
     "hr.approve_all": "Approve leave / extra hours at any outlet; edit and import leave entitlements",
     "hr.approve_outlet": "Approve leave / extra hours at own outlet",
     "attendance.all": "Attendance for all outlets",
-    "attendance.outlet": "Attendance for own outlet",
+    "attendance.outlet": "Attendance for own outlet: scan staff in / out, day record, remarks, phone approvals",
     # compensation (confidential)
     "commission.rules": "Set commission & service point rules and targets",
     "payroll.view": "View salaries, payroll, commission payouts, payslips and the salary payment list",
@@ -85,7 +85,8 @@ ROLE_CAPS = {
         "clients.assign", "stock.manage",
         "reports.outlet", "audit.outlet", "staff.outlet", "roster.view", "hr.approve_outlet", "attendance.outlet",
     },
-    Role.FRONT_DESK: EVERYONE | {"bookings.outlet", "refund.with_pin", "roster.view", "einvoice.issue"},
+    # Front desk: bookings, payments and the outlet's attendance (scan staff in / out, day record, remarks).
+    Role.FRONT_DESK: EVERYONE | {"bookings.outlet", "refund.with_pin", "roster.view", "einvoice.issue", "attendance.outlet"},
     # Staff: her own work (bookings, leave, payslip) plus the outlet roster and who's on leave.
     Role.STAFF: EVERYONE | {"bookings.own", "roster.view"},
     # Accounts / Finance: sales reports, audit trail and invoicing. Salaries & payroll only for the people the Owner
