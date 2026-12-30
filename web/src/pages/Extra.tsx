@@ -106,7 +106,49 @@ export function Settings() {
         <p className="small muted" style={{ marginTop: 12 }}>Every change is recorded in the audit trail.</p>
       </div>
       <InvoiceBranding />
+      <PrivacyContact />
+      <MonitoringTest />
     </Page>
+  );
+}
+
+/* Check that error monitoring (Sentry) is connected: sends one test error from the server and one from this page. */
+function MonitoringTest() {
+  const [msg, setMsg] = useState<string>("");
+  const [err, setErr] = useState<any>(null);
+  const test = async () => {
+    setErr(null); setMsg("");
+    setTimeout(() => { throw new Error("Séduisant test error from the console (sent on purpose from Settings)"); }, 0);
+    try { await api("/settings/sentry-test", { body: {} }); }
+    catch (e: any) { if (e?.code === "not_configured") setErr(e); else setMsg("Test errors sent. They should appear in Sentry within a minute (one from the server, one from this page if the console's DSN is set)."); }
+  };
+  return (
+    <div className="card" style={{ marginTop: 16 }}>
+      <h3 style={{ margin: 0 }}>Error monitoring</h3>
+      <p className="small muted">Crashes on the live site are sent to Sentry, without client or staff details. Set SENTRY_DSN (API, worker, beat) and VITE_SENTRY_DSN (console, client app) on Render to turn it on.</p>
+      <ErrorText error={err} />{msg && <div className="note small">{msg}</div>}
+      <button className="btn" onClick={test}>Send a test error</button>
+    </div>
+  );
+}
+
+/* Company and contact details shown on the public Privacy Notice (/privacy, PDPA). */
+function PrivacyContact() {
+  const { data, refetch } = useQuery({ queryKey: ["privacy-contact"], queryFn: () => api("/privacy") });
+  const [d, setD] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const [ok, setOk] = useState(false);
+  const v = d || data?.values || {};
+  const save = async () => { setErr(null); setOk(false); try { await api("/privacy", { method: "PUT", body: v }); setD(null); setOk(true); refetch(); } catch (e) { setErr(e); } };
+  return (
+    <div className="card" style={{ marginTop: 16 }}>
+      <div className="row"><h3 className="grow" style={{ margin: 0 }}>Privacy notice (PDPA)</h3><a className="btn sm" href="/privacy" target="_blank" rel="noreferrer">Open the notice</a></div>
+      <p className="small muted">Shown to clients and staff on the Privacy Notice page, in English and Bahasa Malaysia. Have your adviser check the wording before launch.</p>
+      <div className="grid g2">{data && Object.entries(data.labels).map(([k, label]: any) => (
+        <Field key={k} label={label}><input className="input" value={v[k] || ""} placeholder={k === "updated" ? "2027-01-01" : ""} onChange={(e) => setD({ ...v, [k]: e.target.value })} /></Field>))}</div>
+      <ErrorText error={err} />{ok && <div className="note small">Saved.</div>}
+      <button className="btn p" disabled={!d} onClick={save}>Save</button>
+    </div>
   );
 }
 

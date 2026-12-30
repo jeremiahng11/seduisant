@@ -261,7 +261,11 @@ function AttendanceDay() {
   };
   const saveRules = async () => {
     setErr(null);
-    try { await api("/hr/attendance-rules", { method: "PUT", body: rules }); setRules(null); qc.invalidateQueries({ queryKey: ["att-day"] }); } catch (e) { setErr(e); }
+    const { penalty, ...base } = rules;
+    const body: any = can("hr.manage", "attendance.all") ? base : {};
+    if (can("payroll.manage") && penalty) Object.assign(body, { penalty_mode: penalty.mode, count_early: penalty.count_early, hours_per_day: penalty.hours_per_day,
+      fixed_amount: penalty.fixed_amount, allowance_amount: penalty.allowance_amount, allowance_max_lates: penalty.allowance_max_lates });
+    try { await api("/hr/attendance-rules", { method: "PUT", body }); setRules(null); qc.invalidateQueries({ queryKey: ["att-day"] }); } catch (e) { setErr(e); }
   };
   const r = data?.rules;
   const rows = (data?.rows || []).filter((x: any) => matches({ n: x.name }, find));
@@ -278,7 +282,8 @@ function AttendanceDay() {
       {r && <div className="small muted" style={{ padding: "0 16px 8px" }}>
         Late = clocking in more than <b>{r.late_grace} min</b> after the shift starts · Leaving early = clocking out more than <b>{r.early_grace} min</b> before it ends ·
         no shift that day: {r.default_start}–{r.default_end}. Approved leave / MC, or a remark marked excused, clears it.
-        {can("hr.manage", "attendance.all") && <> <a href="#" onClick={(e) => { e.preventDefault(); setRules({ ...r }); }}>Change</a></>}</div>}
+        {r.penalty && <> Payroll: <b>{r.penalty.modes[r.penalty.mode]}</b>.</>}
+        {can("hr.manage", "attendance.all", "payroll.manage") && <> <a href="#" onClick={(e) => { e.preventDefault(); setRules({ ...r, penalty: r.penalty && { ...r.penalty } }); }}>Change</a></>}</div>}
       <ErrorText error={err} />
       <table className="t"><thead><tr><th>Staff</th><th>Shift</th><th>In</th><th>Out</th><th>All clocks</th><th className="num">Hours</th><th>Status</th><th>Remark</th><th /></tr></thead>
         <tbody>{rows.map((x: any) => (
@@ -316,6 +321,7 @@ function AttendanceDay() {
           </div>
           <label className="row small"><input type="checkbox" checked={!!rules.selfie_required} onChange={(e) => setRules({ ...rules, selfie_required: e.target.checked })} /> Staff must take a selfie when they scan the front-desk QR</label>
           <span className="small muted">E.g. shift 10:00–19:00, late after 5 min: clocking in at 10:06 is late; leaving at 18:59 with 0 min is early.</span>
+          {rules.penalty && <PenaltyRules p={rules.penalty} edit={can("payroll.manage")} onChange={(penalty) => setRules({ ...rules, penalty })} />}
           <ErrorText error={err} />
           <button className="btn p" onClick={saveRules}>Save</button>
         </div></Modal>}
@@ -507,3 +513,25 @@ export function HrSettings() {
   );
 }
 
+
+/* What lateness does to pay (payroll managers change it). Only unexcused late / early days count. */
+function PenaltyRules({ p, edit, onChange }: { p: any; edit: boolean; onChange: (p: any) => void }) {
+  const set = (k: string, v: any) => onChange({ ...p, [k]: v });
+  return (
+    <div className="card" style={{ background: "var(--blush)", border: "none" }}>
+      <b>In payroll</b>
+      <Field label="What happens"><select className="input" disabled={!edit} value={p.mode} onChange={(e) => set("mode", e.target.value)}>
+        {Object.entries(p.modes).map(([k, v]: any) => <option key={k} value={k}>{v}</option>)}</select></Field>
+      {p.mode === "DEDUCT" && <><Field label="Working hours per day"><input className="input" type="number" min={1} max={24} disabled={!edit} value={p.hours_per_day} onChange={(e) => set("hours_per_day", e.target.value)} /></Field>
+        <span className="small muted">Minutes late × (basic + fixed allowance) ÷ 26 ÷ hours per day. E.g. RM 2,600, 8 hours: RM 0.21 a minute, 35 minutes = RM 7.29.</span></>}
+      {p.mode === "FIXED" && <><Field label="Amount per late day (RM)"><input className="input" type="number" min={0} step="0.01" disabled={!edit} value={p.fixed_amount} onChange={(e) => set("fixed_amount", e.target.value)} /></Field>
+        <span className="small" style={{ color: "#A4452C" }}>Note: the Employment Act only allows fixed fines with the Labour Department's approval. Deducting the time missed, or an attendance allowance, is the usual safe choice.</span></>}
+      {p.mode === "ALLOWANCE" && <div className="grid g2">
+        <Field label="Attendance allowance (RM / month)"><input className="input" type="number" min={0} step="0.01" disabled={!edit} value={p.allowance_amount} onChange={(e) => set("allowance_amount", e.target.value)} /></Field>
+        <Field label="Not paid from this many lates"><input className="input" type="number" min={1} disabled={!edit} value={p.allowance_max_lates} onChange={(e) => set("allowance_max_lates", e.target.value)} /></Field></div>}
+      {p.mode !== "NONE" && <label className="row small"><input type="checkbox" disabled={!edit} checked={!!p.count_early} onChange={(e) => set("count_early", e.target.checked)} /> Leaving early counts too</label>}
+      <span className="small muted">{p.mode === "NONE" ? "Lates are listed on each draft payslip for HR to see; pay doesn't change." : "Shown as its own line on the draft payslip, so you can check it before publishing."}
+        {!edit && " Only payroll can change this."}</span>
+    </div>
+  );
+}

@@ -179,7 +179,8 @@ def attendance_day_view(request):
                  "last_out": None, "planned_start": A._t(A.rules()["default_start"], None), "planned_end": A._t(A.rules()["default_end"], None),
                  "late_min": 0, "early_min": 0, "late_excused": False, "early_excused": False, "clocked_in_now": False, "leave_name": ""}
         rows.append(A.as_json(d, s.user.name, getattr(s.user.outlet, "name", "")))
-    return Response({"date": day.isoformat(), "rules": A.rules(), "rows": rows})
+    from workforce import penalty
+    return Response({"date": day.isoformat(), "rules": {**A.rules(), "penalty": penalty.rules()}, "rows": rows})
 
 
 @api_view(["POST"])
@@ -227,7 +228,8 @@ def attendance_rules(request):
     from core.models import SystemSetting
     from workforce import attendance_day as A
     if request.method == "PUT":
-        if not (request.user.has_cap("hr.manage") or request.user.has_cap("attendance.all")):
+        if not (request.user.has_cap("hr.manage") or request.user.has_cap("attendance.all")
+                or request.user.has_cap("payroll.manage")):
             raise BusinessError("forbidden", "Only HR or HQ can change these", 403)
         d, before = request.data, A.rules()
         keys = {"late_grace": "ATTENDANCE_LATE_GRACE_MIN", "early_grace": "ATTENDANCE_EARLY_GRACE_MIN",
@@ -247,9 +249,42 @@ def attendance_rules(request):
                 raise BusinessError("bad_time", "Times look like 10:00")
             SystemSetting.objects.update_or_create(key=key, defaults={"value": v})
             cache.delete(f"setting:{key}")
+        from workforce import penalty
+        pen = {"penalty_mode": "ATTENDANCE_PENALTY_MODE", "count_early": "ATTENDANCE_PENALTY_COUNT_EARLY",
+               "hours_per_day": "ATTENDANCE_PENALTY_HOURS_PER_DAY", "fixed_amount": "ATTENDANCE_PENALTY_FIXED",
+               "allowance_amount": "ATTENDANCE_ALLOWANCE_AMOUNT", "allowance_max_lates": "ATTENDANCE_ALLOWANCE_MAX_LATES"}
+        if any(k in d for k in pen):
+            # these change pay: payroll people only
+            if not request.user.has_cap("payroll.manage"):
+                raise BusinessError("forbidden", "Only payroll can change the lateness penalty", 403)
+            before_pen = penalty.rules()
+            for k, key in pen.items():
+                if k not in d:
+                    continue
+                v = d[k]
+                if k == "penalty_mode":
+                    v = str(v).upper()
+                    if v not in penalty.MODES:
+                        raise BusinessError("bad_mode", "Choose one of the penalty options")
+                elif k == "count_early":
+                    v = str(v).lower() in ("1", "true")
+                else:
+                    try:
+                        v = Decimal(str(v or 0))
+                    except Exception:
+                        raise BusinessError("bad_amount", "Enter a number")
+                    if v < 0 or v > 10000 or (k == "hours_per_day" and not (1 <= v <= 24)):
+                        raise BusinessError("bad_amount", "That number is out of range")
+                    v = int(v) if k == "allowance_max_lates" else str(v)
+                SystemSetting.objects.update_or_create(key=key, defaults={"value": v})
+                cache.delete(f"setting:{key}")
+            audit.log("attendance.penalty", actor=request.user, entity="SystemSetting", entity_id="ATTENDANCE_PENALTY",
+                      before={k: v for k, v in before_pen.items() if k != "modes"},
+                      after={k: v for k, v in penalty.rules().items() if k != "modes"})
         audit.log("attendance.rules", actor=request.user, entity="SystemSetting", entity_id="ATTENDANCE", before=before,
                   after=A.rules())
-    return Response(A.rules())
+    from workforce import penalty
+    return Response({**A.rules(), "penalty": penalty.rules()})
 
 
 @api_view(["POST"])

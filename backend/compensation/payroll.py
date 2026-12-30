@@ -85,6 +85,15 @@ def build(sal: SalaryProfile, year, month):
             earn[bucket[it.kind]] += amt
             lines.append({"label": it.label, "amount": str(amt), "type": "earning", "kind": it.kind})
 
+    # lateness / leaving early (Attendance rules): only unexcused days; a deduction works like unpaid leave
+    from workforce import penalty
+    att_allow, att_deduct, att_lines, att_note, att_rec = penalty.payslip(sal, year, month)
+    lines.extend(att_lines)
+    earn["allowance"] += att_allow
+    unpaid += att_deduct
+    if att_note:
+        notes.append(att_note)
+
     epf_wages = earn["basic"] + earn["fixed"] + earn["allowance"] + earn["commission"] + earn["bonus"] - unpaid
     socso_wages = earn["basic"] + earn["fixed"] + earn["allowance"] + earn["commission"] + earn["overtime"] - unpaid
     gross = sum(earn.values(), ZERO) - unpaid
@@ -116,7 +125,9 @@ def build(sal: SalaryProfile, year, month):
         epf_wages=epf_wages, socso_wages=socso_wages, epf_employee=epf_ee, epf_employer=epf_er,
         socso_employee=so_ee, skbbk_employee=sk_ee, socso_employer=so_er, eis_employee=eis_ee, eis_employer=eis_er,
         pcb=pcb, hrd_levy=hrd).items()}
-    statutory.update(socso_category=category, age=age, residency=sal.residency, notes=notes)
+    statutory.update(socso_category=category, age=age, residency=sal.residency, notes=notes,
+                     late_days=att_rec["late_days"], late_min=att_rec["late_min"],
+                     early_days=att_rec["early_days"], early_min=att_rec["early_min"])
     return dict(lines=lines, gross=gross.quantize(TWO), deductions=deductions.quantize(TWO),
                 net=(gross - deductions).quantize(TWO), statutory=statutory, employer_cost=employer.quantize(TWO))
 

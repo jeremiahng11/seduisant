@@ -229,6 +229,12 @@ SEDUISANT = {
     "ATTENDANCE_EARLY_GRACE_MIN": 0,            # clocking out more than this before the end counts as leaving early
     "ATTENDANCE_DEFAULT_START": "10:00",
     "ATTENDANCE_DEFAULT_END": "19:00",
+    "ATTENDANCE_PENALTY_MODE": "NONE",          # NONE / DEDUCT / FIXED / ALLOWANCE (workforce/penalty.py)
+    "ATTENDANCE_PENALTY_COUNT_EARLY": True,     # leaving early counts like being late
+    "ATTENDANCE_PENALTY_HOURS_PER_DAY": 8,
+    "ATTENDANCE_PENALTY_FIXED": 0,
+    "ATTENDANCE_ALLOWANCE_AMOUNT": 0,
+    "ATTENDANCE_ALLOWANCE_MAX_LATES": 3,        # allowance paid only with fewer lates than this
     "CLOCK_SELFIE_REQUIRED": False,             # staff scanning the front-desk QR must also take a selfie
     "OTP_DEV_ECHO": env_bool("OTP_DEV_ECHO", DEBUG),
     # Staff console second factor: "required" (authenticator app for every staff login), "optional" or "off".
@@ -253,3 +259,30 @@ SEDUISANT = {
     "FACE_MATCH_PROVIDER": env("FACE_MATCH_PROVIDER", "review"),
 }
 FIELD_ENCRYPTION_KEY = env("FIELD_ENCRYPTION_KEY", "")
+
+# ---------------------------------------------------------------- error monitoring (Sentry)
+# Set SENTRY_DSN on the API, worker and beat services to turn it on. No personal data is sent: no user names, emails,
+# IPs, cookies, request bodies or query strings — only the error, the page and the user's internal id and role.
+SENTRY_DSN = env("SENTRY_DSN", "")
+if SENTRY_DSN:
+    import sentry_sdk
+
+    def _scrub(event, hint):
+        req = event.get("request") or {}
+        for k in ("data", "cookies", "query_string", "env"):
+            req.pop(k, None)
+        hdrs = req.get("headers") or {}
+        req["headers"] = {k: v for k, v in hdrs.items() if k.lower() in ("user-agent", "content-type", "referer", "host")}
+        user = event.get("user") or {}
+        event["user"] = {k: v for k, v in user.items() if k in ("id", "role")}
+        return event
+
+    sentry_sdk.init(
+        dsn=SENTRY_DSN,
+        environment=env("SENTRY_ENVIRONMENT", "production"),
+        release=env("RENDER_GIT_COMMIT", "") or None,
+        send_default_pii=False,
+        traces_sample_rate=float(env("SENTRY_TRACES_RATE", "0") or 0),
+        before_send=_scrub,
+        max_request_body_size="never",
+    )

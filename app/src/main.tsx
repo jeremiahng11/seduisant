@@ -7,6 +7,9 @@ import "./styles.css";
 import { resyncPush } from "./push";
 import { api, loadConfig } from "./api";
 import { Book, Bookings, BookingDetail, ChangePassword, ConfirmTreatment, Home, Invoices, Login, Me, Packages, Payments, Shop } from "./screens";
+import { PrivacyNotice } from "./privacy";
+import { startMonitoring } from "./monitoring";
+startMonitoring("client-app");
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 15000, retry: 1, refetchOnWindowFocus: true } } });
 
@@ -38,7 +41,8 @@ function App() {
   return (
     <Ctx.Provider value={{ me, setMe }}>
       <BrowserRouter>
-        {!me ? (
+        {location.pathname === "/privacy" ? <Routes><Route path="/privacy" element={<div className="app" style={{ background: "#fff" }}><PrivacyNotice show="clients" /></div>} /></Routes>
+        : !me ? (
           <Routes><Route path="*" element={<Login />} /></Routes>
         ) : me.must_change_password ? (
           <ChangePassword forced />

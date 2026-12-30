@@ -96,6 +96,14 @@ class SalaryProfile(models.Model):
     eis_exempt = models.BooleanField(default=False, help_text="e.g. aged 57+ and never contributed to EIS before 57")
     pcb_monthly = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
                                       help_text="Monthly tax deduction (PCB / MTD) from LHDN's calculator")
+    class IdType(models.TextChoices):
+        NRIC = "NRIC", "MyKad (new IC)"
+        PASSPORT = "PASSPORT", "Passport"
+
+    # Only for the EPF / PERKESO / LHDN upload files. Stored encrypted; the screens show the last 4 digits only.
+    id_type = models.CharField(max_length=10, choices=IdType.choices, default=IdType.NRIC)
+    id_number_enc = models.TextField(blank=True)
+    id_country = models.CharField(max_length=2, blank=True, help_text="Passport country, 2 letters (ID, BD, NP...)")
     effective_from = models.DateField()
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -95,7 +95,7 @@ export function Login() {
       {!join && passkeySupported() && <button className="cta2" disabled={busy} onClick={bio}><Fingerprint size={18} style={{ verticalAlign: "middle" }} /> Use Face ID / fingerprint</button>}
       {!join && <p className="small muted" style={{ textAlign: "center" }}>Existing client without a password, or forgot it? Ask the front desk at your next visit and they'll set one up for you.</p>}
       <button className="pill" style={{ alignSelf: "center" }} onClick={() => { setErr(null); setStep(join ? "signin" : "join"); }}>{join ? "Already a member? Sign in" : "New here? Join as a member"}</button>
-      <p className="small muted" style={{ textAlign: "center" }}>By continuing you agree to our Terms and Privacy Notice (PDPA).</p>
+      <p className="small muted" style={{ textAlign: "center" }}>By continuing you agree to how we use your data in our <a href="/privacy">Privacy Notice</a> (PDPA).</p>
     </div></div>
   );
 }
@@ -466,6 +466,7 @@ export function Me() {
       {notes.map((n: any) => <div key={n.id} className="card"><b className="small">{n.title}</b><div className="small muted">{n.body}</div></div>)}
       {!notes.length && <div className="card small muted">No notifications yet</div>}
       <details className="card"><summary className="b small" style={{ cursor: "pointer" }}>Change password</summary><div style={{ marginTop: 12 }}><ChangePassword /></div></details>
+      <a className="small muted" style={{ textAlign: "center", display: "block" }} href="/privacy">Privacy Notice · Notis Privasi</a>
       <button className="cta2" onClick={() => { localStorage.clear(); setMe(null); }}>Sign out</button>
     </div>
   );
