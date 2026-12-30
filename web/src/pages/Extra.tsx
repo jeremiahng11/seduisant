@@ -5,7 +5,7 @@ import { Download, ShieldCheck } from "lucide-react";
 import { api, download, fmtDateTime, fmtTime, isoDate, list, rm } from "../api";
 import { useAuth } from "../auth";
 
-import { Badge, ErrorText, Field, Kpi, Modal, Page, Status } from "../components/ui";
+import { Badge, ErrorText, Field, Kpi, matches, Modal, Page, SearchBox, Status } from "../components/ui";
 
 const qs = (o: Record<string, any>) => Object.entries(o).filter(([, v]) => v !== "" && v != null).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
 
@@ -175,6 +175,7 @@ export function TeamLeave() {
   const { can } = useAuth();
   const qc = useQueryClient();
   const [outlet, setOutlet] = useState("");
+  const [find, setFind] = useState("");
   const { data = [] } = useQuery({ queryKey: ["leave-team", outlet], queryFn: () => api(`/leave/team${outlet ? `?outlet=${outlet}` : ""}`) });
   // Only show leave types somebody is entitled to or has used (Unpaid leave is always shown)
   const codes = useMemo(() => Array.from(new Set(data.flatMap((s: any) => s.balances
@@ -188,10 +189,11 @@ export function TeamLeave() {
   };
   return (
     <div className="col">
-      {can("hr.approve_all") && <div className="row"><SelectOutletAll value={outlet} onChange={setOutlet} /></div>}
+      <div className="row" style={{ alignItems: "flex-end", gap: 10 }}>{can("hr.approve_all") && <SelectOutletAll value={outlet} onChange={setOutlet} />}
+        <SearchBox value={find} onChange={setFind} placeholder="Search staff" width={220} /></div>
       <div className="card flush"><table className="t">
         <thead><tr><th>Staff</th>{codes.map((c) => <th key={c} style={{ textAlign: "center" }}>{c}<div className="small muted">{c === "UL" ? "unpaid" : "left / entitled"}</div></th>)}</tr></thead>
-        <tbody>{data.map((s: any) => (
+        <tbody>{data.filter((s: any) => matches({ n: s.name, o: s.outlet }, find)).map((s: any) => (
           <tr key={s.staff}><td><b>{s.name}</b><div className="small muted">{s.outlet}</div></td>
             {codes.map((c) => {
               const b = s.balances.find((x: any) => x.code === c);

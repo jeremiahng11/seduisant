@@ -305,7 +305,9 @@ export function Bookings() {
   const { data = [] } = useQuery({ queryKey: ["my-appts"], queryFn: () => list("/appointments?limit=100") });
   const groups: Record<string, string[]> = { pay: ["AWAITING_PAYMENT"], upcoming: ["CONFIRMED", "CHECKED_IN", "AWAITING_CLIENT"], past: ["COMPLETED", "FLAGGED", "CANCELLED", "RELEASED", "NO_SHOW"] };
   const unpaid = (a: any) => !a.paid_at && Number(a.amount_due) > 0 && !["CANCELLED", "RELEASED", "NO_SHOW"].includes(a.status);
+  const [q, setQ] = useState("");
   const rows = data.filter((a: any) => tab === "pay" ? (a.status === "AWAITING_PAYMENT" || unpaid(a)) : groups[tab].includes(a.status))
+    .filter((a: any) => has(q, a.code, a.outlet_name, a.therapist_name, a.performer_name, fmtDate(a.start), ...a.items.map((i: any) => i.service_name)))
     .sort((a: any, b: any) => tab === "past" ? b.start.localeCompare(a.start) : a.start.localeCompare(b.start));
   return (
     <div className="col">
@@ -315,6 +317,7 @@ export function Bookings() {
           <button key={k} className="grow b small" style={{ padding: 9, borderRadius: 11, border: "none", background: tab === k ? "#fff" : "transparent" }} onClick={() => setTab(k)}>{l}</button>
         ))}
       </div>
+      <Find value={q} onChange={setQ} placeholder="Search treatment, beautician, outlet or date" />
       {rows.map((a: any) => (
         <Link key={a.id} to={a.status === "AWAITING_CLIENT" ? `/confirm/${a.id}` : `/bookings/${a.id}`} className="card" style={{ textDecoration: "none", color: "inherit" }}>
           <div className="row"><Badge s={a.status} /><span className="grow" /><span className="small muted">{a.source === "STAFF" ? "Booked by outlet" : a.code}</span></div>
@@ -415,10 +418,12 @@ export function ConfirmTreatment() {
 /* ---------------- Packages & profile ---------------- */
 export function Packages() {
   const { data: prof } = useQuery({ queryKey: ["my-profile"], queryFn: () => api("/me/client") });
+  const [q, setQ] = useState("");
   return (
     <div className="col">
       <div className="row"><div className="h1 grow">My packages</div><Link className="pill on" style={{ textDecoration: "none" }} to="/shop">Buy more</Link></div>
-      {(prof?.packages || []).map((p: any) => (
+      {(prof?.packages || []).length > 3 && <Find value={q} onChange={setQ} placeholder="Search your packages" />}
+      {(prof?.packages || []).filter((p: any) => has(q, p.service_name, p.package_name, p.note)).map((p: any) => (
         <div key={p.id} className="card col" style={{ gap: 8 }}>
           <div className="row"><b className="grow">{p.service_name}</b><b style={{ fontSize: 20 }}>{p.sessions_left}</b><span className="small muted">of {p.sessions_total}</span></div>
           <div className="prog"><div style={{ width: `${p.sessions_total ? (p.sessions_left / p.sessions_total) * 100 : 0}%` }} /></div>
@@ -468,10 +473,12 @@ export function Me() {
 
 export function Payments() {
   const { data } = useQuery({ queryKey: ["my-tx"], queryFn: () => api("/me/transactions?limit=100") });
-  const rows = data?.results || [];
+  const [q, setQ] = useState("");
+  const rows = (data?.results || []).filter((r: any) => has(q, r.invoice_code, r.outlet_name, r.method, r.note, r.amount, fmtDate(r.at)));
   return (
     <div className="col">
       <Back title="Payment history" />
+      <Find value={q} onChange={setQ} placeholder="Search bill no., outlet, method or date" />
       <div className="card row"><div className="grow small muted">Paid in total</div><b>{rm(data?.totals?.payments)}</b></div>
       {rows.map((r: any) => (
         <div key={r.kind + r.id} className="card">
@@ -567,6 +574,13 @@ export function Invoices() {
   );
 }
 
+/* Search box used on the list screens. */
+function Find({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
+  return <input type="search" placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)}
+    style={{ padding: 12, borderRadius: 12, border: "1px solid #E6DCD5", fontSize: 15, width: "100%", boxSizing: "border-box" }} />;
+}
+const has = (q: string, ...xs: any[]) => !q.trim() || xs.some((x) => String(x ?? "").toLowerCase().includes(q.trim().toLowerCase()));
+
 /* ---------------- Shop: buy treatments, packages and products ---------------- */
 type CartItem = { item_type: "SERVICE" | "PACKAGE" | "PRODUCT"; item_id: number; name: string; price: number; qty: number; sub?: string; combo_id?: number };
 const CART_KEY = "sed-cart";
@@ -578,6 +592,7 @@ const saveCart = (c: any) => { try { sessionStorage.setItem(CART_KEY, JSON.strin
 export function Shop() {
   const nav = useNavigate();
   const [cart, setCart] = useState(loadCart);
+  const [find, setFind] = useState("");
   const tab: "SERVICE" | "PACKAGE" | "PRODUCT" = "PRODUCT" as any;   // treatments and packages are added by staff, not sold in the app
   const [checkout, setCheckout] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -641,7 +656,8 @@ export function Shop() {
       {isLoading && outlet && <div className="small muted">Loading…</div>}
       {outlet && !isLoading && !rows.length && <div className="card small muted">No products for sale at this outlet yet.</div>}
       <div className="small muted">Treatments and packages are arranged with your beautician at the outlet.</div>
-      {rows.map((r: any) => {
+      {rows.length > 4 && <Find value={find} onChange={setFind} placeholder="Search products" />}
+      {rows.filter((r: any) => has(find, r.name, r.brand, r.description)).map((r: any) => {
         const q = qtyOf(tab, r.id);
         return (
           <div key={r.id} className="card col" style={{ gap: 6 }}>

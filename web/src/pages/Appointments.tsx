@@ -5,7 +5,7 @@ import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { api, fmtDateTime, fmtTime, isoDate, list, rm, STATUS } from "../api";
 import { useAuth } from "../auth";
 import { SelectOutlet, useProtected } from "../components/Layout";
-import { Avatar, Drawer, ErrorText, Field, Page, Status } from "../components/ui";
+import { Avatar, Drawer, ErrorText, Field, Page, SearchBox, Status } from "../components/ui";
 
 const H = 64; // px per hour
 const OPEN = 9, CLOSE = 21;
@@ -43,6 +43,11 @@ export default function Appointments() {
   const refresh = () => qc.invalidateQueries({ queryKey: ["appts"] });
   const visible = appts.filter((a: any) => !["CANCELLED", "RELEASED"].includes(a.status));
   const colW = Math.max(180, Math.floor(1000 / Math.max(staff.length, 1)));
+  const [find, setFind] = useState("");
+  const [findLive, setFindLive] = useState("");
+  useEffect(() => { const t = setTimeout(() => setFindLive(find.trim()), 350); return () => clearTimeout(t); }, [find]);
+  const { data: found = [], isFetching: finding } = useQuery({ queryKey: ["appt-find", findLive, outlet], enabled: findLive.length >= 2,
+    queryFn: () => list(`/appointments?q=${encodeURIComponent(findLive)}${outlet ? `&outlet=${outlet}` : ""}&limit=30&ordering=-start`) });
 
   return (
     <Page title="Appointments" sub="Calendar by beautician · colours show payment and confirmation status"
@@ -50,6 +55,17 @@ export default function Appointments() {
         <SelectOutlet value={outlet} onChange={setOutlet} />
         <button className="btn p" onClick={() => setParams({ new: "1" })}><Plus size={15} />New booking</button>
       </>}>
+      <div className="card" style={{ marginBottom: 12 }}>
+        <SearchBox value={find} onChange={setFind} placeholder="Find a booking: client name, code, mobile, treatment, beautician or ref" width={460} />
+        {findLive.length >= 2 && <div style={{ marginTop: 8 }}>
+          {finding ? <span className="small muted">Searching…</span> : !found.length ? <span className="small muted">No bookings match.</span> :
+            <table className="t"><tbody>{[...found].sort((a: any, b: any) => b.start.localeCompare(a.start)).map((a: any) => (
+              <tr key={a.id} style={{ cursor: "pointer" }} onClick={() => { setDay(isoDate(new Date(a.start))); setOpen(a); setFind(""); }}>
+                <td className="small" style={{ whiteSpace: "nowrap" }}>{fmtDateTime(a.start)}–{fmtTime(a.end)}</td><td><b>{a.client_name}</b></td>
+                <td className="small">{a.items.map((i: any) => i.service_name).join(", ")}</td><td className="small">{a.performer_name || a.therapist_name}</td>
+                <td><Status s={a.status} /></td></tr>))}</tbody></table>}
+        </div>}
+      </div>
       <div className="card flush">
         <div className="card-head">
           <div className="row">

@@ -55,6 +55,19 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
                         "therapist": ["exact"]}
 
     def get_queryset(self):
+        qs = self._scoped()
+        q = (self.request.query_params.get("q") or "").strip()
+        if q and self.action == "list" and self.request.user.role != Role.CLIENT:
+            digits = "".join(ch for ch in q if ch.isdigit())
+            cond = (Q(code__icontains=q) | Q(client__code__icontains=q) | Q(client__user__name__icontains=q)
+                    | Q(client__legacy_code__icontains=q) | Q(therapist__user__name__icontains=q)
+                    | Q(items__service__name__icontains=q))
+            if len(digits) >= 6:
+                cond |= Q(client__user__phone__endswith=digits[-8:]) | Q(client__contact_phone__endswith=digits[-8:])
+            qs = qs.filter(cond).distinct()
+        return qs
+
+    def _scoped(self):
         u = self.request.user
         qs = Appointment.objects.select_related(
             "client__user", "therapist__user", "performer__user", "outlet", "confirmation"

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, RefreshCw, Send } from "lucide-react";
 import { api, fmtDateTime, isoDate, list, rm } from "../api";
-import { Badge, ErrorText, Field, Kpi, Modal, Page } from "../components/ui";
+import { Badge, ErrorText, Field, Kpi, matches, Modal, Page, SearchBox } from "../components/ui";
 
 const STATUS: Record<string, [string, string]> = {
   SUBMITTED: ["amber", "LHDN checking"], VALID: ["green", "validated"], INVALID: ["red", "invalid"],
@@ -14,6 +14,7 @@ export const EStatus = ({ s }: { s: string }) => <Badge tone={(STATUS[s] || ["gr
 export function EInvoices() {
   const qc = useQueryClient();
   const { data: st } = useQuery({ queryKey: ["einv-status"], queryFn: () => api("/einvoice/status") });
+  const [docFind, setDocFind] = useState("");
   const { data: docs = [] } = useQuery({ queryKey: ["einv-docs"], queryFn: () => list("/einvoices?limit=200") });
   const [err, setErr] = useState<any>(null);
   const [msg, setMsg] = useState("");
@@ -48,10 +49,11 @@ export function EInvoices() {
         </div>
         <Consolidate ready={ready} onDone={(t) => { setMsg(t); refresh(); }} onError={setErr} />
       </div>
-      <div className="card flush"><div className="card-head"><h3>Documents sent to LHDN</h3></div>
+      <div className="card flush"><div className="card-head"><h3>Documents sent to LHDN</h3>
+        <SearchBox value={docFind} onChange={setDocFind} placeholder="Search document, invoice, buyer, UUID, status" width={300} /></div>
         <table className="t">
           <thead><tr><th>Document</th><th>Type</th><th>Buyer / period</th><th className="num">Total</th><th>Status</th><th /></tr></thead>
-          <tbody>{docs.map((d: any) => (
+          <tbody>{docs.filter((d: any) => matches(d, docFind)).map((d: any) => (
             <tr key={d.id}><td className="b">{d.code}<div className="small muted">{fmtDateTime(d.submitted_at || d.created_at)}{d.env === "sandbox" && " · sandbox"}</div></td>
               <td className="small">{d.kind === "CONSOLIDATED" ? `Consolidated · ${d.line_count} receipts` : `For a client · ${d.invoice_codes.join(", ")}`}</td>
               <td className="small">{d.kind === "CONSOLIDATED" ? `${d.period_start} to ${d.period_end}` : <>{d.buyer?.name}<div className="muted">TIN {d.buyer?.tin}</div></>}</td>
