@@ -23,6 +23,7 @@ from core import push_api
 from core.storage import serve as serve_file
 from workforce import api as wf
 
+from sales import invoice_settings as inv_settings  # noqa: E402
 from sales import payment_setup_api as pay_setup  # noqa: E402
 
 r = DefaultRouter(trailing_slash=False)
@@ -125,6 +126,7 @@ api = [
     path("reports/<slug:key>/export", reports_api.export_report),
     path("health", core.health),
     path("config", core.config),
+    path("settings/invoice", inv_settings.invoice_settings),
     path("pins/today", core.pins_today),
     path("pins/<int:outlet_id>/reveal", core.pin_reveal),
     path("pins/<int:outlet_id>/regenerate", core.pin_regenerate),

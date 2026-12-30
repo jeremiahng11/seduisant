@@ -230,8 +230,9 @@ export function Attendance() {
           <div className="card flush"><div className="card-head"><h3>Phones waiting for approval</h3></div>
             <div className="small muted" style={{ padding: "0 16px 8px" }}>Each staff member clocks in from one registered phone, so nobody can clock in for a friend. Her first phone is registered automatically the first time she clocks in; a different phone (new or borrowed) waits here. Approve it only if it's really her new phone — her old phone stops working.</div>
             {devMsg && <div className={devMsg.ok ? "note small" : "error small"} style={{ margin: "0 16px 8px" }}>{devMsg.text}</div>}
-            <table className="t"><tbody>{devices.filter((d: any) => !d.approved).map((d: any) => (
-              <tr key={d.id}><td><b>{d.user_name}</b><div className="small muted">{d.label} · {fmtDateTime(d.created_at)}</div></td><td className="num"><button type="button" className="btn sm p" onClick={() => approveDev(d)}>Approve (replaces old phone)</button></td></tr>
+            <table className="t"><tbody>{devices.filter((d: any) => !d.approved && !d.approved_by).map((d: any) => (
+              <tr key={d.id}><td><b>{d.user_name}</b><div className="small muted">{d.label} · {fmtDateTime(d.created_at)}</div></td><td className="num"><button type="button" className="btn sm" style={{ marginRight: 6 }} onClick={async () => { try { await api(`/devices/${d.id}/reject`, { body: {} }); setDevMsg({ ok: true, text: "Request removed." }); qc.invalidateQueries({ queryKey: ["devices"] }); } catch (e: any) { setDevMsg({ ok: false, text: e?.message || "Couldn't remove it" }); } }}>Reject</button>
+                <button type="button" className="btn sm p" onClick={() => approveDev(d)}>Approve (replaces old phone)</button></td></tr>
             ))}</tbody></table></div>
         </div>
       </div>

@@ -60,7 +60,21 @@ def render(inv):
     right = ParagraphStyle("r", parent=base, alignment=2)
     o = inv.outlet
     story = []
-    head = Table([[Paragraph("SÉDUISANT", ParagraphStyle("brand", parent=h1, textColor=BRONZE, fontSize=18)),
+    from sales import invoice_settings as IS
+    brand = Paragraph("SÉDUISANT", ParagraphStyle("brand", parent=h1, textColor=BRONZE, fontSize=18))
+    lb = IS.logo_bytes()
+    if lb:
+        from reportlab.lib.utils import ImageReader
+        from reportlab.platypus import Image as RLImage
+        try:
+            iw, ih = ImageReader(io.BytesIO(lb)).getSize()
+            h = 16 * mm
+            w = min(iw * h / ih, 70 * mm)
+            brand = RLImage(io.BytesIO(lb), width=w, height=ih * w / iw)
+            brand.hAlign = "LEFT"
+        except Exception:
+            pass
+    head = Table([[brand,
                    Paragraph("INVOICE", ParagraphStyle("inv", parent=h1, alignment=2))],
                   [Paragraph(f"{E(o.name)}<br/>{E(o.address or '').replace(chr(10), '<br/>')}", small),
                    P(f"<b>{inv.code}</b><br/>Issued {timezone.localtime(inv.created_at):%d %b %Y}"
@@ -113,6 +127,10 @@ def render(inv):
     ei = inv.einvoice if inv.einvoice_id else None
     if ei and ei.status == "VALID" and ei.kind == "INDIVIDUAL" and ei.uuid:
         story += [Spacer(1, 8 * mm), _einvoice_block(ei, base, small)]
+    t = IS.terms()
+    if t:
+        story += [Spacer(1, 8 * mm), P("<b>Terms &amp; Conditions</b>", small),
+                  Paragraph(E(t).replace("\n", "<br/>"), ParagraphStyle("tc", parent=small, fontSize=8, leading=10.5))]
     story += [Spacer(1, 10 * mm), Paragraph("This is a computer-generated invoice; no signature is required.", small)]
     doc.build(story)
     return buf.getvalue()

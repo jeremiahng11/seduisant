@@ -337,7 +337,7 @@ class DeviceViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
 
         class Meta:
             model = Device
-            fields = ["id", "user", "user_name", "label", "approved", "created_at"]
+            fields = ["id", "user", "user_name", "label", "approved", "approved_by", "created_at"]
 
     serializer_class = _S
 
@@ -351,10 +351,23 @@ class DeviceViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
         d = self.get_object()
         d.approved, d.approved_by = True, request.user
         d.save(update_fields=["approved", "approved_by"])
-        Device.objects.filter(user=d.user).exclude(pk=d.pk).update(approved=False)  # one phone per staff
+        others = Device.objects.filter(user=d.user).exclude(pk=d.pk)
+        others.filter(approved=False, approved_by__isnull=True).delete()     # her other waiting requests are stale
+        others.update(approved=False)                                        # one phone per staff: the old one stops
         from core import audit
-        audit.log("device.approve", entity="Device", entity_id=d.pk, after={"user": d.user_id})
+        audit.log("device.approve", entity="Device", entity_id=d.pk, after={"user": d.user_id, "staff": d.user.name})
         return Response(self._S(d).data)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        """Not her phone (or not needed): remove the request."""
+        d = self.get_object()
+        if d.approved:
+            raise BusinessError("approved", "That phone is in use; approve another phone to replace it")
+        from core import audit
+        audit.log("device.reject", entity="Device", entity_id=d.pk, after={"user": d.user_id, "staff": d.user.name})
+        d.delete()
+        return Response({"ok": True})
 
 
 # ---------------- Leave ----------------
