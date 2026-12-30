@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, fmtTime, isoDate, list, rm } from "../api";
 import { useAuth } from "../auth";
-import { Badge, ErrorText, Page, Status } from "../components/ui";
+import { Badge, ErrorText, matches, Page, SearchBox, Status } from "../components/ui";
 
 const addDays = (d: Date, n: number) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 
@@ -13,10 +13,12 @@ export function Board() {
   const [range, setRange] = useState<[string, string]>([isoDate(today), isoDate(today)]);
   const [outlet, setOutlet] = useState<string>("");
   const [who, setWho] = useState("");
+  const [find, setFind] = useState("");
   const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets"), enabled: all });
   const qs = new URLSearchParams({ from: range[0], to: range[1], ...(outlet ? { outlet } : {}) });
   const { data, error, isLoading } = useQuery({ queryKey: ["board", range, outlet], queryFn: () => api(`/appointments/board?${qs}`), refetchInterval: 60000 });
-  const rows: any[] = (data?.rows || []).filter((r: any) => !who || String(r.beautician_id) === who);
+  const rows: any[] = (data?.rows || []).filter((r: any) => (!who || String(r.beautician_id) === who)
+    && matches({ c: r.client, cc: r.client_code, p: r.phone, t: r.treatments, b: r.beautician, ref: r.code }, find));
   const people = Array.from(new Map((data?.rows || []).map((r: any) => [r.beautician_id, r.beautician])).entries());
   const days = Array.from(new Set(rows.map((r) => isoDate(new Date(r.start)))));
   const presets: [string, [string, string]][] = [["Today", [isoDate(today), isoDate(today)]], ["Tomorrow", [isoDate(addDays(today, 1)), isoDate(addDays(today, 1))]],
@@ -31,6 +33,7 @@ export function Board() {
           <option value="">All outlets</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>}
         <select className="input" style={{ width: 200 }} value={who} onChange={(e) => setWho(e.target.value)}>
           <option value="">All beauticians</option>{people.map(([id, n]: any) => <option key={id} value={id}>{n}</option>)}</select>
+        <SearchBox value={find} onChange={setFind} placeholder="Search client, treatment, ref" width={220} />
         <span className="small muted">{active.length} booking{active.length === 1 ? "" : "s"}</span>
       </div>
       <ErrorText error={error} />

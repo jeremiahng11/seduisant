@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, CheckCircle2, MapPin, QrCode, XCircle } from "lucide-react";
 import { api, download, fmtDateTime, fmtTime, isoDate, list, rm } from "../api";
 import { useAuth } from "../auth";
-import { Avatar, Badge, ErrorText, Field, Kpi, Page, Status } from "../components/ui";
+import { Avatar, Badge, ErrorText, Field, Kpi, matches, Page, SearchBox, Status } from "../components/ui";
 import { ClaimTable } from "./People";
 
 /* ---------------- My day + beautician confirmation ---------------- */
@@ -126,13 +126,15 @@ function CorrectionForm() {
 /* ---------------- My clients ---------------- */
 export function MyClients() {
   const [rel, setRel] = useState("");
+  const [find, setFind] = useState("");
   const { data = [] } = useQuery({ queryKey: ["my-clients", rel], queryFn: () => list(`/clients?limit=300${rel ? `&relationship=${rel}` : ""}`) });
   return (
     <Page title="My clients" sub="Clients assigned to you, and clients you have served on behalf of others or as a stand-in.">
       <div className="tabs" style={{ marginBottom: 14 }}>
         {[["", "All"], ["assigned", "Assigned to me"], ["serviced", "Serviced on behalf / stand-in"]].map(([k, l]) => <button key={k} className={rel === k ? "on" : ""} onClick={() => setRel(k)}>{l}</button>)}
       </div>
-      <div className="card flush"><table className="t"><tbody>{data.map((c: any) => (
+      <div style={{ marginBottom: 12 }}><SearchBox value={find} onChange={setFind} placeholder="Search name, code, mobile" width={280} /></div>
+      <div className="card flush"><table className="t"><tbody>{data.filter((c: any) => matches({ n: c.name, c: c.code, p: c.phone, l: c.legacy_code }, find)).map((c: any) => (
         <tr key={c.id}><td><div className="row"><Avatar name={c.name} /><div><b>{c.name}</b><div className="small muted">{c.code}</div></div></div></td>
           <td><Badge tone={c.relationship === "serviced" ? "plum" : "bronze"}>{c.relationship === "assigned" ? "Assigned to me" : c.relationship === "serviced" ? "Serviced by me" : "Not yet mine"}</Badge></td><td className="small muted">{c.phone}</td><td><Badge>{c.tier}</Badge></td></tr>
       ))}{!data.length && <tr><td className="empty">No clients yet</td></tr>}</tbody></table></div>

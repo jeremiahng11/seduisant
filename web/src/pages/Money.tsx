@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { CURRENCY, api, download, isoDate, list, rm } from "../api";
 import { useAuth } from "../auth";
-import { Badge, Drawer, ErrorText, Field, Modal, Page } from "../components/ui";
+import { Badge, Drawer, ErrorText, Field, matches, Modal, Page, SearchBox } from "../components/ui";
 
 const now = new Date();
 
@@ -184,6 +184,7 @@ export function Payroll() {
   const { data: summary } = useQuery({ queryKey: ["pay-summary", y, m], queryFn: () => api(`/payroll/summary?year=${y}&month=${m}`) });
   const { data: salaries = [] } = useQuery({ queryKey: ["salaries"], queryFn: () => list("/payroll/salaries?limit=500") });
   const { data: missing = [] } = useQuery({ queryKey: ["salaries-missing"], queryFn: () => api("/payroll/salaries/missing").catch(() => []) });
+  const [slipFind, setSlipFind] = useState("");
   const { data: items = [] } = useQuery({ queryKey: ["pay-items", y, m], queryFn: () => list(`/payroll/items?year=${y}&month=${m}&limit=500`) });
   const { data: st = [] } = useQuery({ queryKey: ["statements", y, m], queryFn: () => list(`/commission/statements?year=${y}&month=${m}&limit=500`) });
   const refresh = () => ["pay-summary", "salaries", "salaries-missing", "pay-items", "statements", "payslip"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
@@ -213,11 +214,12 @@ export function Payroll() {
         </div>
         <div className="card flush">
           <div className="card-head"><h3>Payslips · {MONTHS[m - 1]} {y} {published ? <Badge tone="green">Published</Badge> : <Badge tone="amber">Draft</Badge>}</h3>
+            <SearchBox value={slipFind} onChange={setSlipFind} placeholder="Search staff" width={180} />
             <button className="btn sm" onClick={() => download(`/payroll/summary?year=${y}&month=${m}&export=csv`, `Payroll_${y}-${String(m).padStart(2, "0")}.csv`).catch(setErr)}><Download size={14} />Download CSV</button></div>
           <table className="t"><thead><tr><th>Staff</th><th className="num">Gross</th><th className="num">EPF<div className="small muted">staff / employer</div></th>
             <th className="num">SOCSO<div className="small muted">staff / employer</div></th><th className="num">LINDUNG 24J</th><th className="num">EIS<div className="small muted">staff / employer</div></th>
             <th className="num">PCB</th><th className="num">Net pay</th><th /></tr></thead>
-            <tbody>{rows.map((r: any) => (
+            <tbody>{rows.filter((r: any) => matches({ n: r.name, c: r.staff_code }, slipFind)).map((r: any) => (
               <tr key={r.id} onClick={() => openSlip(r)} style={{ cursor: "pointer" }}>
                 <td className="b">{r.name}<div className="small muted">{r.staff_code}{r.notes?.length > 0 && <span style={{ color: "#A4452C" }}> · {r.notes.join(" ")}</span>}</div></td>
                 <td className="num">{rm(r.gross)}</td><td className="num">{rm(r.epf_employee)}<div className="small muted">{rm(r.epf_employer)}</div></td>

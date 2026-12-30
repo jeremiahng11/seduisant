@@ -55,3 +55,16 @@ def test_package_booking_takes_session_once_paid(outlet_pay, api, frontdesk, cin
     assert a.items.get().package_balance is None
     api(frontdesk).post(f"/api/invoices/{r.data['id']}/pay", {"method": "CARD", "amount": r.data["total"]}, format="json")
     assert a.items.get().package_balance is not None
+
+
+def test_find_booking(outlet_pay, api, frontdesk, cindy, tess, jb, svc):
+    s = svc["FC-024"]
+    r = api(frontdesk).post("/api/invoices", {"outlet": jb.pk, "client": tess.client.pk,
+                                              "lines": [{"item_type": "SERVICE", "item_id": s.pk, "qty": 1}],
+                                              "booking": {"therapist": cindy.staff_profile.pk, "start": _at(9, 16, 0), "end": _at(9, 17, 0)}},
+                            format="json")
+    appt = r.data["appointment"]
+    for q in (tess.name.split()[0], tess.client.code, tess.phone[-8:], s.name[:6]):
+        res = api(frontdesk).get("/api/appointments", {"q": q}).data
+        rows = res["results"] if isinstance(res, dict) else res
+        assert appt in [x["id"] for x in rows], q

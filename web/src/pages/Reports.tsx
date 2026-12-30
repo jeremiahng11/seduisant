@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { FileSpreadsheet } from "lucide-react";
 import { api, download, isoDate, list, rm } from "../api";
 import { useAuth } from "../auth";
-import { ErrorText, Field, Page } from "../components/ui";
+import { ErrorText, Field, matches, Page } from "../components/ui";
 import { REGIONS } from "./Ops";
 
 const REPORT_CAPS = ["reports.group", "reports.outlet", "stock.manage", "attendance.all", "attendance.outlet", "hr.approve_all",
@@ -77,15 +77,19 @@ export function Reports() {
     catch (e) { setErr(e); } finally { setBusy(false); }
   };
   const groups: string[] = cat?.groups || [];
+  const [rq, setRq] = useState("");
+  const shownReports = reports.filter((r) => matches({ t: r.title, g: r.group, d: r.desc }, rq));
   const shownOutlets = rep?.all_outlets ? outlets.filter((o: any) => !region || o.region === region) : outlets.filter((o: any) => o.id === me?.outlet);
   return (
     <Page title="Reports" sub="Choose a report, set the dates and filters, and export to Excel.">
       <div className="row" style={{ alignItems: "flex-start", gap: 16 }}>
         <div className="card col" style={{ width: 280, flex: "none", gap: 2, maxHeight: "calc(100vh - 140px)", overflow: "auto", padding: 10 }}>
           {!reports.length && <span className="small muted">No reports for your role.</span>}
-          {groups.map((g) => <div key={g} className="col" style={{ gap: 2, marginBottom: 8 }}>
+          {reports.length > 0 && <input className="input" type="search" placeholder="Find a report" value={rq} onChange={(e) => setRq(e.target.value)} style={{ marginBottom: 6 }} />}
+          {rq && !shownReports.length && <span className="small muted">No report matches.</span>}
+          {groups.filter((g) => shownReports.some((r) => r.group === g)).map((g) => <div key={g} className="col" style={{ gap: 2, marginBottom: 8 }}>
             <div className="small b muted" style={{ padding: "6px 8px", textTransform: "uppercase", letterSpacing: 0.4 }}>{g}</div>
-            {reports.filter((r) => r.group === g).map((r) => (
+            {shownReports.filter((r) => r.group === g).map((r) => (
               <button key={r.key} className={`btn sm ${rep?.key === r.key ? "p" : ""}`} style={{ justifyContent: "flex-start", textAlign: "left", border: "none" }}
                 onClick={() => setKey(r.key)}>{r.title}</button>))}
           </div>)}

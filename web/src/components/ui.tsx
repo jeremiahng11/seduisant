@@ -96,3 +96,28 @@ export function PinInput({ onChange }: { onChange: (pin: string) => void }) {
 }
 
 export const ErrorText = ({ error }: { error: any }) => (error ? <div className="error">{error.message || String(error)}</div> : null);
+
+/** Does any text in this record (nested too) contain every word of the search? Case-insensitive. */
+export function matches(o: any, q: string): boolean {
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const parts: string[] = [];
+  const walk = (v: any, depth: number) => {
+    if (v == null || depth > 3) return;
+    if (typeof v === "string" || typeof v === "number") parts.push(String(v).toLowerCase());
+    else if (Array.isArray(v)) v.forEach((x) => walk(x, depth + 1));
+    else if (typeof v === "object") Object.values(v).forEach((x) => walk(x, depth + 1));
+  };
+  walk(o, 0);
+  const hay = parts.join(" ");
+  return words.every((w) => hay.includes(w));
+}
+
+export function SearchBox({ value, onChange, placeholder = "Search", width = 260 }: { value: string; onChange: (v: string) => void; placeholder?: string; width?: number | string }) {
+  return (
+    <div className="row" style={{ gap: 6 }}>
+      <input className="input" type="search" style={{ width }} placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} />
+      {value && <button className="btn sm" onClick={() => onChange("")}>Clear</button>}
+    </div>
+  );
+}

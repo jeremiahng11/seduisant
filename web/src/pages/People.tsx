@@ -6,7 +6,7 @@ import { ChevronLeft, ChevronRight, Download, MonitorSmartphone, Upload } from "
 import { CURRENCY, api, download, fmtDateTime, fmtTime, isoDate, list } from "../api";
 import { useAuth } from "../auth";
 import { SelectOutlet } from "../components/Layout";
-import { Avatar, Badge, ErrorText, Modal, Page } from "../components/ui";
+import { Avatar, Badge, ErrorText, matches, Modal, Page, SearchBox } from "../components/ui";
 
 /* ---------------- Duty roster: day / week / month ---------------- */
 const KINDS: Record<string, [string, string]> = { WORK: ["Work", "green"], OFF: ["Off", "grey"], LEAVE: ["Leave", "amber"], STAND_IN: ["Stand-in", "plum"] };
@@ -61,8 +61,10 @@ export function Roster() {
     queryFn: () => listAll(`/shifts?outlet=${outlet}&date__gte=${isoDate(range[0])}&date__lte=${isoDate(range[1])}`),
   });
   // staff from other outlets rostered here (stand-ins) also appear
-  const people = [...staff];
-  shifts.forEach((sh: any) => { if (!people.find((p) => p.id === sh.staff)) people.push({ id: sh.staff, name: sh.staff_name, visiting: true }); });
+  const [find, setFind] = useState("");
+  const everyone = [...staff];
+  shifts.forEach((sh: any) => { if (!everyone.find((p) => p.id === sh.staff)) everyone.push({ id: sh.staff, name: sh.staff_name, visiting: true }); });
+  const people = everyone.filter((p: any) => matches({ n: p.name, c: p.staff_code, pos: p.position }, find));
   const [err, setErr] = useState<any>(null);
   const [cell, setCell] = useState<any>(null);
   const [upload, setUpload] = useState(false);
@@ -113,6 +115,7 @@ export function Roster() {
             <button className="btn sm" onClick={() => step(1)} aria-label="Next"><ChevronRight size={15} /></button>
             <button className="btn sm" onClick={() => { const d = new Date(); d.setHours(0, 0, 0, 0); setAnchor(d); }}>Today</button>
           </div>
+          <SearchBox value={find} onChange={setFind} placeholder="Find staff" width={170} />
           <div className="tabs">{(["day", "week", "month"] as const).map((v) => <button key={v} className={view === v ? "on" : ""} onClick={() => setView(v)}>{v[0].toUpperCase() + v.slice(1)}</button>)}</div>
         </div>
         {!people.length && !isLoading && <div className="empty" style={{ padding: 24 }}>No staff at this outlet yet. Add them in Users &amp; roles or with the staff template on Import Data.</div>}
@@ -197,14 +200,15 @@ export function Attendance() {
   const { data: corr = [] } = useQuery({ queryKey: ["corr"], queryFn: () => list("/attendance-corrections?limit=50") });
   const { data: devices = [] } = useQuery({ queryKey: ["devices"], queryFn: () => list("/devices?limit=200") });
   const blocked = events.filter((e: any) => e.result === "BLOCKED");
+  const [find, setFind] = useState("");
   const decide = async (id: number, approve: boolean) => { await api(`/attendance-corrections/${id}/decide`, { body: { approve } }); qc.invalidateQueries({ queryKey: ["corr"] }); };
   const approveDev = async (id: number) => { await api(`/devices/${id}/approve`, { body: {} }); qc.invalidateQueries({ queryKey: ["devices"] }); };
   return (
     <Page title="Attendance" sub="Clock-in only works at the outlet: location, outlet Wi-Fi, live QR, registered phone and selfie must all pass."
       actions={<a className="btn" href="/kiosk" target="_blank"><MonitorSmartphone size={15} />Open front-desk QR kiosk</a>}>
       <div className="grid g2">
-        <div className="card flush"><div className="card-head"><h3>Today</h3><span className="small muted">server time</span></div>
-          <table className="t"><tbody>{events.map((e: any) => (
+        <div className="card flush"><div className="card-head"><h3>Today</h3><SearchBox value={find} onChange={setFind} placeholder="Search staff" width={180} /></div>
+          <table className="t"><tbody>{events.filter((e: any) => matches({ n: e.staff_name, k: e.kind, r: e.result }, find)).map((e: any) => (
             <tr key={e.id}><td><b>{e.staff_name}</b></td><td>{e.kind}</td><td>{fmtTime(e.at)}</td>
               <td><Badge tone={e.result === "BLOCKED" ? "red" : e.result === "CORRECTED" ? "amber" : "green"}>{e.result.toLowerCase()}</Badge></td>
               <td className="small muted">{Object.entries(e.checks || {}).filter(([, v]: any) => v && v.ok === false).map(([k]) => k).join(", ")}</td></tr>
@@ -277,6 +281,8 @@ export function Approvals() {
     setErr(null);
     try { await api(url, { body }); qc.invalidateQueries(); } catch (e) { setErr(e); }
   };
+  const [find, setFind] = useState("");
+  const f = (xs: any[]) => xs.filter((x: any) => matches(x, find));
   const open = claims.filter((c: any) => ["PENDING", "NEEDS_VERIFICATION"].includes(c.status));
   return (
     <Page title="Staff leave & hours" sub="HQ manages every outlet; outlet managers manage their own staff. Nobody approves their own request."
@@ -289,25 +295,26 @@ export function Approvals() {
         <button className={tab === "to" ? "on" : ""} onClick={() => setTab("to")}>Time-off use ({uses.filter((u: any) => u.status === "PENDING").length})</button>
         <button className={tab === "hist" ? "on" : ""} onClick={() => setTab("hist")}>Extra hours history</button>
       </div>
+      {tab !== "team" && <div style={{ marginBottom: 12 }}><SearchBox value={find} onChange={setFind} placeholder="Search staff, leave type, reason, date" width={320} /></div>}
       <ErrorText error={err} />
       {tab === "leave" && <div className="card flush"><table className="t">
         <thead><tr><th>Staff</th><th>Type</th><th>Dates</th><th>Days</th><th>Reason</th><th /></tr></thead>
-        <tbody>{leave.map((l: any) => (
+        <tbody>{f(leave).map((l: any) => (
           <tr key={l.id}><td className="b">{l.staff_name}</td><td><Badge tone={l.type_name.startsWith("Medical") ? "red" : "blue"}>{l.type_name}</Badge></td><td>{l.starts} → {l.ends}</td><td>{l.days}</td>
             <td className="small">{l.reason}{l.document && <> · <a href={l.document} target="_blank">document</a></>}
               {l.clashes?.length > 0 && <div style={{ color: "#C8861C", marginTop: 4 }}><b>{l.clashes.length} booking{l.clashes.length > 1 ? "s" : ""} on these days</b> — approving flags {l.clashes.length > 1 ? "them" : "it"} for a stand-in: {l.clashes.map((c: any) => `${c.client} ${new Date(c.start).toLocaleString("en-MY", { weekday: "short", hour: "2-digit", minute: "2-digit" })}`).join(", ")}</div>}</td>
             <td><div className="row"><button className="btn sm" onClick={() => go(`/leave/${l.id}/decide`, { approve: false })}>Reject</button><button className="btn sm" onClick={() => go(`/leave/${l.id}/cancel`, { reason: "Cancelled by manager" })}>Cancel</button><button className="btn sm p" onClick={() => go(`/leave/${l.id}/decide`, { approve: true })}>Approve</button></div></td></tr>
         ))}{!leave.length && <tr><td className="empty">Nothing waiting</td></tr>}</tbody></table></div>}
-      {tab === "eh" && <ClaimTable rows={open} actions={(c: any) => (
+      {tab === "eh" && <ClaimTable rows={f(open)} actions={(c: any) => (
         <div className="row">
           {c.status === "NEEDS_VERIFICATION" && <input className="input" style={{ width: 110 }} placeholder="Verified min" value={mins[c.id] || ""} onChange={(e) => setMins({ ...mins, [c.id]: e.target.value })} />}
           <button className="btn sm" onClick={() => go(`/extra-hours/${c.id}/decide`, { approve: false })}>Reject</button>
           <button className="btn sm p" onClick={() => go(`/extra-hours/${c.id}/decide`, { approve: true, verified_minutes: mins[c.id] })}>Approve</button>
         </div>)} />}
-      {tab === "hist" && <ClaimTable rows={claims} />}
+      {tab === "hist" && <ClaimTable rows={f(claims)} />}
       {tab === "approved" && <div className="card flush"><table className="t">
         <thead><tr><th>Staff</th><th>Type</th><th>Dates</th><th>Days</th><th>Approved by</th><th /></tr></thead>
-        <tbody>{upcomingLeave.map((l: any) => (
+        <tbody>{f(upcomingLeave).map((l: any) => (
           <tr key={l.id}><td className="b">{l.staff_name}</td><td><Badge tone={l.type_name.startsWith("Medical") ? "red" : "blue"}>{l.type_name}</Badge></td><td>{l.starts} → {l.ends}</td><td>{l.days}</td>
             <td className="small">{l.decided_by_name || "—"}</td>
             <td><button className="btn sm" onClick={() => confirm(`Cancel ${l.staff_name}'s ${l.type_name}? The roster days will be freed.`) && go(`/leave/${l.id}/cancel`, { reason: "Cancelled by manager" })}>Cancel leave</button></td></tr>
@@ -316,7 +323,7 @@ export function Approvals() {
       {record && <RecordLeave onClose={() => setRecord(false)} />}
       {tab === "to" && <div className="card flush"><table className="t">
         <thead><tr><th>Staff</th><th>Use</th><th>Date</th><th>Hours</th><th>Status</th><th /></tr></thead>
-        <tbody>{uses.map((u: any) => (
+        <tbody>{f(uses).map((u: any) => (
           <tr key={u.id}><td className="b">{u.staff_name}</td><td>{u.kind.replace("_", " ").toLowerCase()}</td><td>{u.date}</td><td>{u.hours}</td><td><Badge>{u.status.toLowerCase()}</Badge></td>
             <td>{u.status === "PENDING" && <div className="row"><button className="btn sm" onClick={() => go(`/time-off/${u.id}/decide`, { approve: false })}>Reject</button><button className="btn sm p" onClick={() => go(`/time-off/${u.id}/decide`, { approve: true })}>Approve</button></div>}</td></tr>
         ))}</tbody></table></div>}

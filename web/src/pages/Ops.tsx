@@ -4,13 +4,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, RefreshCw, Send } from "lucide-react";
 import { api, fmtDateTime, list } from "../api";
 import { ROLE_LABEL, useAuth } from "../auth";
-import { Avatar, Badge, Drawer, ErrorText, Field, Modal, Page, Status, Toggle } from "../components/ui";
+import { Avatar, Badge, Drawer, ErrorText, Field, matches, Modal, Page, SearchBox, Status, Toggle } from "../components/ui";
 
 /* ---------------- Treatment reviews (dual confirmation exceptions) ---------------- */
 export function Reviews() {
   const qc = useQueryClient();
   const { data = [] } = useQuery({ queryKey: ["flagged"], queryFn: () => api("/appointments/flagged") });
   const [note, setNote] = useState<Record<number, string>>({});
+  const [find, setFind] = useState("");
   const [err, setErr] = useState<any>(null);
   const resolve = async (id: number, verified: boolean) => {
     setErr(null);
@@ -20,8 +21,9 @@ export function Reviews() {
   return (
     <Page title="Treatment reviews" sub="Treatments the client disputed or did not confirm. Service points stay on hold until resolved.">
       <ErrorText error={err} />
+      {data.length > 0 && <div style={{ marginBottom: 12 }}><SearchBox value={find} onChange={setFind} placeholder="Search client, beautician, treatment, code" width={320} /></div>}
       <div className="col">
-        {data.map((a: any) => (
+        {data.filter((a: any) => matches(a, find)).map((a: any) => (
           <div key={a.id} className="card">
             <div className="row wrap"><b>{a.code}</b><Status s={a.status} /><Badge tone={a.confirmation?.status === "DISPUTED" ? "red" : "amber"}>{a.confirmation?.status === "DISPUTED" ? "Client disputed" : "No client response"}</Badge><span className="grow" /><span className="small muted">{a.outlet_name}</span></div>
             <div className="grid g3" style={{ marginTop: 12 }}>
@@ -194,6 +196,7 @@ export function Outlets() {
   const { data = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
   const [edit, setEdit] = useState<any>(null);
   const [form, setForm] = useState<any>(null);
+  const [find, setFind] = useState("");
   return (
     <Page title={hq ? "Outlets" : "My outlet"} sub={hq ? "Each outlet has its own address, hours, rooms, staff, menu, stock and daily PIN."
       : "Update your outlet's contact details and opening hours. HQ handles the outlet's name, clock-in settings and app listing."}
@@ -206,8 +209,9 @@ export function Outlets() {
           qc.invalidateQueries({ queryKey: ["outlets"] });
         }}>Show all outlets in the client app</button>}
         <button className="btn p" onClick={() => setForm({})}>Add outlet</button></>}>
+      {data.length > 4 && <div style={{ marginBottom: 12 }}><SearchBox value={find} onChange={setFind} placeholder="Search outlet name, code, region, address" width={320} /></div>}
       <div className="grid g2">
-        {data.map((o: any) => (
+        {data.filter((o: any) => matches({ ...o, region_name: REGIONS[o.region] }, find)).map((o: any) => (
           <div key={o.id} className="card col">
             <div className="row"><b className="grow" style={{ fontSize: 16 }}>{o.name}</b><Badge tone={o.is_active ? "green" : "grey"}>{o.is_active ? "Open" : "Inactive"}</Badge></div>
             {hq && <label className="row small" style={{ gap: 8 }}><Toggle on={!!o.visible_in_app} onChange={async (v) => {
@@ -339,12 +343,14 @@ function ResetLeave({ users, onClose }: { users: any[]; onClose: () => void }) {
 export function Users() {
   const { me, can } = useAuth();
   const [resetLeave, setResetLeave] = useState(false);
+  const [find, setFind] = useState("");
   const qc = useQueryClient();
   const { data = [] } = useQuery({ queryKey: ["users"], queryFn: () => list("/users?limit=500") });
   const { data: meta } = useQuery({ queryKey: ["roles"], queryFn: () => api("/users/roles") });
   const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
   const [form, setForm] = useState<any>(null);
   const [starting, setStarting] = useState(false);
+  const shownUsers = data.filter((u: any) => matches({ ...u, role_label: ROLE_LABEL[u.role], outlet_label: outlets.find((o: any) => o.id === u.outlet)?.name }, find));
   const { data: groups = [] } = useQuery({ queryKey: ["access-groups"], queryFn: () => api("/access/groups").catch(() => []) });
   const [err, setErr] = useState<any>(null);
   const save = async () => {
@@ -365,9 +371,11 @@ export function Users() {
         <button className="btn p" onClick={() => setForm({ name: "", phone: "", role: "STAFF", outlet: "", is_beautician: true, extra_caps: [] })}>Add user</button></>}>
       {starting && <StartingPassword onClose={() => { setStarting(false); qc.invalidateQueries({ queryKey: ["users"] }); }} />}
       {resetLeave && <ResetLeave users={data} onClose={() => { setResetLeave(false); qc.invalidateQueries({ queryKey: ["leave-team"] }); qc.invalidateQueries({ queryKey: ["users"] }); }} />}
+      <div className="row" style={{ marginBottom: 12, gap: 10 }}><SearchBox value={find} onChange={setFind} placeholder="Search name, mobile, staff code, role, outlet" width={340} />
+        <span className="small muted">{find ? `${shownUsers.length} of ${data.length}` : `${data.length} users`}</span></div>
       <div className="card flush"><table className="t">
         <thead><tr><th>User</th><th>Type</th><th>Outlet</th><th>Beautician</th><th>Pay data</th><th>Status</th><th /></tr></thead>
-        <tbody>{data.map((u: any) => (
+        <tbody>{shownUsers.map((u: any) => (
           <tr key={u.id}><td><div className="row"><Avatar name={u.name} /><div><b>{u.name}</b><div className="small muted">{u.phone}</div></div></div></td>
             <td><Badge tone="bronze">{ROLE_LABEL[u.role]}</Badge></td><td className="small">{outlets.find((o: any) => o.id === u.outlet)?.name || "All / HQ"}</td>
             <td>{u.is_beautician ? "✓" : ""}</td><td className="small">{u.caps.includes("payroll.view") ? <b>All staff</b> : <span className="muted">Own only</span>}</td>

@@ -4,7 +4,7 @@ import { Download, FileText, ImagePlus, Plus, Send, Trash2 } from "lucide-react"
 import { CURRENCY, api, download, fmtDateTime, isoDate, list, rm } from "../api";
 import { useAuth } from "../auth";
 import { useProtected } from "../components/Layout";
-import { Avatar, Badge, Drawer, ErrorText, Field, Modal, Page } from "../components/ui";
+import { Avatar, Badge, Drawer, ErrorText, Field, matches, Modal, Page, SearchBox } from "../components/ui";
 import { EStatus, IssueEInvoice } from "./EInvoice";
 
 /* ---------------- Sales, POS & refunds ---------------- */
@@ -323,6 +323,7 @@ export function Pricing() {
 
 function Combos() {
   const qc = useQueryClient();
+  const [comboFind, setComboFind] = useState("");
   const { data: combos = [] } = useQuery({ queryKey: ["combos"], queryFn: () => list("/product-combos?limit=500") });
   const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
   const blank = { product: null as any, buy_qty: 3, free_qty: 2, price: "", label: "", show_in_app: false, starts: "", ends: "", outlets: [] as number[] };
@@ -368,11 +369,12 @@ function Combos() {
         <ErrorText error={err} />
         <div><button className="btn p" disabled={!f.product || !(Number(f.price) > 0) || !(Number(f.buy_qty) >= 1)} onClick={save}>Add combo</button></div>
       </div>
+      <SearchBox value={comboFind} onChange={setComboFind} placeholder="Search combos by product or name" width={300} />
       <div className="card flush">
         <table className="t"><thead><tr><th>Product</th><th>Combo</th><th className="num">Units</th><th className="num">Price</th><th>Dates</th><th>App</th><th>On</th><th></th></tr></thead>
           <tbody>
             {combos.length === 0 && <tr><td className="empty" colSpan={8}>No combos yet.</td></tr>}
-            {combos.map((c: any) => <tr key={c.id}>
+            {combos.filter((c: any) => matches({ p: c.product_name, t: c.title }, comboFind)).map((c: any) => <tr key={c.id}>
               <td className="b">{c.product_name}</td><td>{c.title}</td><td className="num">{c.units}</td><td className="num b">{rm(c.price)}</td>
               <td className="small">{c.starts || c.ends ? `${c.starts || "…"} → ${c.ends || "…"}` : "Always"}{c.is_active && !c.live && <span className="badge"> not running today</span>}</td>
               <td><input type="checkbox" checked={c.show_in_app} onChange={(e) => patch(c, { show_in_app: e.target.checked })} /></td>
@@ -587,14 +589,16 @@ function Approvals() {
   const qc = useQueryClient();
   const { data = [] } = useQuery({ queryKey: ["overrides"], queryFn: () => list("/price-overrides?status=PENDING") });
   const decide = async (id: number, approve: boolean) => { await api(`/price-overrides/${id}/decide`, { body: { approve } }); qc.invalidateQueries({ queryKey: ["overrides"] }); };
+  const [find, setFind] = useState("");
   return (
+    <div className="col">{data.length > 5 && <SearchBox value={find} onChange={setFind} placeholder="Search item, invoice, outlet, staff" />}
     <div className="card flush"><table className="t">
       <thead><tr><th>Item</th><th>Invoice</th><th className="num">Minimum</th><th className="num">Requested</th><th>Reason</th><th>By</th><th /></tr></thead>
-      <tbody>{data.map((r: any) => (
+      <tbody>{data.filter((r: any) => matches(r, find)).map((r: any) => (
         <tr key={r.id}><td className="b">{r.item}</td><td className="small">{r.invoice}<br />{r.outlet}</td><td className="num">{rm(r.min_price)}</td><td className="num b" style={{ color: "var(--red)" }}>{rm(r.requested_price)}</td>
           <td className="small">{r.reason}</td><td className="small">{r.requested_by_name}</td>
           <td><div className="row"><button className="btn sm" onClick={() => decide(r.id, false)}>Decline</button><button className="btn sm p" onClick={() => decide(r.id, true)}>Approve</button></div></td></tr>
-      ))}{!data.length && <tr><td className="empty">No prices waiting for approval</td></tr>}</tbody></table></div>
+      ))}{!data.length && <tr><td className="empty">No prices waiting for approval</td></tr>}</tbody></table></div></div>
   );
 }
 
@@ -602,12 +606,14 @@ function Promos() {
   const qc = useQueryClient();
   const { data = [] } = useQuery({ queryKey: ["promos"], queryFn: () => list("/promos") });
   const auth = async (id: number) => { await api(`/promos/${id}/authorise`, { body: {} }); qc.invalidateQueries({ queryKey: ["promos"] }); };
+  const [find, setFind] = useState("");
   return (
-    <div className="grid g2">{data.map((p: any) => (
+    <div className="col">{data.length > 4 && <SearchBox value={find} onChange={setFind} placeholder="Search promotions" />}
+    <div className="grid g2">{data.filter((p: any) => matches(p, find)).map((p: any) => (
       <div key={p.id} className="card col"><div className="row"><b className="grow">{p.name}</b><Badge tone={p.live ? "green" : "amber"}>{p.live ? "Live" : p.authorised_by ? "Scheduled" : "Not authorised"}</Badge></div>
         <div className="small muted">{p.starts} → {p.ends} · {p.items.length} item(s) · promo price {p.items.map((i: any) => rm(i.promo_price)).join(", ")}</div>
         {!p.authorised_by && <button className="btn sm p" style={{ alignSelf: "flex-start" }} onClick={() => auth(p.id)}>Authorise campaign</button>}</div>
-    ))}</div>
+    ))}</div></div>
   );
 }
 
