@@ -16,7 +16,7 @@ def company_cap(kind):
     try:
         v = Decimal(str(conf.get(f"MAX_DISCOUNT_{kind}")))
     except Exception:
-        v = Decimal("45")
+        v = Decimal("0")
     return min(max(v, Decimal("0")), Decimal("100"))
 
 

@@ -92,12 +92,12 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
   const discMode = me?.pricing_rule !== "RANGE";
   const canExceed = can("pricing.approve");
   const isDisc = (l: any) => discMode && l.it.t !== "CUSTOM" && !l.promo;
-  const capOf = (l: any) => Number(l.it.discount_cap ?? 45);
+  const capOf = (l: any) => Number(l.it.discount_cap ?? 0);
   const linePrice = (l: any) => isDisc(l) ? Math.round(Number(l.it.max_price) * (100 - Number(l.disc || 0))) / 100 : Number(l.price || 0);
   const overCap = (l: any) => isDisc(l) && Number(l.disc || 0) > capOf(l);
   const badDisc = (l: any) => isDisc(l) && (Number(l.disc || 0) < 0 || Number(l.disc || 0) >= 100 || (overCap(l) && !canExceed));
   const add = (it: any) => {
-    setLines([...lines, { it: it.t === "PACKAGE" ? { ...it, name: `${it.name} (package)` } : it, price: discMode ? it.max_price : it.normal_price, disc: "", qty: 1, promo: "", staff: me?.staff_id || "", reason: "" }]);
+    setLines([...lines, { it: it.t === "PACKAGE" ? { ...it, name: `${it.name} (package)` } : it, price: discMode ? it.max_price : it.normal_price, disc: "0", qty: 1, promo: "", staff: me?.staff_id || "", reason: "" }]);
     setIq("");
   };
   const upd = (i: number, k: string, v: any) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
@@ -138,7 +138,7 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
                 {items.map((x) => (
                   <button key={`${x.t}:${x.id}`} type="button" className="btn" style={{ width: "100%", justifyContent: "space-between", border: "none", borderRadius: 0, borderBottom: "1px solid var(--line)" }} onClick={() => add(x)}>
                     <span style={{ textAlign: "left" }}><b>{x.name}</b> <span className="small muted">{KIND_LABEL[x.t]} · {x.sku}{x.t === "PACKAGE" && x.sessions ? ` · ${x.sessions} sessions` : ""}</span></span>
-                    {discMode ? <span className="small">{rm(x.max_price)} <span className="muted">· {Number(x.discount_cap ?? 45) > 0 ? `up to ${x.discount_cap ?? 45}% off` : "no discount"}</span></span>
+                    {discMode ? <span className="small">{rm(x.max_price)} <span className="muted">· {Number(x.discount_cap ?? 0) > 0 ? `up to ${x.discount_cap ?? 0}% off` : "no discount"}</span></span>
                       : <span className="small">{rm(x.normal_price)}{Number(x.min_price) !== Number(x.max_price) && <span className="muted"> ({rm(x.min_price)}–{rm(x.max_price)})</span>}</span>}
                   </button>))}
                 {!items.length && <div className="small muted" style={{ padding: 10 }}>Nothing matches “{iq}”.</div>}
@@ -163,7 +163,7 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
                   : <div className="small muted">Allowed: {rm(l.it.min_price)} – {rm(l.it.max_price)} · normal {rm(l.it.normal_price)}</div>}
                 <div className="row">
                   {isDisc(l) ? <>
-                    <Field label="Discount %"><input className="input" type="number" min={0} max={canExceed ? 99 : capOf(l)} step="0.5" placeholder="0" value={l.disc} onChange={(e) => upd(i, "disc", e.target.value)} style={{ width: 90 }} /></Field>
+                    <Field label="Discount %"><input className="input" type="number" min={0} max={canExceed ? 99 : capOf(l)} step="0.5" value={l.disc} onChange={(e) => upd(i, "disc", e.target.value)} style={{ width: 90 }} /></Field>
                     <Field label={`Client pays (${CURRENCY.symbol})`}><input className="input" readOnly value={linePrice(l).toFixed(2)} style={{ width: 110 }} /></Field></>
                     : <Field label={`Price (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={l.price} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, price: e.target.value, priceTouched: true } : x)))} /></Field>}
                   <Field label="Qty"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 70 }} /></Field>
