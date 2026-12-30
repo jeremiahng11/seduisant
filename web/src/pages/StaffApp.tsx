@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Users, CalendarDays, CalendarPlus, Camera, CheckCircle2, ChevronRight, Clock as ClockIcon, FileText, LayoutGrid, LogOut, Menu, Plane, QrCode, Receipt, ScanLine, ShoppingBag, XCircle } from "lucide-react";
-import { api, fmtTime, list } from "../api";
+import { api, fmtMins, fmtTime, list } from "../api";
 import { NewBooking } from "./Appointments";
 import { NewSale } from "./Sales";
 import { useAuth } from "../auth";
@@ -87,7 +87,7 @@ export function StaffTeam() {
           <div style={{ width: 12, height: 12, borderRadius: 6, background: dot[r.state] }} />
           <div className="grow"><b>{r.name}</b><div className="small muted">{[r.position, hq ? r.outlet : "", r.shift && `shift ${r.shift}`].filter(Boolean).join(" · ")}</div></div>
           <div className="small" style={{ textAlign: "right" }}>{r.leave ? <span className="badge s-blue">{r.leave}</span> : <>{word[r.state]}{r.since ? ` ${fmtTime(r.since)}` : ""}</>}
-            {r.late_min > 0 && <div style={{ color: "#A4452C" }}>late {r.late_min} min</div>}</div>
+            {r.late_min > 0 && <div style={{ color: "#A4452C" }}>late {fmtMins(r.late_min)}</div>}</div>
         </div>))}
       {data && !data.rows.length && <div className="card muted">No staff</div>}
     </div>
@@ -150,7 +150,7 @@ export function StaffClock() {
         <div className="grow">
           <div className="b" style={{ fontSize: 17 }}>{mine.on_break ? "On a break" : mine.in_now ? "You're clocked in" : mine.last ? "You're clocked out" : "Not clocked in today"}</div>
           <div className="small muted">{mine.last ? `${KIND[mine.last.kind] || mine.last.kind} at ${fmtTime(mine.last.at)} · ${mine.last.outlet}` : "Scan the front-desk QR or show your code to start your day."}</div>
-          {mine.today_summary?.late_min > 0 && <div className="small" style={{ color: "#A4452C" }}>Late {mine.today_summary.late_min} min (shift {mine.today_summary.planned}){mine.today_summary.late_excused ? " — excused" : ""}</div>}
+          {mine.today_summary?.late_min > 0 && <div className="small" style={{ color: "#A4452C" }}>Late {fmtMins(mine.today_summary.late_min)} (shift {mine.today_summary.planned}){mine.today_summary.late_excused ? " — excused" : ""}</div>}
         </div>
       </div>}
       <Link to="/staff/team" className="card row" style={{ textDecoration: "none", color: "inherit" }}><Users size={18} color="#8D571F" />
@@ -192,7 +192,7 @@ export function StaffClock() {
             <td className="small b">{new Date(h.date + "T00:00:00").toLocaleDateString("en-MY", { weekday: "short", day: "numeric", month: "short" })}</td>
             <td>{h.first_in || "—"}</td><td>{h.last_out || (h.first_in ? (h.date < new Date().toLocaleDateString("en-CA") ? <span className="small" style={{ color: "#A4452C" }}>no clock-out</span> : <span className="small muted">still in</span>) : "—")}</td>
             <td className="num">{h.hours ?? ""}</td>
-            <td className="small">{h.leave ? <span className="badge s-blue">{h.leave}</span> : h.flags.length ? h.flags.map((f: string) => <div key={f} style={{ color: f.includes("excused") ? "#6B747A" : "#A4452C" }}>{f.startsWith("Late") ? f.replace("Late", `Late ${h.late_min}m`) : f.replace("Left early", `Left ${h.early_min}m early`)}</div>) : h.first_in ? <span style={{ color: "#3E8E6A" }}>On time</span> : h.rostered ? <span style={{ color: "#A4452C" }}>Absent</span> : ""}
+            <td className="small">{h.leave ? <span className="badge s-blue">{h.leave}</span> : h.flags.length ? h.flags.map((f: string) => <div key={f} style={{ color: f.includes("excused") ? "#6B747A" : "#A4452C" }}>{f.startsWith("Late") ? f.replace("Late", `Late ${fmtMins(h.late_min)}`) : f.replace("Left early", `Left ${fmtMins(h.early_min)} early`)}</div>) : h.first_in ? <span style={{ color: "#3E8E6A" }}>On time</span> : h.rostered ? <span style={{ color: "#A4452C" }}>Absent</span> : ""}
               {h.remark && <div className="muted">“{h.remark.text}”</div>}</td></tr>)}
         </tbody></table></div>}
     </div>

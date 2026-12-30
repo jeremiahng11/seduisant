@@ -82,9 +82,9 @@ def scan(request):
     d = A.days([ev.staff_id], day, day).get((ev.staff_id, day))
     note = ""
     if d and ev.kind == "IN" and d["late_min"] and ev.at == d["first_in"]:
-        note = f"{d['late_min']} min late (shift {d['planned_start']:%H:%M})" + (" — excused" if d["late_excused"] else "")
+        note = f"{A.fmt_mins(d['late_min'])} late (shift {d['planned_start']:%H:%M})" + (" — excused" if d["late_excused"] else "")
     elif d and ev.kind == "OUT" and d["early_min"]:
-        note = f"Leaving {d['early_min']} min early (shift ends {d['planned_end']:%H:%M})" + (" — excused" if d["early_excused"] else "")
+        note = f"Leaving {A.fmt_mins(d['early_min'])} early (shift ends {d['planned_end']:%H:%M})" + (" — excused" if d["early_excused"] else "")
     return Response({"result": ev.result, "at": ev.at, "kind": ev.kind, "staff": ev.staff.user.name,
                      "outlet": outlet.name, "note": note}, status=201)
 

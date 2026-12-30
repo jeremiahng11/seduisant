@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import { ChevronLeft, ChevronRight, Download, MonitorSmartphone, Upload } from "lucide-react";
-import { CURRENCY, api, download, fmtDateTime, fmtTime, isoDate, list } from "../api";
+import { CURRENCY, api, download, fmtDateTime, fmtMins, fmtTime, isoDate, list } from "../api";
 import { useAuth } from "../auth";
 import { SelectOutlet } from "../components/Layout";
 import { Avatar, Badge, ErrorText, Field, matches, Modal, Page, SearchBox } from "../components/ui";
@@ -289,8 +289,8 @@ function AttendanceDay() {
               {x.clocks.length > 2 && <div className="muted" style={{ marginTop: 2 }}>{x.clocks.length} clocks — hours count only the time clocked in</div>}</td>
             <td className="num">{x.hours ?? ""}</td>
             <td className="small">
-              {x.late_min > 0 && <div><Badge tone={x.late_excused ? "grey" : "red"}>Late {x.late_min} min{x.late_excused ? " · excused" : ""}</Badge></div>}
-              {x.early_min > 0 && <div style={{ marginTop: 2 }}><Badge tone={x.early_excused ? "grey" : "red"}>Left {x.early_min} min early{x.early_excused ? " · excused" : ""}</Badge></div>}
+              {x.late_min > 0 && <div><Badge tone={x.late_excused ? "grey" : "red"}>Late {fmtMins(x.late_min)}{x.late_excused ? " · excused" : ""}</Badge></div>}
+              {x.early_min > 0 && <div style={{ marginTop: 2 }}><Badge tone={x.early_excused ? "grey" : "red"}>Left {fmtMins(x.early_min)} early{x.early_excused ? " · excused" : ""}</Badge></div>}
               {!x.late_min && !x.early_min && (x.first_in ? <Badge tone="green">On time</Badge> : x.leave ? <Badge tone="blue">{x.leave}</Badge>
                 : x.rostered ? (day < isoDate(new Date()) ? <Badge tone={x.remark ? "grey" : "red"}>Absent{x.remark ? " · noted" : " · no leave"}</Badge> : <span className="muted">Not clocked in yet</span>)
                 : <span className="muted">No shift</span>)}</td>
@@ -300,8 +300,8 @@ function AttendanceDay() {
       {note && <Modal title={`Remark · ${note.name} · ${day}`} onClose={() => setNote(null)}>
         <div className="col">
           <Field label="Remark"><input className="input" value={note.text} onChange={(e) => setNote({ ...note, text: e.target.value })} placeholder="e.g. Traffic jam, informed manager at 9:50" autoFocus /></Field>
-          <label className="row small"><input type="checkbox" checked={note.excuse_late} onChange={(e) => setNote({ ...note, excuse_late: e.target.checked })} /> Excuse coming in late{note.late ? ` (${note.late} min)` : ""}</label>
-          <label className="row small"><input type="checkbox" checked={note.excuse_early} onChange={(e) => setNote({ ...note, excuse_early: e.target.checked })} /> Excuse leaving early{note.early ? ` (${note.early} min)` : ""}</label>
+          <label className="row small"><input type="checkbox" checked={note.excuse_late} onChange={(e) => setNote({ ...note, excuse_late: e.target.checked })} /> Excuse coming in late{note.late ? ` (${fmtMins(note.late)})` : ""}</label>
+          <label className="row small"><input type="checkbox" checked={note.excuse_early} onChange={(e) => setNote({ ...note, excuse_early: e.target.checked })} /> Excuse leaving early{note.early ? ` (${fmtMins(note.early)})` : ""}</label>
           <ErrorText error={err} />
           <button className="btn p" disabled={!note.text.trim()} onClick={saveNote}>Save remark</button>
           <p className="small muted">Kept in the audit trail. Not excused = counted as late / leaving early without leave.</p>
