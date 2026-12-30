@@ -46,3 +46,8 @@ def test_manager_links_only_own_outlet(api, manager, tess, cindy):
     r = api(manager).post("/api/clients/legacy-consultants", {"links": [{"name": "SOMEONE OLD", "staff_id": other.pk}]}, format="json")
     assert r.status_code == 403
     assert Outlet.objects.exists()
+
+
+def test_front_desk_has_outlet_attendance(api, frontdesk):
+    assert api(frontdesk).get("/api/attendance/day").status_code == 200
+    assert api(frontdesk).get("/api/attendance/whos-in").status_code == 200
