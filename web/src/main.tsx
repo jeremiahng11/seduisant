@@ -13,6 +13,7 @@ import Appointments from "./pages/Appointments";
 import { Audit, Outlets, Pins, Reviews, Users } from "./pages/Ops";
 import { Reports, REPORT_CAPS } from "./pages/Reports";
 import { Stock } from "./pages/Stock";
+import { Board } from "./pages/Board";
 import { Clients, Pos, Pricing } from "./pages/Sales";
 import Access from "./pages/Access";
 import { Approvals, Attendance, HrSettings, Kiosk, Roster } from "./pages/People";
@@ -67,6 +68,7 @@ loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).re
               <Route path="outlets" element={<Need caps={["outlets.manage", "outlet.settings"]}><Outlets /></Need>} />
               <Route path="users" element={<Need caps={["users.manage"]}><Users /></Need>} />
               <Route path="access" element={<Need caps={["users.manage"]}><Access /></Need>} />
+              <Route path="board" element={<Need caps={["bookings.all", "bookings.outlet", "bookings.own", "roster.view"]}><Board /></Need>} />
               <Route path="stock" element={<Need caps={["stock.manage", "reports.outlet", "reports.group", "catalog.manage"]}><Stock /></Need>} />
               <Route path="reports" element={<Need caps={REPORT_CAPS}><Reports /></Need>} />
               <Route path="audit" element={<Need caps={["audit.all", "audit.outlet"]}><Audit /></Need>} />

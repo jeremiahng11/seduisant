@@ -61,6 +61,9 @@ export function Pos() {
   );
 }
 
+const HOURS = Array.from({ length: 16 }, (_, i) => String(i + 7).padStart(2, "0"));
+const MINS = Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, "0"));
+
 function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale" | "invoice" }) {
   const isInv = mode === "invoice";
   const { can } = useAuth();
@@ -110,17 +113,31 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
   const submit = async () => {
     setErr(null);
     try {
-      const r = await api("/invoices", { body: { outlet, client: client?.id, due_date: isInv ? due : undefined, notes, lines: lines.map((l) => (l.it.t === "CUSTOM"
+      const booking = bk.on && client ? { therapist: Number(bk.therapist), start: isoAt(bk.date, bk.sh, bk.sm), end: isoAt(bk.date, bk.eh, bk.em) } : undefined;
+      const go = (pin?: string) => api("/invoices", { body: { outlet, client: client?.id, due_date: isInv ? due : undefined, notes,
+        booking: booking ? { ...booking, pin } : undefined, lines: lines.map((l) => (l.it.t === "CUSTOM"
         ? { item_type: "CUSTOM", description: l.description, unit_price: l.price, qty: l.qty }
         : l.combo ? { item_type: l.it.t, item_id: l.it.id, qty: l.qty, combo_id: Number(l.combo),
           credits: l.staff ? [{ staff_id: Number(l.staff), share: 100 }] : [] }
         : { item_type: l.it.t, item_id: l.it.id, qty: l.qty, ...(isDisc(l) ? { discount_percent: l.disc || "0" } : { unit_price: l.promo && discMode && !l.priceTouched ? l.it.max_price : l.price }),
           promo_campaign_id: l.promo || undefined, reason: l.reason,
           credits: l.staff ? [{ staff_id: Number(l.staff), share: 100 }] : [] })) } });
-      setInv(r);
+      const r = booking && bk.date === isoDate(new Date()) ? await runPin("Same-day booking", go) : await go();
+      if (r) setInv(r);
     } catch (e) { setErr(e); }
   };
   const [payNow, setPayNow] = useState(false);
+  const runPin = useProtected();
+  const [bk, setBk] = useState<any>({ on: false, date: isoDate(new Date()), sh: "10", sm: "00", eh: "11", em: "00", therapist: "" });
+  const bookable = lines.filter((l) => l.it.t === "SERVICE" || l.it.t === "PACKAGE");
+  const durMin = bookable.reduce((s, l) => s + Number(l.it.duration_min || l.it.service_duration || 60) * (l.it.t === "SERVICE" ? l.qty : 1), 0);
+  const setStart = (sh: string, sm: string) => {
+    const t = Number(sh) * 60 + Number(sm) + (durMin || 60);
+    const eh = Math.min(Math.floor(t / 60), 23), em = eh === 23 && t >= 24 * 60 ? 55 : t % 60;
+    setBk({ ...bk, sh, sm, eh: String(eh).padStart(2, "0"), em: String(em - (em % 5)).padStart(2, "0") });
+  };
+  const beauticians = staff.filter((x: any) => x.is_beautician !== false);
+  const isoAt = (d: string, h: string, m: string) => new Date(`${d}T${h}:${m}:00`).toISOString();
   return (
     <Drawer title={isInv ? "New invoice" : "New sale"} onClose={onClose}>
       {!inv ? (
@@ -197,11 +214,29 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
             );
           })}
           {isInv && <div className="row"><Field label="Due date"><input className="input" type="date" value={due} onChange={(e) => setDue(e.target.value)} /></Field></div>}
+          {client && bookable.length > 0 && <div className="card col" style={{ gap: 8, background: "#FBF6F3" }}>
+            <label className="row b"><input type="checkbox" checked={bk.on} onChange={(e) => setBk({ ...bk, on: e.target.checked })} /> Book a slot for these treatments</label>
+            {bk.on && <>
+              <div className="row wrap" style={{ alignItems: "flex-end" }}>
+                <Field label="Date"><input className="input" type="date" min={isoDate(new Date())} value={bk.date} onChange={(e) => setBk({ ...bk, date: e.target.value })} /></Field>
+                <Field label="From"><div className="row" style={{ gap: 4 }}>
+                  <select className="input" style={{ width: 72 }} value={bk.sh} onChange={(e) => setStart(e.target.value, bk.sm)}>{HOURS.map((h) => <option key={h}>{h}</option>)}</select>
+                  <select className="input" style={{ width: 72 }} value={bk.sm} onChange={(e) => setStart(bk.sh, e.target.value)}>{MINS.map((m) => <option key={m}>{m}</option>)}</select></div></Field>
+                <Field label="To"><div className="row" style={{ gap: 4 }}>
+                  <select className="input" style={{ width: 72 }} value={bk.eh} onChange={(e) => setBk({ ...bk, eh: e.target.value })}>{HOURS.map((h) => <option key={h}>{h}</option>)}</select>
+                  <select className="input" style={{ width: 72 }} value={bk.em} onChange={(e) => setBk({ ...bk, em: e.target.value })}>{MINS.map((m) => <option key={m}>{m}</option>)}</select></div></Field>
+                <Field label="Beautician"><select className="input" value={bk.therapist} onChange={(e) => setBk({ ...bk, therapist: e.target.value })}>
+                  <option value="">Choose…</option>{beauticians.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+              </div>
+              <span className="small muted">{bookable.map((l) => l.it.t === "PACKAGE" ? `${l.it.name.replace(" (package)", "")} — first session` : l.it.name).join(" + ")}{durMin ? ` · about ${durMin} min` : ""}.
+                The booking is confirmed straight away and shows in the client's app; she pays the invoice at the outlet.</span>
+            </>}
+          </div>}
           <Field label="Notes on the invoice (optional)"><input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={500} /></Field>
           <div className="row"><b className="grow">Total</b><b style={{ fontSize: 18 }}>{rm(total)}</b></div>
           <ErrorText error={err} />
           {needsClient && <div className="note warn small">{isInv ? "Choose the client this invoice is for." : "Choose the client buying the package — the sessions go into her account."}</div>}
-          <button className="btn p" disabled={!lines.length || needsClient || lines.some((l) => badDisc(l) || (l.it.t === "CUSTOM" && (!l.description || !(Number(l.price) > 0))))} onClick={submit}>Create invoice</button>
+          <button className="btn p" disabled={!lines.length || needsClient || (bk.on && client && (!bk.therapist || `${bk.eh}${bk.em}` <= `${bk.sh}${bk.sm}`)) || lines.some((l) => badDisc(l) || (l.it.t === "CUSTOM" && (!l.description || !(Number(l.price) > 0))))} onClick={submit}>{bk.on && client ? "Create invoice & book" : "Create invoice"}</button>
         </>
       ) : (
         <>

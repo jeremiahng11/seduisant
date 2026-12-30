@@ -125,8 +125,24 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
         if d.get("due_date"):
             from datetime import date as _d
             due = _d.fromisoformat(str(d["due_date"])[:10])
-        inv = services.create_invoice(outlet=outlet, client=client, channel="POS", lines=d.get("lines") or [],
-                                      by=request.user, due_date=due, notes=d.get("notes", ""), staff_pricing=True)
+        from django.db import transaction as _tx
+        with _tx.atomic():
+            inv = services.create_invoice(outlet=outlet, client=client, channel="POS", lines=d.get("lines") or [],
+                                          by=request.user, due_date=due, notes=d.get("notes", ""), staff_pricing=True)
+            b = d.get("booking")
+            if b:
+                # book the treatment slot together with the invoice (paid at the outlet with the invoice)
+                from bookings.services import book_for_invoice
+                from people.models import StaffProfile
+                from django.utils.dateparse import parse_datetime
+                th = StaffProfile.objects.select_related("user").filter(pk=b.get("therapist"), user__is_active=True).first()
+                start, end = parse_datetime(str(b.get("start", ""))), parse_datetime(str(b.get("end", "")))
+                if not th:
+                    raise BusinessError("therapist_required", "Choose the beautician for the booking")
+                if not start or not end:
+                    raise BusinessError("bad_time", "Choose the booking date, start and end time")
+                book_for_invoice(inv, th, start, end, request.user, pin=b.get("pin"), notes=b.get("notes", ""))
+                inv.refresh_from_db()
         return Response(InvoiceSerializer(inv, context={"request": request}).data, status=201)
 
     @action(detail=True, methods=["post"], url_path="einvoice", permission_classes=[HasCap.of("einvoice.issue")])

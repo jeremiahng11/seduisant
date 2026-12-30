@@ -85,6 +85,51 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
         return Response(self.get_serializer(appt).data, status=201)
 
     @action(detail=False, methods=["get"])
+    def board(self, request):
+        """Who's booked today / upcoming at an outlet. Every staff member sees her outlet's board (who, what, when);
+        HQ chooses any outlet. ?outlet=&from=YYYY-MM-DD&to=YYYY-MM-DD (up to 31 days)."""
+        from datetime import date as _date
+        u = request.user
+        if u.role == Role.CLIENT:
+            raise BusinessError("forbidden", "Staff only", 403)
+        if not any(u.has_cap(c) for c in ("bookings.all", "bookings.outlet", "bookings.own", "roster.view")):
+            raise BusinessError("forbidden", "No access", 403)
+        p = request.query_params
+        today = timezone.localdate()
+        try:
+            d_from = _date.fromisoformat(p["from"]) if p.get("from") else today
+            d_to = _date.fromisoformat(p["to"]) if p.get("to") else d_from
+        except ValueError:
+            raise BusinessError("bad_date", "Dates must look like 2026-12-31")
+        if d_to < d_from or (d_to - d_from).days > 31:
+            raise BusinessError("bad_date", "Choose up to 31 days")
+        outlet = p.get("outlet")
+        if not (u.has_cap("bookings.all") or u.has_cap("reports.group")):
+            outlet = u.outlet_id
+            if not outlet:
+                raise BusinessError("no_outlet", "You're not attached to an outlet", 403)
+        qs = Appointment.objects.select_related("client__user", "therapist__user", "performer__user", "outlet") \
+            .prefetch_related("items__service", "invoices").filter(start__date__gte=d_from, start__date__lte=d_to) \
+            .exclude(status__in=[Appointment.Status.RELEASED]).order_by("start")
+        if outlet:
+            qs = qs.filter(outlet_id=outlet)
+        full = u.has_cap("bookings.all") or u.has_cap("bookings.outlet")
+        rows = []
+        for a in qs[:1000]:
+            inv_due = [i for i in a.invoices.all() if i.status == "UNPAID"]
+            rows.append({"id": a.id, "code": a.code, "start": a.start, "end": a.end, "status": a.status,
+                         "status_label": a.get_status_display(), "outlet": a.outlet.name, "outlet_id": a.outlet_id,
+                         "client": a.client.user.name, "client_code": a.client.code,
+                         "phone": (a.client.user.phone if full and not (a.client.user.phone or "").startswith("~") else ""),
+                         "treatments": [i.service.name for i in a.items.all()],
+                         "beautician": a.doer.user.name, "beautician_id": a.doer.pk,
+                         "unpaid": bool((a.amount_due and not a.paid_at) or inv_due),
+                         "amount_due": str(a.amount_due if a.amount_due and not a.paid_at else
+                                           sum((i.total - i.paid_amount for i in inv_due), 0)),
+                         "source": a.source, "notes": a.notes if full else ""})
+        return Response({"from": d_from, "to": d_to, "outlet": outlet, "rows": rows})
+
+    @action(detail=False, methods=["get"])
     def upcoming(self, request):
         """Next appointments for the dashboard: own bookings for beauticians, the outlet for managers/desk, all for HQ."""
         if request.user.role == Role.CLIENT:
