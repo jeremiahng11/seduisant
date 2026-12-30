@@ -101,3 +101,20 @@ def test_history_detail_links_the_order(api, frontdesk, tess, svc):
     assert sale.pk in {r["id"] for r in d["related"]} and d["packages"][0]["id"] == bal.pk
     h = api(frontdesk).get(f"/api/clients/{c.pk}/history", {"find": "SO-88"}).data
     assert {r["id"] for r in h["results"]} == {sale.pk, pay.pk, red.pk}
+
+
+def test_old_consultant_names_match_staff(api, owner, cindy, tess, jb):
+    from people.consultants import Matcher
+    c = tess.client
+    first = cindy.name.split()[0].upper()
+    type(c).objects.filter(pk=c.pk).update(consultant=None, legacy_consultant=f"{first} {jb.code}")
+    assert Matcher().match(f"{first} {jb.code}") == cindy.staff_profile
+    d = api(owner).get(f"/api/clients/{c.pk}").data
+    assert d["consultant_match"]["id"] == cindy.staff_profile.pk
+    rows = api(owner).get("/api/clients/legacy-consultants").data
+    row = next(r for r in rows if r["name"] == f"{first} {jb.code}")
+    assert row["suggested"]["id"] == cindy.staff_profile.pk and row["clients"] >= 1
+    r = api(owner).post("/api/clients/legacy-consultants", {"links": [{"name": row["name"], "staff_id": cindy.staff_profile.pk}]}, format="json")
+    assert r.data["linked"] >= 1
+    c.refresh_from_db()
+    assert c.consultant == cindy.staff_profile

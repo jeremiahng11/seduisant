@@ -58,3 +58,16 @@ def test_instalment_type_defaults_bank_and_switched_off_refused(api, frontdesk, 
     assert r.status_code == 400 and r.data["code"] == "bad_method"
     # the old way still works (appointment / older screens)
     assert api(frontdesk).post(f"/api/invoices/{inv2.pk}/pay", {"method": "CASH", "amount": "300"}, format="json").status_code == 200
+
+
+def test_split_old_system_balance(api, frontdesk, tess):
+    c = tess.client
+    type(c).objects.filter(pk=c.pk).update(outstanding=D("1488"))
+    cc, cash = PaymentType.objects.get(name="CREDIT CARD"), PaymentType.objects.get(name="CASH")
+    r = api(frontdesk).post(f"/api/clients/{c.pk}/balance-payment", {"payments": [
+        {"payment_type": cash.pk, "amount": "200"},
+        {"payment_type": cc.pk, "amount": "300", "card_type": "VISA", "bank": Bank.objects.get(name="CIMB Bank").pk}]}, format="json")
+    assert r.status_code == 201, r.data
+    assert r.data["outstanding"] == "988.00"
+    inv = Invoice.objects.get(pk=r.data["invoice_id"])
+    assert inv.total == D("500") and inv.payments.count() == 2 and inv.payment_method == "MIXED"

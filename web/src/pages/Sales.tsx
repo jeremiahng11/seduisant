@@ -678,13 +678,18 @@ function PackageMoney({ bal, clientId, onChanged, compact }: { bal: any; clientI
 function BalancePayment({ client, balance, onClose }: { client: any; balance: any; onClose: (done: boolean) => void }) {
   const { me } = useAuth();
   const owed = Number(balance ? balance.client_owing : client.outstanding);
-  const [amount, setAmount] = useState("");
+  const [typed, setAmount] = useState("");
+  const [split, setSplit] = useState(false);
   const { types } = usePaymentSetup();
   const [payLines, setPayLines] = useState<PayLine[]>([]);
   useEffect(() => { if (types.length && !payLines.length) setPayLines([newLine(types)]); }, [types.length]); // eslint-disable-line react-hooks/exhaustive-deps
-  const payProblem = payLines.length ? lineProblem({ ...payLines[0], amount: amount || "0" }, types) : "Choose the payment type";
+  const amount = split ? String(Math.round(payLines.reduce((a, l) => a + (Number(l.amount) || 0), 0) * 100) / 100) : typed;
+  const payProblem = !payLines.length ? "Choose the payment type"
+    : split ? (payLines.map((l) => lineProblem(l, types)).find(Boolean) || "") : lineProblem({ ...payLines[0], amount: amount || "0" }, types);
   const [also, setAlso] = useState(!!balance && Number(client.outstanding) > 0);
-  const [credit, setCredit] = useState<string>(String(client.consultant || ""));
+  const herId = client.consultant || client.consultant_match?.id || "";
+  const herName = client.consultant ? client.consultant_name : client.consultant_match?.name;
+  const [credit, setCredit] = useState<string>(String(herId));
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<any>(null);
@@ -692,7 +697,7 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
   // her consultant is credited by default — even one from another outlet, or one named only in the old system
   const consultantName = client.consultant_name || client.legacy_consultant || "";
   useEffect(() => {
-    if (credit || client.consultant || !consultantName || !staff.length) return;
+    if (credit || herId || !consultantName || !staff.length) return;
     const n = consultantName.trim().toLowerCase();
     const hit = staff.find((x: any) => (x.name || "").trim().toLowerCase() === n);
     if (hit) setCredit(String(hit.id));
@@ -700,7 +705,7 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
   const go = async () => {
     setErr(null); setBusy(true);
     try {
-      setDone(await api(`/clients/${client.id}/balance-payment`, { body: { ...toBody([{ ...payLines[0], amount }])[0], balance: balance?.id || undefined,
+      setDone(await api(`/clients/${client.id}/balance-payment`, { body: { ...(split ? { payments: toBody(payLines) } : toBody([{ ...payLines[0], amount }])[0]), balance: balance?.id || undefined,
         also_general: also, credit_staff: credit || undefined } }));
     } catch (e) { setErr(e); } finally { setBusy(false); }
   };
@@ -714,13 +719,16 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
         <div style={{ fontSize: 26, fontWeight: 600 }}>{rm(owed)}</div>
         {balance && <PackageMoney bal={balance} compact />}
         {balance?.sessions_locked > 0 && <span className="small">{balance.sessions_locked} locked session(s) unlock in proportion to what she pays.</span>}
-        <Field label="Amount she is paying now"><div className="row" style={{ gap: 8 }}><input className="input" type="number" step="0.01" min={0.01} max={owed} placeholder="e.g. 500" autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} style={{ width: 160 }} />
-          <button type="button" className="btn ghost sm" onClick={() => setAmount(owed.toFixed(2))}>Pays all {rm(owed)}</button></div></Field>
-        <PaymentLines lines={payLines} onChange={setPayLines} balance={owed} split={false} hideAmount />
+        {split ? <div className="small">Paying now in total: <b>{rm(amount)}</b>{Number(amount) > owed && <span style={{ color: "#A4452C" }}> — more than she owes</span>}</div> :
+        <Field label="Amount she is paying now"><div className="row" style={{ gap: 8 }}><input className="input" type="number" step="0.01" min={0.01} max={owed} placeholder="e.g. 500" autoFocus value={typed} onChange={(e) => setAmount(e.target.value)} style={{ width: 160 }} />
+          <button type="button" className="btn ghost sm" onClick={() => setAmount(owed.toFixed(2))}>Pays all {rm(owed)}</button></div></Field>}
+        <PaymentLines lines={payLines} onChange={(l) => { setPayLines(l); if (split && l.length === 1) { setSplit(false); setAmount(l[0].amount); } }} balance={owed} split={split} hideAmount={!split} />
+        {!split && <button type="button" className="btn ghost sm" style={{ alignSelf: "flex-start" }} onClick={() => {
+          setPayLines([{ ...payLines[0], amount: typed }, newLine(types)]); setSplit(true); }}>+ Split into several payments (e.g. part cash, part card)</button>}
         <Field label="Credit commission to (optional)"><select className="input" value={credit} onChange={(e) => setCredit(e.target.value)}>
           <option value="">Nobody</option>
-          {client.consultant && !staff.some((x: any) => String(x.id) === String(client.consultant)) && <option value={client.consultant}>{client.consultant_name || "Her consultant"}</option>}
-          {staff.map((x: any) => <option key={x.id} value={x.id}>{x.name}{String(x.id) === String(client.consultant) || (!client.consultant && (x.name || "").trim().toLowerCase() === consultantName.trim().toLowerCase()) ? " — her consultant" : ""}</option>)}</select></Field>
+          {herId && !staff.some((x: any) => String(x.id) === String(herId)) && <option value={herId}>{herName || "Her consultant"} — her consultant</option>}
+          {staff.map((x: any) => <option key={x.id} value={x.id}>{x.name}{String(x.id) === String(herId) || (!herId && (x.name || "").trim().toLowerCase() === consultantName.trim().toLowerCase()) ? " — her consultant" : ""}</option>)}</select></Field>
         {balance && Number(client.outstanding) > 0 && <label className="row small"><input type="checkbox" checked={also} onChange={(e) => setAlso(e.target.checked)} />
           Also take it off her previous-system balance ({rm(client.outstanding)}) — tick if that balance includes this package</label>}
         <ErrorText error={err} />
@@ -865,6 +873,41 @@ export function ClientHistoryPage() {
   );
 }
 
+/* Consultant names from the previous system → staff here, so every client gets her consultant in one go. */
+function LinkConsultants({ onClose }: { onClose: () => void }) {
+  const { data: rows } = useQuery({ queryKey: ["legacy-consultants"], queryFn: () => api("/clients/legacy-consultants") });
+  const { data: staff = [] } = useQuery({ queryKey: ["staff", "all"], queryFn: () => list("/staff?limit=500") });
+  const [pick, setPick] = useState<Record<string, string>>({});
+  const [err, setErr] = useState<any>(null);
+  const [done, setDone] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (rows) setPick(Object.fromEntries(rows.filter((r: any) => r.suggested).map((r: any) => [r.name, String(r.suggested.id)]))); }, [rows]);
+  const chosen = (rows || []).filter((r: any) => pick[r.name]);
+  const count = chosen.reduce((a: number, r: any) => a + r.clients, 0);
+  const save = async () => {
+    setErr(null); setBusy(true);
+    try { setDone(await api("/clients/legacy-consultants", { body: { links: chosen.map((r: any) => ({ name: r.name, staff_id: Number(pick[r.name]) })) } })); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Link old-system consultants" onClose={onClose}>
+      {done ? <div className="col"><div className="note">{done.linked} clients now have their consultant.</div><button className="btn p" onClick={onClose}>Done</button></div> :
+      <div className="col">
+        <span className="small">Each name is how the previous system recorded the consultant. Choose the staff member it is (best guesses are filled in), then link: those clients get her as their consultant, and her commission is credited by default when they pay.</span>
+        {!rows ? <div className="small muted">Loading…</div> : !rows.length ? <div className="note small">Every client with an old-system consultant is already linked.</div> :
+        <div style={{ maxHeight: 380, overflow: "auto" }}><table className="t small"><thead><tr><th>Old system</th><th className="num">Clients</th><th>Staff here</th></tr></thead><tbody>
+          {rows.map((r: any) => <tr key={r.name}><td className="b">{r.name}</td><td className="num">{r.clients}</td>
+            <td><select className="input" value={pick[r.name] || ""} onChange={(e) => setPick({ ...pick, [r.name]: e.target.value })}>
+              <option value="">Leave for now</option>{staff.map((x: any) => <option key={x.id} value={x.id}>{x.name}{x.outlet_name ? ` · ${x.outlet_name}` : ""}</option>)}</select></td></tr>)}
+        </tbody></table></div>}
+        <ErrorText error={err} />
+        <button className="btn p" disabled={busy || !count} onClick={save}>Link {count} client{count === 1 ? "" : "s"}</button>
+        <p className="small muted">Clients who already have a consultant aren't changed. Logged in the audit trail.</p>
+      </div>}
+    </Modal>
+  );
+}
+
 /* ---------------- Clients ---------------- */
 export function Clients() {
   const { can } = useAuth();
@@ -914,10 +957,13 @@ export function Clients() {
   const [picked, setPicked] = useState<number[]>([]);
   const [assignFor, setAssignFor] = useState<number[] | null>(null);
   const canAssign = can("clients.assign");
+  const [linking, setLinking] = useState(false);
   const tabs: [string, string][] = [["", "All clients"], ["owed", "Products waiting"], ["outstanding", "Owes money"]];
   return (
     <Page title="Clients" actions={<><input className="input" style={{ width: 260 }} placeholder="Search name, phone, code, membership" value={q} onChange={(e) => setQ(e.target.value)} />
+      {canAssign && <button className="btn" onClick={() => setLinking(true)}>Link old-system consultants</button>}
       {can("bookings.outlet", "bookings.all") && <button className="btn p" onClick={() => setAdding(true)}><Plus size={15} />Add client</button>}</>}>
+      {linking && <LinkConsultants onClose={() => { setLinking(false); qc.invalidateQueries({ queryKey: ["clients"] }); if (selId) qc.invalidateQueries({ queryKey: ["client", selId] }); }} />}
       <div className="row" style={{ gap: 8, marginBottom: 12 }}>{tabs.map(([k, l]) => (
         <button key={k} className={`btn ${has === k ? "primary" : "ghost"}`} onClick={() => setHas(k)}>{l}</button>))}
         {canAssign && picked.length > 0 && <><span className="grow" /><span className="small b">{picked.length} selected</span>
@@ -949,7 +995,10 @@ export function Clients() {
           {Number(sel.outstanding) > 0 && <div className="note small row" style={{ gap: 8 }}><span className="grow"><b>Owes {rm(sel.outstanding)}</b> from the previous system.</span>
             {can("sales.pos") && <button className="btn sm p" onClick={() => setBalPay({ balance: null })}>Record payment</button>}</div>}
           <div className="small" style={{ marginTop: 8 }}>
-            {sel.consultant_name ? <>Consultant: <b>{sel.consultant_name}</b></> : sel.legacy_consultant ? <>Consultant in old system: {sel.legacy_consultant}</> : <>No consultant yet</>}
+            {sel.consultant_name ? <>Consultant: <b>{sel.consultant_name}</b></> : sel.legacy_consultant ? <>Consultant in old system: {sel.legacy_consultant}{sel.consultant_match && <> (= <b>{sel.consultant_match.name}</b>)</>}</> : <>No consultant yet</>}
+            {canAssign && !sel.consultant_name && sel.consultant_match && <> <button className="btn sm p" onClick={async () => {
+              try { await api("/clients/assign", { body: { client_ids: [sel.id], staff_id: sel.consultant_match.id } }); qc.invalidateQueries({ queryKey: ["client", selId] }); qc.invalidateQueries({ queryKey: ["clients"] }); }
+              catch (e) { setErr(e); } }}>Make {sel.consultant_match.name.split(" ")[0]} her consultant</button></>}
             {canAssign && <> <button className="btn sm" onClick={() => setAssignFor([sel.id])}>{sel.consultant_name ? "Change" : "Assign"} consultant…</button></>}
             {sel.first_visit && <> · First visit {sel.first_visit}</>}{sel.source && <> · Found us via {sel.source}</>}
           </div>
