@@ -285,6 +285,11 @@ class ProductOwedViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
                 o.status = ProductOwed.Status.COLLECTED
             o.save()
             ProductCollection.objects.create(owed=o, quantity=qty, by=request.user, note=request.data.get("note", "")[:200])
+            from catalog import stock
+            from core.models import Outlet
+            at = Outlet.objects.filter(pk=request.user.outlet_id).first() or o.outlet
+            stock.move(o.product, at, -qty, stock.K.SALE, request.user, reference=o.reference or "",
+                       note=f"Collected by {o.client.code}", invoice=o.invoice, log=False)
             audit.log("product_owed.collect", actor=request.user, entity="ProductOwed", entity_id=o.pk, before=before,
                       after={"quantity": o.quantity, "collected": o.collected, "client": o.client.code,
                              "product": o.product.sku or o.product.name})

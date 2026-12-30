@@ -17,6 +17,7 @@ from sales import einvoice_api as einv
 from sales import payments_api as pay
 from sales import shop_api as shop
 from core import passkeys
+from catalog import stock_api
 from core import push_api
 from core.storage import serve as serve_file
 from workforce import api as wf
@@ -99,6 +100,10 @@ api = [
     path("access/who", access.who_has),
     path("access/client-visibility", access.client_visibility),
     path("pricing/discounts", catalog.discount_limits),
+    path("stock", stock_api.balances),
+    path("stock/record", stock_api.record),
+    path("stock/movements", stock_api.movements),
+    path("stock/<int:pk>", stock_api.reorder_level),
     path("me/transactions", tx.my_transactions),
     path("transactions", tx.transactions),
     path("dashboard", core.dashboard),

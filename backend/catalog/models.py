@@ -140,6 +140,38 @@ class Stock(models.Model):
         unique_together = ("product", "outlet")
 
 
+class StockMovement(models.Model):
+    """Every change to an outlet's stock. quantity is signed (+ in, − out); balance is the count after it."""
+
+    class Kind(models.TextChoices):
+        IN = "IN", "Stock in (received)"
+        OUT = "OUT", "Stock out (returned / written off)"
+        TRANSFER_OUT = "TRANSFER_OUT", "Transfer out"
+        TRANSFER_IN = "TRANSFER_IN", "Transfer in"
+        ADJUST = "ADJUST", "Adjustment (stock count)"
+        CONSUME = "CONSUME", "Used in treatments (cabin)"
+        SALE = "SALE", "Sold / handed to client"
+        OPENING = "OPENING", "Opening balance"
+
+    product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name="movements")
+    outlet = models.ForeignKey("core.Outlet", on_delete=models.PROTECT, related_name="+")
+    kind = models.CharField(max_length=12, choices=Kind.choices, db_index=True)
+    quantity = models.IntegerField()
+    balance = models.IntegerField()
+    other_outlet = models.ForeignKey("core.Outlet", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+                                     help_text="Transfers: where it went to / came from")
+    unit_cost = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    reference = models.CharField(max_length=60, blank=True, help_text="Supplier DO / invoice no., transfer note…")
+    note = models.CharField(max_length=200, blank=True)
+    invoice = models.ForeignKey("sales.Invoice", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    by = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")
+    at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-at", "-id"]
+        indexes = [models.Index(fields=["outlet", "at"]), models.Index(fields=["product", "at"])]
+
+
 class PromoCampaign(models.Model):
     """An authorised promotion. Promo prices (even below an item's minimum) only apply inside a live campaign."""
 

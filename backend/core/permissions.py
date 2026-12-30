@@ -38,6 +38,7 @@ CAPS = {
     # reports
     "reports.group": "Group sales reports",
     "reports.outlet": "Own outlet sales & stock reports (no pay data)",
+    "stock.manage": "Record stock in / out, transfers, adjustments and treatment use (managers: own outlet)",
     "audit.all": "Full audit trail",
     "audit.outlet": "Own outlet audit trail",
     # people
@@ -63,7 +64,7 @@ AREAS = [
     ("Daily PIN", ["pins.hold", "pins.request"]),
     ("Roster, leave & attendance", ["roster.view", "staff.outlet", "staff.manage", "hr.approve_outlet",
                                     "hr.approve_all", "hr.manage", "attendance.outlet", "attendance.all"]),
-    ("Outlets & catalogue", ["outlet.settings", "outlets.manage", "catalog.manage", "promo.manage"]),
+    ("Outlets & catalogue", ["outlet.settings", "outlets.manage", "catalog.manage", "promo.manage", "stock.manage"]),
     ("Reports & audit", ["reports.outlet", "reports.group", "audit.outlet", "audit.all"]),
     ("Salary & payroll (confidential)", ["commission.rules", "payroll.view", "payroll.manage"]),
     ("Administration", ["users.manage", "settings.manage"]),
@@ -80,7 +81,7 @@ ROLE_CAPS = {
     # Outlet manager: runs her outlet; no payslips / salaries and no control of the daily PIN (she asks HQ for it).
     Role.OUTLET_MANAGER: EVERYONE | {
         "bookings.outlet", "refund.with_pin", "confirmations.review", "pins.request", "outlet.settings", "einvoice.issue",
-        "clients.assign",
+        "clients.assign", "stock.manage",
         "reports.outlet", "audit.outlet", "staff.outlet", "roster.view", "hr.approve_outlet", "attendance.outlet",
     },
     Role.FRONT_DESK: EVERYONE | {"bookings.outlet", "refund.with_pin", "roster.view", "einvoice.issue"},

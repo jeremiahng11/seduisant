@@ -90,8 +90,17 @@ class User(AbstractBaseUser, PermissionsMixin):
 
 
 class Outlet(models.Model):
+    class Region(models.TextChoices):
+        JB = "JB", "Johor Bahru"
+        KL = "KL", "Kuala Lumpur / Klang Valley"
+        PENANG = "PENANG", "Penang"
+        SG = "SG", "Singapore"
+        OTHER = "OTHER", "Other"
+
     code = models.CharField(max_length=10, unique=True)
     name = models.CharField(max_length=120)
+    region = models.CharField(max_length=8, choices=Region.choices, blank=True, db_index=True,
+                              help_text="For regional reports")
     address = models.TextField()
     phone = models.CharField(max_length=30, blank=True)
     latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
