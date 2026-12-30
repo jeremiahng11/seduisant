@@ -71,3 +71,27 @@ def test_split_old_system_balance(api, frontdesk, tess):
     assert r.data["outstanding"] == "988.00"
     inv = Invoice.objects.get(pk=r.data["invoice_id"])
     assert inv.total == D("500") and inv.payments.count() == 2 and inv.payment_method == "MIXED"
+
+
+def test_sale_shared_between_beautician_and_consultant(api, frontdesk, jb, tess, cindy, wendy, svc):
+    from compensation.services import credited_amounts
+    from django.utils import timezone
+    s = svc["FC-024"]
+    body = {"outlet": jb.pk, "client": tess.client.pk, "lines": [{"item_type": "SERVICE", "item_id": s.pk, "qty": 1,
+            "credits": [{"staff_id": wendy.staff_profile.pk, "share": 60}, {"staff_id": cindy.staff_profile.pk, "share": 40}]}]}
+    r = api(frontdesk).post("/api/invoices", body, format="json")
+    assert r.status_code == 201, r.data
+    inv = Invoice.objects.get(pk=r.data["id"])
+    assert sorted(c.share for c in inv.lines.get().credits.all()) == [D("40"), D("60")]
+    bad = {**body, "lines": [{**body["lines"][0], "credits": [{"staff_id": wendy.staff_profile.pk, "share": 60}]}]}
+    assert api(frontdesk).post("/api/invoices", bad, format="json").status_code == 400          # must make 100%
+    api(frontdesk).post(f"/api/invoices/{inv.pk}/pay", {"method": "CASH", "amount": str(inv.total)}, format="json")
+    t = timezone.localdate()
+    from compensation.services import month_bounds
+    first, last = month_bounds(t.year, t.month)
+    from datetime import timedelta
+    got = {}
+    for sid, _line, amt, _when in credited_amounts(first, last + timedelta(days=1), [wendy.staff_profile.pk, cindy.staff_profile.pk]):
+        got[sid] = got.get(sid, D(0)) + amt
+    w, c = got.get(wendy.staff_profile.pk, D(0)), got.get(cindy.staff_profile.pk, D(0))
+    assert w + c == inv.total and w == (inv.total * D("0.6")).quantize(D("0.01"))
