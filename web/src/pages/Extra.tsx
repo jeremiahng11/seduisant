@@ -178,10 +178,14 @@ export function TeamLeave() {
   const [find, setFind] = useState("");
   const { data = [] } = useQuery({ queryKey: ["leave-team", outlet], queryFn: () => api(`/leave/team${outlet ? `?outlet=${outlet}` : ""}`) });
   // Only show leave types somebody is entitled to or has used (Unpaid leave is always shown)
-  const codes = useMemo(() => Array.from(new Set(data.flatMap((s: any) => s.balances
-    .filter((b: any) => b.code === "UL" || Number(b.entitled) > 0 || Number(b.taken) > 0 || Number(b.pending) > 0)
-    .map((b: any) => b.code)))) as string[], [data]);
   const editable = can("hr.manage", "hr.approve_all");
+  // HQ sees every leave type (so entitlements can be filled in after a reset); managers only those in use
+  const codes = useMemo(() => Array.from(new Set(data.flatMap((s: any) => s.balances
+    .filter((b: any) => editable || b.code === "UL" || Number(b.entitled) > 0 || Number(b.taken) > 0 || Number(b.pending) > 0)
+    .map((b: any) => b.code)))) as string[], [data, editable]);
+  const [importing, setImporting] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const year = new Date().getFullYear();
   const setDays = async (staff: number, leave_type: number, days: string) => {
     if (days === "") return;
     await api("/leave/entitlement", { method: "PUT", body: { staff, leave_type, days } });
@@ -190,7 +194,13 @@ export function TeamLeave() {
   return (
     <div className="col">
       <div className="row" style={{ alignItems: "flex-end", gap: 10 }}>{can("hr.approve_all") && <SelectOutletAll value={outlet} onChange={setOutlet} />}
-        <SearchBox value={find} onChange={setFind} placeholder="Search staff" width={220} /></div>
+        <SearchBox value={find} onChange={setFind} placeholder="Search staff" width={220} />
+        {editable && <div className="row" style={{ gap: 8, marginLeft: "auto" }}>
+          <button className="btn" onClick={() => download(`/hr/leave-template?year=${year}`, `leave-entitlements-${year}.xlsx`)}><Download size={15} /> Template</button>
+          <button className="btn" onClick={() => setImporting(true)}>Import…</button>
+          {can("hr.manage", "users.manage") && <button className="btn" onClick={() => setResetting(true)}>Reset all to 0</button>}</div>}</div>
+      {importing && <LeaveImport year={year} onClose={() => { setImporting(false); qc.invalidateQueries({ queryKey: ["leave-team"] }); }} />}
+      {resetting && <LeaveResetAll year={year} onClose={() => { setResetting(false); qc.invalidateQueries({ queryKey: ["leave-team"] }); }} />}
       <div className="card flush"><table className="t">
         <thead><tr><th>Staff</th>{codes.map((c) => <th key={c} style={{ textAlign: "center" }}>{c}<div className="small muted">{c === "UL" ? "unpaid" : "left / entitled"}</div></th>)}</tr></thead>
         <tbody>{data.filter((s: any) => matches({ n: s.name, o: s.outlet }, find)).map((s: any) => (
@@ -202,7 +212,7 @@ export function TeamLeave() {
                 {Number(b.pending) > 0 && <div className="small" style={{ color: "#C8861C" }}>{Number(b.pending)} pending</div>}</td>;
               return <td key={c} style={{ textAlign: "center" }}>
                 <b style={{ color: Number(b.balance) <= 0 ? "#C2514A" : undefined }}>{Number(b.balance)}</b> /{" "}
-                {editable ? <input className="input" style={{ width: 56, padding: "4px 6px", display: "inline-block" }} defaultValue={Number(b.entitled)} onBlur={(e) => e.target.value !== String(Number(b.entitled)) && setDays(s.staff, b.leave_type, e.target.value)} /> : Number(b.entitled)}
+                {editable ? <input key={`${s.staff}-${c}-${b.entitled}`} className="input" style={{ width: 56, padding: "4px 6px", display: "inline-block" }} defaultValue={Number(b.entitled)} onBlur={(e) => e.target.value !== String(Number(b.entitled)) && setDays(s.staff, b.leave_type, e.target.value)} /> : Number(b.entitled)}
                 {Number(b.pending) > 0 && <div className="small" style={{ color: "#C8861C" }}>{Number(b.pending)} pending</div>}
               </td>;
             })}</tr>
@@ -210,6 +220,64 @@ export function TeamLeave() {
       </table></div>
       <p className="small muted">{editable ? "Change an entitlement by editing the number, or on the staff profile in Users & Roles. " : "Entitlements are set by HQ on each staff profile. "}Balances count approved leave this year. Unpaid leave has no limit.</p>
     </div>
+  );
+}
+
+/* Set every staff member's leave entitlements from the Excel template (preview, then save). */
+function LeaveImport({ year, onClose }: { year: number; onClose: () => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [rep, setRep] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const send = async (apply: boolean) => {
+    if (!file) return;
+    setBusy(true); setErr(null);
+    const form = new FormData(); form.append("file", file); form.append("year", String(year)); form.append("apply", apply ? "1" : "0");
+    try { setRep(await api("/hr/leave-import", { form })); } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`Import leave entitlements · ${year}`} onClose={onClose}>
+      <div className="col">
+        <span className="small">1. Download the <a href="#" onClick={(e) => { e.preventDefault(); download(`/hr/leave-template?year=${year}`, `leave-entitlements-${year}.xlsx`); }}>template</a> (it lists every staff member with today's numbers).
+          2. Fill in the days per leave type; leave a cell blank to keep it. 3. Upload it here and check the changes before saving.</span>
+        <input type="file" accept=".xlsx" onChange={(e) => { setFile(e.target.files?.[0] || null); setRep(null); }} />
+        <ErrorText error={err} />
+        {rep && <div className="col" style={{ gap: 8 }}>
+          <div className={rep.applied ? "note" : "small"}>{rep.applied ? `Saved: ${rep.cells_changed} entitlement(s) for ${rep.staff_changed} staff.` :
+            `${rep.cells_changed} change(s) for ${rep.staff_changed} staff. Nothing saved yet.`}</div>
+          {rep.changes.length > 0 && <div style={{ maxHeight: 260, overflow: "auto" }}><table className="t small"><thead><tr><th>Staff</th><th>Changes</th></tr></thead><tbody>
+            {rep.changes.map((c: any) => <tr key={c.staff}><td>{c.name}<div className="muted">{c.outlet}</div></td>
+              <td>{Object.entries(c.changes).map(([k, v]: any) => `${k}: ${v.from ?? "—"} → ${Number(v.to)}`).join(" · ")}</td></tr>)}</tbody></table></div>}
+          {rep.unmatched.length > 0 && <div className="small" style={{ color: "#A4452C" }}>Not found (skipped): {rep.unmatched.map((u: any) => `row ${u.row} ${u.name}`).join(", ")}</div>}
+          {rep.errors.length > 0 && <div className="small" style={{ color: "#A4452C" }}>{rep.errors.map((x: any) => `Row ${x.row} ${x.name}: ${x.error}`).join(" · ")}</div>}
+        </div>}
+        {rep?.applied ? <button className="btn p" onClick={onClose}>Done</button> : <div className="row" style={{ gap: 8 }}>
+          <button className="btn" disabled={!file || busy} onClick={() => send(false)}>Check file</button>
+          <button className="btn p" disabled={!rep || !rep.staff_changed || busy} onClick={() => send(true)}>Save {rep?.cells_changed || ""} change(s)</button></div>}
+        <p className="small muted">Every change is kept in the audit trail.</p>
+      </div>
+    </Modal>
+  );
+}
+
+function LeaveResetAll({ year, onClose }: { year: number; onClose: () => void }) {
+  const [confirm, setConfirm] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const [done, setDone] = useState("");
+  const go = async () => {
+    setErr(null);
+    try { const r = await api("/hr/leave-reset", { body: { all: true, confirm, year } }); setDone(`Leave set to 0 for ${r.staff} staff (${r.year}).`); }
+    catch (e) { setErr(e); }
+  };
+  return (
+    <Modal title={`Reset everyone's leave to 0 · ${year}`} onClose={onClose}>
+      <div className="col">{done ? <><div className="note">{done}</div><button className="btn p" onClick={onClose}>Close</button></> : <>
+        <span className="small">Sets every staff member's {year} entitlements and days carried forward to 0. Leave already taken stays on record. Then fill in the new numbers here or with Import.</span>
+        <Field label="Type RESET to confirm"><input className="input" value={confirm} onChange={(e) => setConfirm(e.target.value)} /></Field>
+        <ErrorText error={err} />
+        <button className="btn p" disabled={confirm.toUpperCase() !== "RESET"} onClick={go}>Reset everyone to 0</button></>}
+      </div>
+    </Modal>
   );
 }
 
