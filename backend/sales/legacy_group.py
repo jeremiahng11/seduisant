@@ -91,9 +91,12 @@ def detect_xlsx(raw):
             return kind
         # Inventory Listing exported to Excel with MIN / NORMAL / MAXIMUM price columns added
         for i, r in enumerate(wb.worksheets[0].iter_rows(max_row=15, values_only=True)):
-            heads = {_s(v).upper() for v in r}
-            if {"PRODUCT", "SKU", "MAXIMUM PRICE"} <= heads:
+            heads = {_s(v).upper().replace(" ", "") for v in r}
+            if {"PRODUCT", "SKU", "MAXIMUMPRICE"} <= heads:
                 return "price_list"
+            # Service Listing exported to Excel with MIN PRICE / PRICE (show in system) / SERVICE POINTS added
+            if "PRICE(SHOWINSYSTEM)" in heads or "SERCVICEPOINTS" in heads or "SERVICEPOINTS" in heads:
+                return "service_prices"
         return None
     finally:
         wb.close()
@@ -516,6 +519,130 @@ def import_price_list(raw, by, report):
     if made_new:
         report["notes"].append(f"{len(made_new)} new products were added (sold at all outlets, not in the app shop "
                                f"until switched on): " + ", ".join(made_new))
+
+
+# ---------------------------------------------------------------- service price list (.xlsx)
+def import_service_prices(raw, by, report):
+    """Service Listing (.xlsx) with MIN PRICE / PRICE (show in system) / SERVICE POINTS columns added.
+    Updates services by SKU (adds missing ones): minimum = MIN PRICE, normal and maximum = PRICE (show in system);
+    service points 0.025 = 2.5% of the price, 'RM4' = RM 4 per treatment; 'FIX PRICE NO DISCOUNT' = no discount;
+    CANCEL switches the service off."""
+    from catalog.models import Category, Service
+    from sales.legacy import DURATION_RE, NOT_BOOKABLE
+    rows = list(xlsx_rows(raw))
+    hi = next((i for i, r in enumerate(rows) if r and r[0] == "Service" and "SKU" in r), None)
+    if hi is None:
+        raise ValueError("couldn't find the 'Service' / 'SKU' header row.")
+    ix = {}
+    for r in rows[max(hi - 2, 0):hi + 1]:            # the added price columns sit on the row above the header
+        for i, h in enumerate(r):
+            if h:
+                ix.setdefault(h.upper().replace(" ", ""), i)
+
+    def col(r, *names):
+        for n in names:
+            i = ix.get(n.upper().replace(" ", ""))
+            if i is not None and i < len(r):
+                return r[i]
+        return ""
+
+    def num(v):
+        v = _blank(v).replace(",", "")
+        if not v or v.upper() in ("FOC", "CANCEL"):
+            return None
+        try:
+            return Decimal(v).quantize(Decimal("0.01"))
+        except InvalidOperation:
+            return None
+
+    cancelled, swapped, fixed, pct_n, rm_n, made, seen, dup = [], [], [], 0, 0, [], set(), []
+    for r in rows[hi + 1:]:
+        if not r or not r[0]:
+            continue
+        sku = _blank(col(r, "SKU")).upper()[:30]
+        if not sku:
+            continue
+        name = " ".join(r[0].split())
+        typ = _blank(col(r, "Type")).upper()
+        is_foc = typ in ("FOC", "-", "") or sku.endswith("-F")
+        mn, price = num(col(r, "MIN PRICE")), num(col(r, "PRICE(show in system)"))
+        sp_raw = _blank(col(r, "SERCVICE POINTS", "SERVICE POINTS")).upper().replace(" ", "")
+        svc = Service.objects.filter(sku=sku).first()
+        i0 = ix.get("MINPRICE", 19)
+        marks = {_blank(x).upper() for x in r[i0:i0 + 4]}
+        if "CANCEL" in marks:
+            if svc and svc.is_active:
+                svc.is_active = False
+                svc.save(update_fields=["is_active"])
+                report["updated"] += 1
+            else:
+                report["skipped"] += 1
+            cancelled.append(sku)
+            continue
+        if sku in seen:
+            dup.append(sku)
+        seen.add(sku)
+        fields = {"name": (name + (" (FOC)" if is_foc and "FOC" not in name.upper() else ""))[:120]}
+        if price is not None or mn is not None:
+            lo, top = (mn if mn is not None else price), (price if price is not None else mn)
+            if lo > top:
+                swapped.append(sku)
+                lo, top = top, lo
+            fields.update(min_price=lo, normal_price=top, max_price=top)
+        if sp_raw:
+            if sp_raw.startswith("RM"):
+                try:
+                    fields.update(service_points=Decimal(sp_raw[2:]), service_points_mode="RM")
+                    rm_n += 1
+                except InvalidOperation:
+                    report["problems"].append(f"{sku}: service points '{sp_raw}' isn't a number")
+            else:
+                try:
+                    v = Decimal(sp_raw.rstrip("%"))
+                    pct = v if sp_raw.endswith("%") or v >= 1 else v * 100      # 0.025 → 2.5%
+                    fields.update(service_points=pct.quantize(Decimal("0.01")), service_points_mode="PCT")
+                    pct_n += 1
+                except InvalidOperation:
+                    report["problems"].append(f"{sku}: service points '{sp_raw}' isn't a number")
+        if any(x in marks for x in ("FIX PRICE NO DISCOUNT", "FIXED PRICE NO DISCOUNT", "NO DISCOUNT")):
+            fields["max_discount"] = Decimal("0")
+            fixed.append(sku)
+        if svc is None:
+            cat = Category.objects.get_or_create(name=(_blank(col(r, "Category")).upper() or "OTHER")[:80])[0]
+            m = DURATION_RE.search(col(r, "Duration"))
+            minutes = max(5, int(m.group(1)) * 60 + int(m.group(2))) if m else 60
+            svc = Service(sku=sku, category=cat, duration_min=minutes, normal_price=Decimal("0"), min_price=Decimal("0"),
+                          max_price=Decimal("0"), is_active=not is_foc,
+                          one_per_client=(typ == "TRIAL" or sku.endswith("-T")) and not is_foc,
+                          bookable_in_app=not is_foc and cat.name not in NOT_BOOKABLE)
+            for k, v in fields.items():
+                setattr(svc, k, v)
+            svc.save()
+            made.append(sku)
+            report["created"] += 1
+        else:
+            for k, v in fields.items():
+                setattr(svc, k, v)
+            svc.save()
+            report["updated"] += 1
+    report["summary"] = {"services": report["created"] + report["updated"], "switched_off": len(cancelled),
+                         "points_percent": pct_n, "points_rm": rm_n, "no_discount": len(fixed), "new": len(made)}
+    report["notes"].append("Minimum = MIN PRICE; normal and maximum = PRICE (show in system), which is what staff "
+                           "invoice at. Service points: decimals (0.025) became % of the price, 'RM4' a fixed RM 4.")
+    if cancelled:
+        report["notes"].append(f"{len(cancelled)} marked CANCEL were switched off: " + ", ".join(cancelled))
+    fixed = list(dict.fromkeys(fixed))
+    if fixed:
+        report["notes"].append(f"{len(fixed)} are 'fix price, no discount' (staff can't discount them): " + ", ".join(fixed))
+    if dup:
+        report["notes"].append("These SKUs appear more than once in the file; the last row was used: "
+                               + ", ".join(dict.fromkeys(dup)))
+    if swapped:
+        report["notes"].append(f"{len(swapped)} had MIN PRICE above PRICE; the lower was used as minimum and the higher as "
+                               f"the price — please check: " + ", ".join(swapped))
+    if made:
+        report["notes"].append(f"{len(made)} new services were added (not sold at any outlet until you tick outlets "
+                               f"in Services & Pricing): " + ", ".join(made))
 
 
 # ---------------------------------------------------------------- promo packages
@@ -1086,7 +1213,7 @@ def import_hist_statement(raw, by, report):
 
 IMPORTERS = {
     "customer_listing": import_customer_listing, "inventory": import_inventory, "promos": import_promos,
-    "price_list": import_price_list,
+    "price_list": import_price_list, "service_prices": import_service_prices,
     "vouchers": import_vouchers, "hist_sale": import_hist_sale, "hist_payment": import_hist_payment,
     "hist_redemption": import_hist_redemption, "hist_treatment": import_hist_treatment,
     "hist_appointment": import_hist_appointment, "hist_manual": import_hist_manual,

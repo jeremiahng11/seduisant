@@ -51,12 +51,20 @@ class Service(PricedItem):
     duration_min = models.PositiveSmallIntegerField(default=60)
     buffer_min = models.PositiveSmallIntegerField(default=10)
     service_points = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("0"),
-                                         help_text="Normal service point entitlement per completed treatment")
+                                         help_text="Service points per completed treatment: RM amount, or % of the price")
+    service_points_mode = models.CharField(max_length=3, default="RM", choices=[("RM", "RM per treatment"),
+                                                                                ("PCT", "% of the treatment price")])
     room_type = models.CharField(max_length=40, blank=True)
     bookable_in_app = models.BooleanField(default=True)
     one_per_client = models.BooleanField(default=False, help_text="e.g. First Trial")
     consent_required = models.BooleanField(default=False)
     description = models.TextField(blank=True)
+
+    def points(self):
+        """Service points earned per treatment, in RM."""
+        if self.service_points_mode == "PCT":
+            return (self.max_price * self.service_points / Decimal("100")).quantize(Decimal("0.01"))
+        return self.service_points
 
 
 class Package(PricedItem):

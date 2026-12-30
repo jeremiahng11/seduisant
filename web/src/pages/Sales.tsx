@@ -451,7 +451,11 @@ function PriceTable({ kind }: { kind: string }) {
               <td className="num">{e ? <input className="input" style={{ width: 70, textAlign: "right" }} placeholder={`${r.discount_cap}`} value={"max_discount" in e ? (e.max_discount ?? "") : (r.max_discount ?? "")}
                 onChange={(ev) => setEdit({ ...edit, [r.id]: { ...e, max_discount: ev.target.value === "" ? null : ev.target.value } })} />
                 : <span className={r.max_discount == null ? "muted" : ""} title={r.max_discount == null ? "Company limit" : "This item's own limit"}>{r.discount_cap}%</span>}</td>
-              {kind === "services" && <td className="num">{cell("service_points")}</td>}
+              {kind === "services" && <td className="num" style={{ whiteSpace: "nowrap" }}>{e ? <div className="row" style={{ gap: 4, justifyContent: "flex-end" }}>
+                <input className="input" style={{ width: 70, textAlign: "right" }} value={e.service_points ?? r.service_points} onChange={(ev) => setEdit({ ...edit, [r.id]: { ...e, service_points: ev.target.value } })} />
+                <select className="input" style={{ width: 70 }} value={e.service_points_mode ?? r.service_points_mode} onChange={(ev) => setEdit({ ...edit, [r.id]: { ...e, service_points_mode: ev.target.value } })}>
+                  <option value="RM">RM</option><option value="PCT">%</option></select></div>
+                : Number(r.service_points) ? (r.service_points_mode === "PCT" ? `${Number(r.service_points)}%` : rm(r.service_points)) : <span className="muted">—</span>}</td>}
               <td><div className="row" style={{ gap: 4 }}>{outlets.map((o: any) => (
                 <span key={o.id} onClick={e ? () => toggleOutlet(r, o.id) : undefined} style={{ cursor: e ? "pointer" : "default" }}
                   title={e ? (sel.includes(o.id) ? `Click to stop selling at ${o.code}` : `Click to sell at ${o.code}`) : sel.includes(o.id) ? `Sold at ${o.code}` : `Not sold at ${o.code}`}>
@@ -474,7 +478,7 @@ function PriceTable({ kind }: { kind: string }) {
 }
 
 function AddItem({ kind, outlets, cats, onClose, onSaved }: { kind: string; outlets: any[]; cats: any[]; onClose: () => void; onSaved: () => void }) {
-  const [f, setF] = useState<any>({ sku: "", name: "", min_price: "", normal_price: "", max_price: "", duration_min: 60, service_points: 0,
+  const [f, setF] = useState<any>({ sku: "", name: "", min_price: "", normal_price: "", max_price: "", duration_min: 60, service_points: 0, service_points_mode: "RM",
     category: "", new_category: "", brand: "", service: "", sessions: 10, validity_days: "", bookable_in_app: true, outlets: outlets.map((o) => o.id) });
   const [err, setErr] = useState<any>(null);
   const { data: services = [] } = useQuery({ queryKey: ["catalog", "services"], queryFn: () => listAll("/services"), enabled: kind === "packages" });
@@ -487,7 +491,7 @@ function AddItem({ kind, outlets, cats, onClose, onSaved }: { kind: string; outl
       if (kind === "services") {
         let category = f.category;
         if (category === "new") category = (await api("/categories", { body: { name: f.new_category.trim() } })).id;
-        Object.assign(body, { category, duration_min: f.duration_min, service_points: f.service_points || 0, bookable_in_app: f.bookable_in_app });
+        Object.assign(body, { category, duration_min: f.duration_min, service_points: f.service_points || 0, service_points_mode: f.service_points_mode, bookable_in_app: f.bookable_in_app });
       }
       if (kind === "products") body.brand = f.brand;
       if (kind === "packages") Object.assign(body, { service: f.service, sessions: f.sessions, validity_days: f.validity_days || null });
@@ -506,7 +510,8 @@ function AddItem({ kind, outlets, cats, onClose, onSaved }: { kind: string; outl
           {f.category === "new" ? <Field label="New category name"><input className="input" value={f.new_category} onChange={set("new_category")} /></Field>
             : <Field label="Duration (minutes)"><input className="input" type="number" value={f.duration_min} onChange={set("duration_min")} /></Field>}
           {f.category === "new" && <Field label="Duration (minutes)"><input className="input" type="number" value={f.duration_min} onChange={set("duration_min")} /></Field>}
-          <Field label="Service points per treatment"><input className="input" type="number" value={f.service_points} onChange={set("service_points")} /></Field>
+          <Field label="Service points per treatment"><div className="row" style={{ gap: 6 }}><input className="input" type="number" value={f.service_points} onChange={set("service_points")} style={{ width: 100 }} />
+            <select className="input" value={f.service_points_mode} onChange={set("service_points_mode")} style={{ width: 160 }}><option value="RM">RM per treatment</option><option value="PCT">% of the price</option></select></div></Field>
         </>}
         {kind === "products" && <Field label="Brand"><input className="input" value={f.brand} onChange={set("brand")} /></Field>}
         {kind === "packages" && <>
