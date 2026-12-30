@@ -325,6 +325,23 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         audit.log("member.password_reset", actor=request.user, entity="Client", entity_id=c.pk, after={"client": c.code})
         return Response({"phone": u.phone, "temporary_password": temp})
 
+    @action(detail=True, methods=["post"], url_path="balance-payment", permission_classes=[HasCap.of("sales.pos")])
+    def balance_payment(self, request, pk=None):
+        """Record money received towards what she owes from the previous system — her general balance or a
+        package she hadn't finished paying. {amount, method, balance?, also_general?, credit_staff?, ref?}"""
+        from sales import balance_payments
+        c = self.get_object()
+        d = request.data
+        staff = StaffProfile.objects.filter(pk=d.get("credit_staff")).first() if d.get("credit_staff") else None
+        inv, bal, unlocked = balance_payments.record(c, d.get("amount"), str(d.get("method") or "CARD").upper(),
+                                                     request.user, balance_id=d.get("balance") or None,
+                                                     also_general=str(d.get("also_general")).lower() in ("1", "true"),
+                                                     credit_staff=staff, ref=d.get("ref", ""))
+        c.refresh_from_db()
+        return Response({"invoice": inv.code, "invoice_id": inv.pk, "unlocked": unlocked,
+                         "outstanding": str(c.outstanding),
+                         "package_owing": str(bal.client_owing) if bal else None}, status=201)
+
     @action(detail=True, methods=["post"], url_path=r"packages/(?P<bal_id>\d+)/adjust",
             permission_classes=[HasCap.of("pricing.approve")])
     def adjust_package(self, request, pk=None, bal_id=None):

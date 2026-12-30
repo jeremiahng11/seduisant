@@ -617,6 +617,50 @@ function Promos() {
   );
 }
 
+/* Money towards what she owes from the previous system: the general balance or one package. */
+function BalancePayment({ client, balance, onClose }: { client: any; balance: any; onClose: (done: boolean) => void }) {
+  const { me } = useAuth();
+  const owed = Number(balance ? balance.client_owing : client.outstanding);
+  const [amount, setAmount] = useState(owed.toFixed(2));
+  const [method, setMethod] = useState("CARD");
+  const [ref, setRef] = useState("");
+  const [also, setAlso] = useState(!!balance && Number(client.outstanding) > 0);
+  const [credit, setCredit] = useState<string>(String(client.consultant || ""));
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<any>(null);
+  const { data: staff = [] } = useQuery({ queryKey: ["staff", me?.outlet], queryFn: () => list(`/staff?limit=300${me?.outlet ? `&outlet=${me.outlet}` : ""}`) });
+  const go = async () => {
+    setErr(null); setBusy(true);
+    try {
+      setDone(await api(`/clients/${client.id}/balance-payment`, { body: { amount, method, ref, balance: balance?.id || undefined,
+        also_general: also, credit_staff: credit || undefined } }));
+    } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={balance ? `Payment · ${balance.service_name}` : "Payment towards previous-system balance"} onClose={() => onClose(!!done)}>
+      {done ? <div className="col">
+        <div className="note">Recorded. Receipt <b>{done.invoice}</b>.{done.unlocked ? ` ${done.unlocked} session(s) unlocked.` : ""}
+          {done.package_owing != null ? ` Still owed on this package: ${rm(done.package_owing)}.` : ""} Previous-system balance now {rm(done.outstanding)}.</div>
+        <button className="btn p" onClick={() => onClose(true)}>Done</button></div> : <div className="col">
+        <div className="muted small">{client.name} owes {balance ? "on this package" : "from the previous system"}</div>
+        <div style={{ fontSize: 26, fontWeight: 600 }}>{rm(owed)}</div>
+        {balance?.sessions_locked > 0 && <span className="small">{balance.sessions_locked} locked session(s) unlock in proportion to what she pays.</span>}
+        <Field label="Amount received"><input className="input" type="number" step="0.01" min={0.01} max={owed} value={amount} onChange={(e) => setAmount(e.target.value)} style={{ width: 160 }} /></Field>
+        <Field label="How did she pay?"><div className="row wrap" style={{ gap: 6 }}>{METHODS.map(([k, l]) => <button key={k} type="button" className={method === k ? "btn p" : "btn"} onClick={() => setMethod(k)}>{l}</button>)}</div></Field>
+        <Field label="Terminal / receipt ref (optional)"><input className="input" value={ref} onChange={(e) => setRef(e.target.value)} /></Field>
+        <Field label="Credit commission to (optional)"><select className="input" value={credit} onChange={(e) => setCredit(e.target.value)}>
+          <option value="">Nobody</option>{staff.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+        {balance && Number(client.outstanding) > 0 && <label className="row small"><input type="checkbox" checked={also} onChange={(e) => setAlso(e.target.checked)} />
+          Also take it off her previous-system balance ({rm(client.outstanding)}) — tick if that balance includes this package</label>}
+        <ErrorText error={err} />
+        <button className="btn p" disabled={busy || !(Number(amount) > 0) || Number(amount) > owed} onClick={go}>
+          {Number(amount) < owed ? `Record ${rm(amount)} (balance ${rm(owed - Number(amount))})` : `Record ${rm(amount)} — paid in full`}</button>
+      </div>}
+    </Modal>
+  );
+}
+
 /* Client profile: her bills, what she has paid (every instalment) and the balance; take the next payment. */
 function ClientBills({ clientId }: { clientId: number }) {
   const { can } = useAuth();
@@ -702,6 +746,7 @@ export function Clients() {
   const { data = [] } = useQuery({ queryKey: ["clients", q, has], queryFn: () => list(`/clients?limit=100&q=${encodeURIComponent(q)}${has ? `&has=${has}` : ""}`) });
   const { data: sel } = useQuery({ queryKey: ["client", selId], enabled: !!selId, queryFn: () => api(`/clients/${selId}`) });
   const { data: pkgs = [] } = useQuery({ queryKey: ["pkgs", selId], enabled: !!selId, queryFn: () => api(`/clients/${selId}/packages`) });
+  const [balPay, setBalPay] = useState<any>(null);
   const collect = async (o: any) => {
     const n = o.quantity === 1 ? 1 : Number(prompt(`How many ${o.product_name} is ${sel.name} taking now? (${o.quantity} waiting)`, "1"));
     if (!n) return;
@@ -771,13 +816,17 @@ export function Clients() {
           {sel.previous_phones?.length > 0 && <div className="small muted"><b>Numbers used before:</b> {sel.previous_phones.map((p: any) => `${p.phone} (until ${fmtDateTime(p.used_until)}${p.changed_by ? `, changed by ${p.changed_by}` : ""})`).join("; ")}</div>}
           {tempPw && <div className="note small">Temporary password for {tempPw.phone}: <b style={{ fontSize: 16, letterSpacing: 1 }}>{tempPw.temporary_password}</b><br />
             Give it to the client now; it isn't shown again. She'll choose her own password when she signs in.</div>}
-          {Number(sel.outstanding) > 0 && <div className="note small"><b>Owes {rm(sel.outstanding)}</b> from the previous system.</div>}
+          {Number(sel.outstanding) > 0 && <div className="note small row" style={{ gap: 8 }}><span className="grow"><b>Owes {rm(sel.outstanding)}</b> from the previous system.</span>
+            {can("sales.pos") && <button className="btn sm p" onClick={() => setBalPay({ balance: null })}>Record payment</button>}</div>}
           <div className="small" style={{ marginTop: 8 }}>
             {sel.consultant_name ? <>Consultant: <b>{sel.consultant_name}</b></> : sel.legacy_consultant ? <>Consultant in old system: {sel.legacy_consultant}</> : <>No consultant yet</>}
             {canAssign && <> <button className="btn sm" onClick={() => setAssignFor([sel.id])}>{sel.consultant_name ? "Change" : "Assign"} consultant…</button></>}
             {sel.first_visit && <> · First visit {sel.first_visit}</>}{sel.source && <> · Found us via {sel.source}</>}
           </div>
           <ClientBills clientId={sel.id} />
+          {balPay && <BalancePayment client={sel} balance={balPay.balance} onClose={(done) => { setBalPay(null); if (done) {
+            qc.invalidateQueries({ queryKey: ["client", sel.id] }); qc.invalidateQueries({ queryKey: ["pkgs", sel.id] });
+            qc.invalidateQueries({ queryKey: ["client-bills", sel.id] }); qc.invalidateQueries({ queryKey: ["clients"] }); } }} />}
           <h3 className="b" style={{ fontFamily: "Inter" }}>Products waiting for collection</h3>
           <ErrorText error={err} />
           {sel.products_owed.length === 0 && <div className="small muted">Nothing waiting.</div>}
@@ -794,7 +843,8 @@ export function Clients() {
               {can("pricing.approve") && <button className="btn ghost" onClick={() => adjust(p)}>Adjust</button>}</div>
               <div className="bar" style={{ height: 8, marginTop: 8 }}><div style={{ width: `${p.sessions_total ? (p.sessions_left / p.sessions_total) * 100 : 0}%` }} /></div>
               <div className="small muted" style={{ marginTop: 6 }}>{p.expires ? `Expires ${p.expires}` : "No expiry"}{p.reference && ` · ${p.reference}`}{p.note && ` · ${p.note}`}{Number(p.value) > 0 && ` · worth ${rm(p.value)}`}</div>
-              {Number(p.client_owing) > 0 && <div className="small" style={{ color: "#A4452C" }}>Client still owes {rm(p.client_owing)} on this package{p.sessions_locked > 0 ? ". Release the locked sessions with Adjust once she pays." : p.sessions_left === 0 && ". Add sessions once she pays."}</div>}</div>
+              {Number(p.client_owing) > 0 && <div className="row small" style={{ color: "#A4452C", gap: 8, marginTop: 4 }}><span className="grow">Client still owes {rm(p.client_owing)} on this package{p.sessions_locked > 0 ? " — locked sessions unlock as she pays." : "."}</span>
+                {can("sales.pos") && <button className="btn sm p" onClick={() => setBalPay({ balance: p })}>Record payment</button>}</div>}</div>
           ))}
           {sel.skin_notes && <div className="note small">{sel.skin_notes}</div>}
           <ClientHistory clientId={selId} />

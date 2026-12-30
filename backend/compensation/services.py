@@ -72,15 +72,18 @@ def resolve_rate(staff, line, on: date):
     who_q = Q(scope=R.Scope.STANDARD) | Q(scope=R.Scope.INDIVIDUAL, staff=staff)
     if staff.commission_group_id:
         who_q |= Q(scope=R.Scope.GROUP, group_id=staff.commission_group_id)
-    if line.item_type == "CUSTOM":
-        return None   # free-text invoice lines (e.g. a balance from the old system) earn no commission
-    item_field = f"{line.item_type.lower()}_id"
+    item_type = line.item_type
+    if item_type == "CUSTOM":
+        if not (line.package_id or line.service_id):
+            return None   # free-text invoice lines earn no commission
+        item_type = "PACKAGE"   # a payment towards a package balance from the previous system: package rates
+    item_field = f"{item_type.lower()}_id"
     item_id = getattr(line, item_field)
     best, best_rank = None, None
     for r in R.objects.filter(date_q & who_q):
         if r.item_type == R.ItemType.ANY:
             item_rank = 2
-        elif r.item_type != line.item_type:
+        elif r.item_type != item_type:
             continue
         elif getattr(r, item_field):
             if getattr(r, item_field) != item_id:
@@ -172,6 +175,8 @@ def compute_statement(staff, year, month, save=True):
     lines = []
     for line, amount, when in staff_sales_lines(staff, year, month):
         rate = resolve_rate(staff, line, timezone.localtime(when).date())
+        if rate is None:
+            continue
         sales += amount
         normal += amount * rate / Decimal("100")
         lines.append({"line": line.pk, "invoice": line.invoice.code, "amount": str(money(amount)), "rate": str(rate),
