@@ -116,17 +116,50 @@ def prorate_days(staff, year, month):
     return total
 
 
-def staff_sales_lines(staff, year, month):
-    """(line, credited_net_amount) for paid lines credited to the staff member in the month."""
-    from sales.models import Invoice, LineCredit
+def credited_amounts(start, end, staff_ids=None):
+    """Commission is earned on money actually received, not on what was invoiced.
+    Yields (staff_id, line, amount, when) for every payment received in [start, end) — split over the invoice's
+    lines by value and over the staff credited on each line by share — and, negatively, for every refund in the
+    period. Unpaid balances (e.g. the rest of a package paid in instalments) earn nothing until they're paid.
+    Payments with a package session (no money changes hands) earn nothing."""
+    from sales.models import LineCredit, Payment, RefundLine
+    from django.db.models import Prefetch
+    cq = LineCredit.objects.all() if staff_ids is None else LineCredit.objects.filter(staff_id__in=staff_ids)
+    pays = (Payment.objects.filter(at__gte=start, at__lt=end).exclude(method=Payment.Method.PACKAGE)
+            .select_related("invoice").prefetch_related(Prefetch("invoice__lines__credits", queryset=cq)))
+    if staff_ids is not None:
+        pays = pays.filter(invoice__lines__credits__staff_id__in=staff_ids).distinct()
+    for p in pays:
+        inv = p.invoice
+        lines = list(inv.lines.all())
+        gross = sum((l.unit_price * l.qty for l in lines), Decimal("0"))
+        if not gross:
+            continue
+        for l in lines:
+            part = p.amount * (l.unit_price * l.qty) / gross
+            for c in l.credits.all():
+                yield c.staff_id, l, part * c.share / Decimal("100"), p.at
+    rls = (RefundLine.objects.filter(refund__at__gte=start, refund__at__lt=end)
+           .select_related("refund", "line__invoice").prefetch_related(Prefetch("line__credits", queryset=cq)))
+    for rl in rls:
+        for c in rl.line.credits.all():
+            yield c.staff_id, rl.line, -(rl.amount * c.share / Decimal("100")), rl.refund.at
+
+
+def _month_window(year, month):
+    from datetime import datetime, time as _t
     first, last = month_bounds(year, month)
-    credits = (LineCredit.objects.filter(staff=staff, line__invoice__status=Invoice.Status.PAID,
-                                         line__invoice__paid_at__date__gte=first,
-                                         line__invoice__paid_at__date__lte=last)
-               .select_related("line", "line__invoice"))
-    for c in credits:
-        net = c.line.unit_price * c.line.qty - c.line.refunded
-        yield c.line, (net * c.share / Decimal("100"))
+    tz = timezone.get_current_timezone()
+    return (timezone.make_aware(datetime.combine(first, _t.min), tz),
+            timezone.make_aware(datetime.combine(last + timedelta(days=1), _t.min), tz))
+
+
+def staff_sales_lines(staff, year, month):
+    """(line, credited_amount, when) for money received (less refunds) in the month on lines credited to her."""
+    start, end = _month_window(year, month)
+    for sid, line, amount, when in credited_amounts(start, end, [staff.pk]):
+        if sid == staff.pk:
+            yield line, amount, when
 
 
 def compute_statement(staff, year, month, save=True):
@@ -137,11 +170,12 @@ def compute_statement(staff, year, month, save=True):
     sales = Decimal("0")
     normal = Decimal("0")
     lines = []
-    for line, amount in staff_sales_lines(staff, year, month):
-        rate = resolve_rate(staff, line, timezone.localtime(line.invoice.paid_at).date())
+    for line, amount, when in staff_sales_lines(staff, year, month):
+        rate = resolve_rate(staff, line, timezone.localtime(when).date())
         sales += amount
         normal += amount * rate / Decimal("100")
-        lines.append({"line": line.pk, "amount": str(money(amount)), "rate": str(rate)})
+        lines.append({"line": line.pk, "invoice": line.invoice.code, "amount": str(money(amount)), "rate": str(rate),
+                      "date": timezone.localtime(when).date().isoformat(), "refund": amount < 0})
 
     sp = (AppointmentItem.objects.filter(sp_status=AppointmentItem.SPStatus.ELIGIBLE,
                                          sp_verified_at__date__gte=first, sp_verified_at__date__lte=last)
@@ -155,14 +189,14 @@ def compute_statement(staff, year, month, save=True):
 
     tl = Decimal("0")
     if staff.is_team_leader and staff.tl_override_enabled and staff.tl_override_rate:
-        team_sales = sum((amt for m in staff.team.all() for _, amt in staff_sales_lines(m, year, month)), Decimal("0"))
+        team_sales = sum((amt for m in staff.team.all() for _, amt, _w in staff_sales_lines(m, year, month)), Decimal("0"))
         tl = money(team_sales * staff.tl_override_rate / Decimal("100"))
 
     data = dict(monthly_sales=money(sales), target=target, target_achieved=res.target_achieved,
                 applicable_factor=res.applicable_factor, total_days=total_days, prorate_days=pdays,
                 actual_days=res.actual_days, normal_commission=money(normal), commission=res.commission,
                 normal_service_points=money(sp), service_points=res.service_points, tl_override=tl,
-                breakdown={"lines": lines,
+                breakdown={"lines": lines, "basis": "payments received (unpaid balances excluded)",
                            "formula": f"{money(normal)} × {res.applicable_factor} × ({res.actual_days} ÷ {total_days})"})
     if not save:
         return data

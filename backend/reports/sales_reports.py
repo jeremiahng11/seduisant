@@ -112,14 +112,32 @@ def staff_sales(c):
         a = acc[(name, outlet)]
         a["inv"].add(l.invoice_id)
         a[BUCKET[l.item_type]] += amt
-    rows = [{"staff": n, "outlet": o, "invoices": len(a["inv"]), "treatments": a["treatments"], "packages": a["packages"],
-             "products": a["products"], "other": a["other"],
-             "total": a["treatments"] + a["packages"] + a["products"] + a["other"]}
-            for (n, o), a in acc.items()]
+    from compensation.services import credited_amounts
+    from people.models import StaffProfile
+    got = defaultdict(lambda: Z)
+    names = {sp.pk: (sp.user.name, getattr(sp.user.outlet, "name", "")) for sp in StaffProfile.objects.select_related("user__outlet")}
+    for sid, line, amount, when in credited_amounts(c.start, c.end, [c.staff] if c.staff else None):
+        if c.outlet_ids is not None and line.invoice.outlet_id not in c.outlet_ids:
+            continue
+        nm = names.get(sid)
+        if nm:
+            got[(nm[0], nm[1])] += amount
+    keys = set(acc) | set(got)
+    rows = [{"staff": n, "outlet": o, "invoices": len(acc[(n, o)]["inv"]) if (n, o) in acc else 0,
+             "treatments": acc[(n, o)]["treatments"] if (n, o) in acc else Z,
+             "packages": acc[(n, o)]["packages"] if (n, o) in acc else Z,
+             "products": acc[(n, o)]["products"] if (n, o) in acc else Z,
+             "other": acc[(n, o)]["other"] if (n, o) in acc else Z,
+             "total": (acc[(n, o)]["treatments"] + acc[(n, o)]["packages"] + acc[(n, o)]["products"] + acc[(n, o)]["other"])
+             if (n, o) in acc else Z, "received": money(got.get((n, o), Z))}
+            for (n, o) in keys]
     rows.sort(key=lambda r: -r["total"])
     return Table([Col("staff", "Staff"), Col("outlet", "Outlet"), Col("invoices", "Sales", "int", True),
                   Col("treatments", "Treatments", "money"), Col("packages", "Packages", "money"),
-                  Col("products", "Products", "money"), Col("other", "Other", "money"), Col("total", "Total", "money")], rows)
+                  Col("products", "Products", "money"), Col("other", "Other", "money"), Col("total", "Total (fully paid sales)", "money"),
+                  Col("received", "Money received (commission basis)", "money")], rows,
+                 notes=["Total = fully paid sales in the period. Money received = payments actually received in the period "
+                        "on her sales, including package instalments, less refunds — what commission is worked out on."])
 
 
 def _item_sales(c, types):

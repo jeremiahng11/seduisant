@@ -561,6 +561,10 @@ export function Invoices() {
           {i.status === "UNPAID" && Number(i.paid_amount) > 0 && <div className="row small"><span className="grow">Paid so far</span><span>{rm(i.paid_amount)}</span></div>}
           {i.status === "UNPAID" && <div className="row small b"><span className="grow">Balance to pay</span><span>{rm(i.balance ?? i.total)}</span></div>}
           {Number(i.refunded) > 0 && <div className="row small" style={{ color: "#3E8E6A" }}><span className="grow">Refunded</span><span>{rm(i.refunded)}</span></div>}
+          {i.payments?.length > 0 && <details><summary className="small b" style={{ cursor: "pointer" }}>Payments ({i.payments.length})</summary>
+            {i.payments.map((p: any) => <div key={p.id} className="row small" style={{ marginTop: 6 }}>
+              <span className="grow">{fmtDate(p.at)} · {p.method}</span><span>{rm(p.amount)}</span>
+              <span className="muted" style={{ marginLeft: 8 }}>bal. {rm(p.balance_after)}</span></div>)}</details>}
           <div className="row" style={{ gap: 8 }}>
             <button className="pill" onClick={() => download(`/invoices/${i.id}/pdf`, `Seduisant_${i.code}.pdf`).catch(setErr)}><Download size={14} />PDF</button>
             {i.status === "UNPAID" && (PAYMENTS.online

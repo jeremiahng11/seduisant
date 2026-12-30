@@ -105,26 +105,21 @@ def clock_events(c):
 
 
 def _credited_by_month(c):
-    """{(staff_id, y, m): net credited sales} for the months in range (whole months)."""
-    from sales.models import Invoice, LineCredit
-    from datetime import date
+    """{(staff_id, y, m): money received (less refunds) credited to her} for the whole months in range —
+    the same basis as commission: unpaid balances don't count until they're paid."""
+    from compensation.services import credited_amounts
     start = timezone.make_aware(datetime.combine(c.d_from.replace(day=1), datetime.min.time()))
     nxt = (c.d_to.replace(day=28) + timedelta(days=4)).replace(day=1)
     end = timezone.make_aware(datetime.combine(nxt, datetime.min.time()))
     out = defaultdict(lambda: Z)
-    qs = LineCredit.objects.filter(line__invoice__status=Invoice.Status.PAID, line__invoice__paid_at__gte=start,
-                                   line__invoice__paid_at__lt=end).select_related("line__invoice")
-    if c.staff:
-        qs = qs.filter(staff_id=c.staff)
-    for cr in qs:
-        l = cr.line
-        when = local(l.invoice.paid_at)
-        out[(cr.staff_id, when.year, when.month)] += money((l.amount - l.refunded) * cr.share / 100)
+    for sid, line, amount, when in credited_amounts(start, end, [c.staff] if c.staff else None):
+        w = local(when)
+        out[(sid, w.year, w.month)] += money(amount)
     return out
 
 
 @report("staff_targets", "Staff & payroll", "Staff Personal Sales Target Report", filters="dros",
-        desc="Monthly sales target against each person's credited sales (whole months in the range).")
+        desc="Monthly target against the money received on each person's sales (whole months; unpaid balances excluded, as for commission).")
 def staff_targets(c):
     from compensation.models import MonthlyTarget
     from people.models import StaffProfile
@@ -146,7 +141,7 @@ def staff_targets(c):
                      "target": t, "sales": a, "achieved": pct(a, t) if t else None, "gap": (t - a) if t and a < t else Z,
                      "met": ("Yes" if a >= t else "No") if t else "No target"})
     return Table([Col("month", "Month"), Col("staff", "Staff"), Col("outlet", "Outlet"), Col("target", "Target", "money"),
-                  Col("sales", "Credited sales", "money"), Col("achieved", "Achieved %", "pct"), Col("gap", "Short by", "money"),
+                  Col("sales", "Received (credited)", "money"), Col("achieved", "Achieved %", "pct"), Col("gap", "Short by", "money"),
                   Col("met", "Target met")], rows)
 
 

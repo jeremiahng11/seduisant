@@ -1,3 +1,4 @@
+from decimal import Decimal
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -52,12 +53,26 @@ class InvoiceSerializer(serializers.ModelSerializer):
         fields = ["id", "code", "outlet", "outlet_name", "client", "client_name", "client_code", "appointment", "channel",
                   "status", "currency", "total", "refunded", "created_at", "paid_at", "due_date", "notes", "sent_at",
                   "payment_method", "lines", "einvoice", "paid_online", "paid_amount", "balance", "refund_status",
-                  "instalments_allowed"]
+                  "instalments_allowed", "payments"]
 
     paid_online = serializers.SerializerMethodField()
     balance = serializers.SerializerMethodField()
     refund_status = serializers.SerializerMethodField()
     instalments_allowed = serializers.SerializerMethodField()
+
+    payments = serializers.SerializerMethodField()
+
+    def get_payments(self, inv):
+        """Every payment received for this invoice (instalments too), oldest first."""
+        out, running = [], Decimal("0")
+        for p in sorted(inv.payments.all(), key=lambda x: x.at):
+            if p.method == "PACKAGE":
+                continue
+            running += p.amount
+            out.append({"id": p.pk, "at": p.at, "method": p.get_method_display(), "amount": str(p.amount),
+                        "ref": p.provider_ref if not p.provider_ref.startswith(("pi_", "desk")) else "",
+                        "balance_after": str(inv.total - running)})
+        return out
 
     def get_balance(self, inv):
         return str(inv.total - inv.paid_amount) if inv.status != Invoice.Status.VOID else "0.00"
