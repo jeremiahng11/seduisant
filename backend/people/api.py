@@ -390,6 +390,9 @@ class PackageBalanceSerializer(serializers.ModelSerializer):
 
 class ShiftSerializer(serializers.ModelSerializer):
     staff_name = serializers.CharField(source="staff.user.name", read_only=True)
+    leave_type = serializers.CharField(source="leave_request.leave_type.name", read_only=True, default=None)
+    leave_code = serializers.CharField(source="leave_request.leave_type.code", read_only=True, default=None)
+    leave_status = serializers.CharField(source="leave_request.status", read_only=True, default=None)
 
     class Meta:
         model = Shift
@@ -403,7 +406,7 @@ class ShiftViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         u = self.request.user
-        qs = Shift.objects.select_related("staff__user")
+        qs = Shift.objects.select_related("staff__user", "leave_request__leave_type")
         if u.has_cap("staff.manage"):
             return qs
         if u.has_cap("staff.outlet"):
@@ -628,7 +631,8 @@ def _cell(sh):
     if sh.kind == Shift.Kind.OFF:
         return "OFF"
     if sh.kind == Shift.Kind.LEAVE:
-        return "LEAVE"
+        code = sh.leave_request.leave_type.code if sh.leave_request_id else "LEAVE"
+        return f"{code} {sh.half}".strip() if sh.half else code
     t = f"{sh.start:%H:%M}-{sh.end:%H:%M}" if sh.start and sh.end else ""
     return f"SI {t}".strip() if sh.kind == Shift.Kind.STAND_IN else t
 
@@ -665,7 +669,7 @@ def _apply_roster(raw, outlet, by, report):
             cur = Shift.objects.filter(staff=sp, date=day).first()
             val = raw_cell.upper()
             if cur and cur.kind == Shift.Kind.LEAVE:
-                if val != "LEAVE":
+                if val not in ("LEAVE", _cell(cur).upper()):
                     report["problems"].append(f"{sp.user.name} {day:%d %b}: on approved leave, so '{raw_cell}' was ignored. "
                                               "Cancel the leave first if she's working.")
                 continue

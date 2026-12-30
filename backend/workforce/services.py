@@ -189,9 +189,14 @@ def kiosk_token(outlet_id, at=None):
 
 
 def kiosk_token_valid(outlet_id, token):
+    """Only the code on screen right now works (it changes every minute), so a photo or screenshot of it sent to
+    someone else stops working within the minute. A few seconds' grace covers a scan made as the code changed."""
     now = time.time()
     win = int(conf.get("KIOSK_QR_WINDOW_SECONDS"))
-    return any(hmac.compare_digest(kiosk_token(outlet_id, now - k * win), token or "") for k in (0, 1))
+    grace = int(conf.get("KIOSK_QR_GRACE_SECONDS"))
+    if hmac.compare_digest(kiosk_token(outlet_id, now), token or ""):
+        return True
+    return now % win < grace and hmac.compare_digest(kiosk_token(outlet_id, now - win), token or "")
 
 
 def haversine_m(lat1, lon1, lat2, lon2):
@@ -247,13 +252,52 @@ def clock(staff, outlet, kind, *, lat, lng, accuracy, ip, qr, device_id, selfie=
 # =====================================================================
 # Leave
 # =====================================================================
+def mark_roster(req):
+    """Show the leave on the duty roster: each day becomes that leave (AM / PM for half days), keeping the shift
+    times so the other half of a half day is still worked and a rejected / cancelled request can restore them."""
+    from people.models import Shift
+    d = req.starts
+    while d <= req.ends:
+        sh = Shift.objects.filter(staff=req.staff, date=d).first()
+        if sh is None:
+            Shift.objects.create(staff=req.staff, date=d, outlet_id=req.staff.user.outlet_id or Shift.objects.filter(
+                staff=req.staff).values_list("outlet_id", flat=True).first(), kind=Shift.Kind.LEAVE,
+                leave_request=req, half=req.half if req.half_day else "", published=True)
+        else:
+            sh.kind, sh.leave_request, sh.half = Shift.Kind.LEAVE, req, (req.half if req.half_day else "")
+            sh.save(update_fields=["kind", "leave_request", "half"])
+        d += timedelta(days=1)
+    from bookings.services import bump_availability
+    transaction.on_commit(bump_availability)
+
+
+def unmark_roster(req):
+    """Leave no longer applies: give back the shift that was there, or clear the day."""
+    from people.models import Shift
+    for sh in Shift.objects.filter(staff=req.staff, kind=Shift.Kind.LEAVE, date__gte=req.starts, date__lte=req.ends) \
+            .filter(models_q(req)):
+        if sh.start and sh.end:
+            sh.kind, sh.leave_request, sh.half = Shift.Kind.WORK, None, ""
+            sh.save(update_fields=["kind", "leave_request", "half"])
+        else:
+            sh.delete()
+    from bookings.services import bump_availability
+    transaction.on_commit(bump_availability)
+
+
+def models_q(req):
+    from django.db.models import Q
+    return Q(leave_request=req) | Q(leave_request__isnull=True)
+
+
 def leave_days(starts, ends, half_day):
     if half_day:
         return Decimal("0.5")
     return Decimal((ends - starts).days + 1)
 
 
-def apply_leave(staff, leave_type, starts, ends, half_day=False, reason="", document=None, by=None):
+@transaction.atomic
+def apply_leave(staff, leave_type, starts, ends, half_day=False, reason="", document=None, by=None, half=""):
     """Staff apply for themselves; HQ or the outlet manager can also record leave for their staff."""
     by = by or staff.user
     on_behalf = by.pk != staff.user_id
@@ -267,10 +311,20 @@ def apply_leave(staff, leave_type, starts, ends, half_day=False, reason="", docu
                                           starts__lte=ends, ends__gte=starts).exists()
     if overlap:
         raise BusinessError("overlap", "There is already leave on these dates")
+    half = (half or "").upper()
+    if half in ("AM", "PM"):
+        half_day = True
+    if half_day:
+        if ends != starts:
+            raise BusinessError("bad_dates", "A half day is a single date")
+        half = half if half in ("AM", "PM") else "AM"
+    else:
+        half = ""
     days = leave_days(starts, ends, half_day)
     check_balance(staff, leave_type, days, starts)
     req = LeaveRequest.objects.create(staff=staff, leave_type=leave_type, starts=starts, ends=ends, half_day=half_day,
-                                      days=days, reason=reason[:200], document=document)
+                                      half=half, days=days, reason=reason[:200], document=document)
+    mark_roster(req)
     audit.log("leave.record" if on_behalf else "leave.apply", actor=by, outlet=staff.user.outlet_id,
               entity="LeaveRequest", entity_id=req.pk,
               after={"staff": staff.pk, "type": leave_type.code, "starts": starts, "ends": ends, "days": req.days})
@@ -294,10 +348,7 @@ def cancel_leave(req, by, reason=""):
     was = req.status
     req.status, req.decided_by, req.decided_at = LeaveRequest.Status.CANCELLED, by, timezone.now()
     req.save(update_fields=["status", "decided_by", "decided_at"])
-    if was == LeaveRequest.Status.APPROVED:   # free the roster days again so the manager can re-assign them
-        Shift.objects.filter(staff=req.staff, date__gte=req.starts, date__lte=req.ends, kind=Shift.Kind.LEAVE).delete()
-        from bookings.services import bump_availability
-        transaction.on_commit(bump_availability)
+    unmark_roster(req)       # the roster days go back to how they were
     if not own:
         notify(req.staff.user, "leave", f"{req.leave_type.name} cancelled", reason or f"{req.starts:%d %b} – {req.ends:%d %b}")
     audit.log("leave.cancel", actor=by, outlet=req.staff.user.outlet_id, entity="LeaveRequest", entity_id=req.pk,
@@ -438,12 +489,10 @@ def decide_leave(req, by, approve):
     req.decided_by, req.decided_at = by, timezone.now()
     req.save()
     affected = []
-    if approve and not req.half_day:
-        d = req.starts
-        while d <= req.ends:
-            Shift.objects.update_or_create(staff=req.staff, date=d, defaults={
-                "outlet_id": req.staff.user.outlet_id, "kind": Shift.Kind.LEAVE, "start": None, "end": None})
-            d += timedelta(days=1)
+    if approve:
+        mark_roster(req)
+    else:
+        unmark_roster(req)
     if approve:
         affected = flag_leave_clashes(req, by)
     notify(req.staff.user, "leave", f"Leave {'approved' if approve else 'rejected'}", req.leave_type.name)

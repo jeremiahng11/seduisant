@@ -208,7 +208,7 @@ class LeaveViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, viewsets.Gene
         req = services.apply_leave(staff, LeaveType.objects.get(pk=d["leave_type"]),
                                    date.fromisoformat(d["starts"]), date.fromisoformat(d["ends"]),
                                    str(d.get("half_day")).lower() == "true", d.get("reason", ""),
-                                   request.FILES.get("document"), by=request.user)
+                                   request.FILES.get("document"), by=request.user, half=d.get("half", ""))
         if str(d.get("approve")).lower() == "true" and staff.user_id != request.user.pk:
             req = services.decide_leave(req, request.user, True)
         return Response(LeaveSerializer(req).data, status=201)
@@ -408,5 +408,44 @@ def team_leave(request):
         qs = qs.filter(staff__user=u)
     return Response([{"id": r.pk, "staff": r.staff_id, "name": r.staff.user.name,
                       "outlet": getattr(r.staff.user.outlet, "code", ""), "type": r.leave_type.name,
-                      "code": r.leave_type.code, "starts": r.starts, "ends": r.ends, "half_day": r.half_day,
+                      "code": r.leave_type.code, "starts": r.starts, "ends": r.ends, "half_day": r.half_day, "half": r.half,
                       "days": r.days} for r in qs[:500]])
+
+
+@api_view(["POST"])
+@permission_classes([HasCap.of("hr.manage", "users.manage")])
+def leave_reset(request):
+    """Set leave entitlements (and days carried forward) to 0 for this year — for chosen staff or everyone.
+    {staff_ids: [...]} or {all: true}; optional year. Leave already taken stays on record."""
+    from django.db import transaction
+    from django.utils import timezone
+
+    from core import audit
+    from people.models import StaffProfile
+    from workforce.models import LeaveEntitlement, LeaveType
+    d = request.data
+    year = int(d.get("year") or timezone.localdate().year)
+    if d.get("all"):
+        staff = StaffProfile.objects.filter(user__is_active=True)
+    else:
+        ids = [int(i) for i in (d.get("staff_ids") or [])]
+        if not ids:
+            raise BusinessError("staff_required", "Choose who to reset")
+        staff = StaffProfile.objects.filter(pk__in=ids)
+    if str(d.get("confirm", "")).upper() != "RESET":
+        raise BusinessError("confirm_required", "Type RESET to confirm")
+    types = list(LeaveType.objects.all())
+    before, n = {}, 0
+    with transaction.atomic():
+        for sp in staff.select_related("user"):
+            for lt in types:
+                ent, made = LeaveEntitlement.objects.get_or_create(staff=sp, leave_type=lt, year=year,
+                                                                   defaults={"days": 0, "carried": 0})
+                if not made and (ent.days or ent.carried):
+                    before.setdefault(sp.user.name, {})[lt.code] = [str(ent.days), str(ent.carried)]
+                    ent.days, ent.carried = 0, 0
+                    ent.save(update_fields=["days", "carried"])
+            n += 1
+        audit.log("leave.reset", actor=request.user, entity="LeaveEntitlement",
+                  before={"entitlements": before}, after={"year": year, "staff": n, "all": bool(d.get("all"))})
+    return Response({"staff": n, "year": year})

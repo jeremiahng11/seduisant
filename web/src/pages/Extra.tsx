@@ -136,12 +136,12 @@ export function ComingUp({ mine = false, title = "Coming up" }: { mine?: boolean
 }
 
 /* ---------------- Leave: record on behalf, cancel, team balances ---------------- */
-export function RecordLeave({ onClose }: { onClose: () => void }) {
+export function RecordLeave({ onClose, init }: { onClose: () => void; init?: { staff?: string; date?: string } }) {
   const { can, me } = useAuth();
   const qc = useQueryClient();
   const { data: staff = [] } = useQuery({ queryKey: ["staff-all", me?.outlet], queryFn: () => list(`/staff?limit=300${can("hr.approve_all") ? "" : `&outlet=${me?.outlet}`}`) });
   const { data: types = [] } = useQuery({ queryKey: ["leave-types"], queryFn: () => list("/leave-types") });
-  const [d, setD] = useState<any>({ staff: "", leave_type: "", starts: isoDate(new Date()), ends: isoDate(new Date()), half_day: false, reason: "", approve: true });
+  const [d, setD] = useState<any>({ staff: init?.staff || "", leave_type: "", starts: init?.date || isoDate(new Date()), ends: init?.date || isoDate(new Date()), half: "", reason: "", approve: true });
   const [err, setErr] = useState<any>(null);
   const save = async () => {
     setErr(null);
@@ -159,7 +159,9 @@ export function RecordLeave({ onClose }: { onClose: () => void }) {
           <Field label="To"><input className="input" type="date" value={d.ends} onChange={(e) => setD({ ...d, ends: e.target.value })} /></Field>
         </div>
         <Field label="Reason / note"><input className="input" value={d.reason} onChange={(e) => setD({ ...d, reason: e.target.value })} placeholder="e.g. MC slip received at outlet" /></Field>
-        <label className="row small"><input type="checkbox" checked={d.half_day} onChange={(e) => setD({ ...d, half_day: e.target.checked })} /> Half day</label>
+        <Field label="Day"><div className="tabs">{[["", "Full day"], ["AM", "Morning (AM)"], ["PM", "Afternoon (PM)"]].map(([k, l]) => (
+          <button key={k} type="button" className={d.half === k ? "on" : ""} disabled={k !== "" && d.starts !== d.ends} onClick={() => setD({ ...d, half: k })}>{l}</button>))}</div></Field>
+        {d.starts !== d.ends && d.half && <div className="small muted">A half day is a single date.</div>}
         <label className="row small"><input type="checkbox" checked={d.approve} onChange={(e) => setD({ ...d, approve: e.target.checked })} /> Approve now (the roster updates straight away)</label>
         <ErrorText error={err} />
         <button className="btn p" disabled={!d.staff || !d.leave_type} onClick={save} style={{ justifyContent: "center" }}>Save leave</button>
@@ -222,15 +224,20 @@ export function ShiftEditor({ cell, outlet, onClose }: { cell: { staff: any; dat
     try { if (sh) await api(`/shifts/${sh.id}`, { method: "PATCH", body }); else await api("/shifts", { body }); done(); } catch (e) { setErr(e); }
   };
   const remove = async () => { try { await api(`/shifts/${sh.id}`, { method: "DELETE" }); done(); } catch (e) { setErr(e); } };
+  const [leave, setLeave] = useState(false);
+  if (leave) return <RecordLeave init={{ staff: String(cell.staff.id), date: cell.date }} onClose={() => { qc.invalidateQueries({ queryKey: ["shifts"] }); onClose(); }} />;
   if (sh?.kind === "LEAVE") return (
     <Modal title={`${cell.staff.name} · ${cell.date}`} onClose={onClose}>
-      <p>On approved leave. To put {cell.staff.name.split(" ")[0]} back on the roster, cancel the leave in <Link to="/approvals" onClick={onClose}>Leave &amp; Extra Hours</Link>.</p>
+      <p><b>{sh.leave_type || "Leave"}</b>{sh.half ? ` · ${sh.half === "AM" ? "morning" : "afternoon"} only` : " · full day"}{sh.leave_status === "PENDING" ? " · waiting for approval" : ""}.</p>
+      <p className="small muted">{sh.half ? `She works the ${sh.half === "AM" ? "afternoon" : "morning"} (bookable from ${sh.half === "AM" ? "1 pm" : "opening until 1 pm"}). ` : ""}
+        To change it, approve, reject or cancel the leave in <Link to="/approvals" onClick={onClose}>Leave &amp; Extra Hours</Link>; the roster day goes back to the shift that was there.</p>
     </Modal>
   );
   return (
     <Modal title={`${cell.staff.name} · ${new Date(cell.date).toDateString()}`} onClose={onClose}>
       <div className="col">
-        <div className="tabs">{[["WORK", "Working"], ["STAND_IN", "Stand-in"], ["OFF", "Off"]].map(([k, l]) => <button key={k} className={d.kind === k ? "on" : ""} onClick={() => setD({ ...d, kind: k })}>{l}</button>)}</div>
+        <div className="tabs">{[["WORK", "Working"], ["STAND_IN", "Stand-in"], ["OFF", "Off"]].map(([k, l]) => <button key={k} className={d.kind === k ? "on" : ""} onClick={() => setD({ ...d, kind: k })}>{l}</button>)}
+          <button onClick={() => setLeave(true)}>Leave / MC…</button></div>
         {d.kind !== "OFF" && <div className="grid g2">
           <Field label="Start"><input className="input" type="time" value={d.start} onChange={(e) => setD({ ...d, start: e.target.value })} /></Field>
           <Field label="End"><input className="input" type="time" value={d.end} onChange={(e) => setD({ ...d, end: e.target.value })} /></Field>

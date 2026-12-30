@@ -85,6 +85,7 @@ api = [
     path("me/client", people.my_profile),
     path("legacy-bookings", people.legacy_bookings),
     path("team-leave", wf.team_leave),
+    path("hr/leave-reset", wf.leave_reset),
     path("shop/checkout", shop.shop_checkout),
     path("payments/stripe/webhook", pay.stripe_webhook),
     path("payments/stripe/return", pay.stripe_return),

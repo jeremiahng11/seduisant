@@ -34,7 +34,7 @@ function WhoIsAway({ outlet, from, to }: { outlet: string; from: string; to: str
       {data.length > 0 && <table className="t"><thead><tr><th>Staff</th><th>Type</th><th>From</th><th>To</th></tr></thead>
         <tbody>{data.map((r: any) => (
           <tr key={r.id}><td><b>{r.name}</b>{r.outlet && <span className="small muted"> · {r.outlet}</span>}</td>
-            <td><Badge tone={r.code === "MC" ? "plum" : "bronze"}>{r.type}{r.half_day ? " (½ day)" : ""}</Badge></td>
+            <td><Badge tone={r.code === "MC" ? "plum" : "bronze"}>{r.type}{r.half ? ` (${r.half})` : r.half_day ? " (½ day)" : ""}</Badge></td>
             <td className="small">{r.starts}</td><td className="small">{r.ends}</td></tr>))}</tbody></table>}
     </div>
   );
@@ -85,7 +85,11 @@ export function Roster() {
   const shiftOf = (p: any, d: Date) => shifts.find((x: any) => x.staff === p.id && x.date === isoDate(d));
   const label = (sh: any, short = false) => {
     if (!sh) return "—";
-    if (sh.kind === "OFF" || sh.kind === "LEAVE") return short ? KINDS[sh.kind][0][0] : KINDS[sh.kind][0];
+    if (sh.kind === "LEAVE") {
+      const code = sh.leave_code || "Leave";
+      return short ? `${code}${sh.half ? " " + sh.half : ""}` : `${sh.leave_type || "Leave"}${sh.half ? ` (${sh.half})` : ""}${sh.leave_status === "PENDING" ? " · pending" : ""}`;
+    }
+    if (sh.kind === "OFF") return short ? KINDS[sh.kind][0][0] : KINDS[sh.kind][0];
     const t = `${hhmm(sh.start)}–${hhmm(sh.end)}`;
     return short ? `${hhmm(sh.start).replace(":00", "")}–${hhmm(sh.end).replace(":00", "")}` : `${sh.kind === "STAND_IN" ? "Stand-in " : ""}${t}`;
   };
@@ -134,7 +138,7 @@ export function Roster() {
                 <tr key={p.id}><td style={{ position: "sticky", left: 0, background: "#fff", zIndex: 1, whiteSpace: "nowrap" }}><div className="row"><Avatar name={p.name} size={26} /><b>{p.name}</b></div></td>
                   {days.map((d) => {
                     const sh = shiftOf(p, d);
-                    const tone = sh ? KINDS[sh.kind][1] : "grey";
+                    const tone = sh ? (sh.kind === "LEAVE" ? (sh.leave_status === "PENDING" ? "amber" : sh.leave_code === "MC" ? "plum" : "red") : KINDS[sh.kind][1]) : "grey";
                     return <td key={d.toISOString()} style={{ textAlign: "center", padding: view === "month" ? 2 : 6, background: isToday(d) ? "#FBF6F2" : undefined }}>
                       <button className={`badge s-${tone}`} title={sh ? label(sh) : "Not rostered"} style={{ border: "none", cursor: "pointer", padding: view === "month" ? "5px 3px" : "7px 10px", fontSize: view === "month" ? 11 : undefined, whiteSpace: "nowrap" }}
                         onClick={() => open({ staff: p, date: isoDate(d), shift: sh })}>{label(sh, view === "month")}</button></td>;

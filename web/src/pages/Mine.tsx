@@ -212,7 +212,7 @@ export function MyLeave() {
   const { data: bal = [] } = useQuery({ queryKey: ["leave-bal"], queryFn: () => api("/leave/balances") });
   const { data: types = [] } = useQuery({ queryKey: ["leave-types"], queryFn: () => list("/leave-types") });
   const { data: mine = [] } = useQuery({ queryKey: ["leave-mine"], queryFn: () => list("/leave?mine=1&limit=50") });
-  const [f, setF] = useState<any>({ leave_type: "", starts: isoDate(new Date()), ends: isoDate(new Date()), half_day: false, reason: "" });
+  const [f, setF] = useState<any>({ leave_type: "", starts: isoDate(new Date()), ends: isoDate(new Date()), half: "", reason: "" });
   const [doc, setDoc] = useState<File | null>(null);
   const [err, setErr] = useState<any>(null);
   const apply = async () => {
@@ -233,6 +233,8 @@ export function MyLeave() {
           <Field label="Leave type"><select className="input" value={f.leave_type} onChange={(e) => setF({ ...f, leave_type: e.target.value })}><option value="">Choose…</option>{types.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
           <div className="row"><Field label="From"><input type="date" className="input" value={f.starts} onChange={(e) => setF({ ...f, starts: e.target.value })} /></Field>
             <Field label="To"><input type="date" className="input" value={f.ends} onChange={(e) => setF({ ...f, ends: e.target.value })} /></Field></div>
+          <Field label="Day"><div className="tabs">{[["", "Full day"], ["AM", "Morning (AM)"], ["PM", "Afternoon (PM)"]].map(([k, l]) => (
+            <button key={k} type="button" className={f.half === k ? "on" : ""} disabled={k !== "" && f.starts !== f.ends} onClick={() => setF({ ...f, half: k })}>{l}</button>))}</div></Field>
           {t?.needs_document && <Field label="Medical certificate / document"><input type="file" accept="image/*,application/pdf" capture="environment" onChange={(e) => setDoc(e.target.files?.[0] || null)} /></Field>}
           <Field label="Reason"><input className="input" value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} /></Field>
           <ErrorText error={err} /><button className="btn p" disabled={!f.leave_type} onClick={apply}>Submit to my manager</button>
