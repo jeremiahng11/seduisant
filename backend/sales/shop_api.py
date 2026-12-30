@@ -54,7 +54,10 @@ def shop_checkout(request):
             raise BusinessError("not_available", f"{getattr(obj, 'name', 'An item')} isn't available at {outlet.name} in the app")
         # The client always pays the normal price; staff credit for commission goes to her consultant, if she has one.
         credits = [{"staff_id": client.consultant_id, "share": 100}] if client.consultant_id else []
-        lines.append({"item_type": kind, "item_id": obj.pk, "qty": qty, "unit_price": str(obj.normal_price), "credits": credits})
+        line = {"item_type": kind, "item_id": obj.pk, "qty": qty, "unit_price": str(obj.normal_price), "credits": credits}
+        if it.get("combo_id") and kind == "PRODUCT":
+            line["combo_id"] = it["combo_id"]      # checked in create_invoice: live, at this outlet, shown in the app
+        lines.append(line)
     with transaction.atomic():
         inv = services.create_invoice(outlet=outlet, client=client, channel=Invoice.Channel.APP, lines=lines,
                                       by=request.user, notes="Ordered in the app")

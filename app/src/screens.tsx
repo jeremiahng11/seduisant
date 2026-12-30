@@ -529,7 +529,7 @@ export function Invoices() {
 }
 
 /* ---------------- Shop: buy treatments, packages and products ---------------- */
-type CartItem = { item_type: "SERVICE" | "PACKAGE" | "PRODUCT"; item_id: number; name: string; price: number; qty: number; sub?: string };
+type CartItem = { item_type: "SERVICE" | "PACKAGE" | "PRODUCT"; item_id: number; name: string; price: number; qty: number; sub?: string; combo_id?: number };
 const CART_KEY = "sed-cart";
 const loadCart = (): { outlet: number | null; items: CartItem[] } => {
   try { return JSON.parse(sessionStorage.getItem(CART_KEY) || "") || { outlet: null, items: [] }; } catch { return { outlet: null, items: [] }; }
@@ -551,11 +551,14 @@ export function Shop() {
   const { data: rows = [], isLoading } = useQuery({ queryKey: ["shop", tab, outlet], enabled: !!outlet, queryFn: () => list(`${path}?outlet=${outlet}&limit=300`) });
   const update = (c: any) => { setCart(c); saveCart(c); };
   const setOutlet = (id: number) => update({ outlet: id, items: id === outlet ? cart.items : [] });
-  const qtyOf = (t: string, id: number) => cart.items.find((i) => i.item_type === t && i.item_id === id)?.qty || 0;
-  const change = (t: CartItem["item_type"], r: any, d: number) => {
+  const same = (i: CartItem, t: string, id: number, combo?: any) => i.item_type === t && i.item_id === id && (i.combo_id || 0) === (combo?.id || 0);
+  const qtyOf = (t: string, id: number, combo?: any) => cart.items.find((i) => same(i, t, id, combo))?.qty || 0;
+  const change = (t: CartItem["item_type"], r: any, d: number, combo?: any) => {
     const items = [...cart.items];
-    const k = items.findIndex((i) => i.item_type === t && i.item_id === r.id);
-    if (k < 0 && d > 0) items.push({ item_type: t, item_id: r.id, name: r.name, price: Number(r.normal_price), qty: 1,
+    const k = items.findIndex((i) => same(i, t, r.id, combo));
+    if (k < 0 && d > 0) items.push(combo
+      ? { item_type: t, item_id: r.id, name: r.name, price: Number(combo.price), qty: 1, combo_id: combo.id, sub: `${combo.title} · ${combo.units} pcs` }
+      : { item_type: t, item_id: r.id, name: r.name, price: Number(r.normal_price), qty: 1,
       sub: t === "PACKAGE" ? `${r.sessions} sessions` : t === "SERVICE" ? `${r.duration_min} min` : r.brand });
     else if (k >= 0) { const q = Math.min(10, items[k].qty + d); if (q <= 0) items.splice(k, 1); else items[k] = { ...items[k], qty: q }; }
     update({ outlet, items });
@@ -565,7 +568,7 @@ export function Shop() {
   const pay = async () => {
     setErr(null); setBusy(true);
     try {
-      const r: any = await startPayment("/shop/checkout", { outlet, items: cart.items.map(({ item_type, item_id, qty }) => ({ item_type, item_id, qty })) });
+      const r: any = await startPayment("/shop/checkout", { outlet, items: cart.items.map(({ item_type, item_id, qty, combo_id }) => ({ item_type, item_id, qty, combo_id })) });
       if (r?.redirected) { update({ outlet, items: [] }); return; }
       update({ outlet, items: [] }); qc.invalidateQueries();
       nav(`/invoices?done=1`);
@@ -577,7 +580,7 @@ export function Shop() {
     <div className="col">
       <div className="top"><button className="back" onClick={() => setCheckout(false)} aria-label="Back"><ChevronLeft size={20} /></button><div className="h2">Checkout</div></div>
       <div className="card col" style={{ gap: 10 }}>
-        {cart.items.map((i) => <div key={i.item_type + i.item_id} className="row small"><span className="grow">{i.qty}× {i.name}{i.sub && <span className="muted"> · {i.sub}</span>}</span><b>{rm(i.qty * i.price)}</b></div>)}
+        {cart.items.map((i) => <div key={i.item_type + i.item_id + "-" + (i.combo_id || 0)} className="row small"><span className="grow">{i.qty}× {i.name}{i.sub && <span className="muted"> · {i.sub}</span>}</span><b>{rm(i.qty * i.price)}</b></div>)}
         <div className="row"><b className="grow">Total</b><b style={{ fontSize: 20 }}>{rm(total)}</b></div>
       </div>
       <div className="card small"><MapPin size={15} color="#8D571F" /> <b>{outletName}</b><div className="muted" style={{ marginTop: 6 }}>
@@ -611,6 +614,14 @@ export function Shop() {
               {q > 0 ? <><button className="pill" onClick={() => change(tab, r, -1)}>−</button><b>{q}</b><button className="pill" onClick={() => change(tab, r, 1)}>+</button></>
                 : <button className="pill on" onClick={() => change(tab, r, 1)}>Add</button>}
             </div>
+            {(r.combos || []).filter((c: any) => !c.outlets?.length || c.outlets.includes(Number(outlet))).map((c: any) => {
+              const cq = qtyOf(tab, r.id, c);
+              return <div key={c.id} className="row" style={{ gap: 8, borderTop: "1px solid #EFE6DE", paddingTop: 8 }}>
+                <Gift size={15} color="#8D571F" /><span className="grow small"><b>{c.title}</b> · {c.units} pcs for <b>{rm(c.price)}</b></span>
+                {cq > 0 ? <><button className="pill" onClick={() => change(tab, r, -1, c)}>−</button><b>{cq}</b><button className="pill" onClick={() => change(tab, r, 1, c)}>+</button></>
+                  : <button className="pill on" onClick={() => change(tab, r, 1, c)}>Add</button>}
+              </div>;
+            })}
           </div>
         );
       })}

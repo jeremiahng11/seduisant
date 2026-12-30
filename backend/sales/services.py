@@ -116,7 +116,18 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
         if not item.outlets.filter(pk=outlet.pk).exists():
             raise BusinessError("not_at_outlet", f"{item.name} is not sold at {outlet.name}")
         promo = PromoCampaign.objects.filter(pk=spec.get("promo_campaign_id")).first() if spec.get("promo_campaign_id") else None
-        if staff_pricing and disc.rule() == "DISCOUNT" and promo is None:
+        combo = None
+        if spec.get("combo_id"):
+            from catalog.models import ProductCombo
+            combo = ProductCombo.objects.filter(pk=spec["combo_id"], product_id=item.pk if it == "PRODUCT" else None).first()
+            if combo is None or not combo.is_live(outlet.pk):
+                raise BusinessError("combo_not_live", f"That combo for {item.name} isn't available at {outlet.name}")
+            if channel == Invoice.Channel.APP and not combo.show_in_app:
+                raise BusinessError("combo_not_live", f"That combo for {item.name} isn't available in the app")
+            promo = None
+        if combo is not None:
+            price, status, pct = combo.price, InvoiceLine.PriceStatus.OK, Decimal("0")
+        elif staff_pricing and disc.rule() == "DISCOUNT" and promo is None:
             price, pct = _discounted_price(it, item, spec, by)
             status = InvoiceLine.PriceStatus.OK
         else:
@@ -125,7 +136,9 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
             pct = max(disc.pct_off(item.max_price, price), Decimal("0"))
         line = InvoiceLine.objects.create(invoice=inv, item_type=it, qty=int(spec.get("qty", 1)), unit_price=price,
                                           min_price=item.min_price, max_price=item.max_price, promo_campaign=promo,
-                                          list_price=item.max_price, discount_percent=pct,
+                                          list_price=item.max_price * combo.units if combo else item.max_price,
+                                          discount_percent=pct, combo=combo,
+                                          description=(f"{combo.title} · {combo.units} units" if combo else ""),
                                           price_status=status, **{ITEM_FIELD[it]: item})
         credits = spec.get("credits") or []
         if len(credits) > 3:
@@ -145,7 +158,7 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
     audit.log("invoice.create", actor=by, outlet=outlet, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "client": getattr(client, "code", None), "total": total, "status": inv.status,
                      "due_date": due_date, "lines": [{"type": l.item_type, "item": l.item.name, "qty": l.qty,
-                                                      "price": l.unit_price} for l in inv.lines.all()]})
+                                                      "price": l.unit_price, "combo": l.combo_id} for l in inv.lines.all()]})
     if needs_approval:
         from core.models import Role, User
         for u in User.objects.filter(role__in=[Role.OWNER, Role.HQ_ADMIN], is_active=True):
@@ -232,7 +245,7 @@ def _fulfil_app_shop(inv, by):
                                                 sessions_left=line.qty, reference=inv.code, note="Bought in the app")
             SessionLedger.objects.create(balance=bal, delta=line.qty, kind=SessionLedger.Kind.PURCHASE, by=by)
         else:
-            ProductOwed.objects.create(client=inv.client, product=line.product, outlet=inv.outlet, quantity=line.qty,
+            ProductOwed.objects.create(client=inv.client, product=line.product, outlet=inv.outlet, quantity=line.units,
                                        value=line.amount, reference=inv.code, sold_at=timezone.now(), invoice=inv,
                                        source="app")
 

@@ -17,12 +17,13 @@ from sales.models import Invoice, InvoiceLine, PriceOverrideRequest, ProductColl
 
 class LineSerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
+    units = serializers.IntegerField(read_only=True)
     credits = serializers.SerializerMethodField()
 
     class Meta:
         model = InvoiceLine
         fields = ["id", "item_type", "name", "description", "qty", "unit_price", "min_price", "max_price",
-                  "list_price", "discount_percent", "promo_campaign", "price_status", "refunded", "credits"]
+                  "list_price", "discount_percent", "promo_campaign", "combo", "units", "price_status", "refunded", "credits"]
 
     def to_representation(self, line):
         d = super().to_representation(line)
