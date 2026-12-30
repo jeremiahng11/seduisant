@@ -380,10 +380,15 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         """GET: consultant names from the previous system on clients with no consultant yet, how many clients each,
         and the staff member each seems to be. POST {links: [{name, staff_id}]}: assign those clients."""
         from people import consultants
+        u = request.user
+        base = None
+        if not u.has_cap("bookings.all"):                 # outlet managers: their outlet's clients and staff only
+            from people.visibility import outlet_q
+            base = Client.objects.filter(outlet_q(u.outlet_id))
         if request.method == "GET":
             m = consultants.Matcher()
             rows = []
-            for r in consultants.unlinked_names():
+            for r in consultants.unlinked_names(base):
                 sp = m.match(r["legacy_consultant"])
                 rows.append({"name": r["legacy_consultant"], "clients": r["n"],
                              "suggested": {"id": sp.pk, "name": sp.user.name} if sp else None})
@@ -392,8 +397,10 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         with transaction.atomic():
             for it in request.data.get("links") or []:
                 sp = StaffProfile.objects.select_related("user").filter(pk=it.get("staff_id"), user__is_active=True).first()
+                if sp and base is not None and sp.user.outlet_id != u.outlet_id:
+                    raise BusinessError("forbidden", "You can only assign clients to staff of your outlet", 403)
                 if sp and (it.get("name") or "").strip():
-                    n = consultants.link(it["name"], sp, request.user)
+                    n = consultants.link(it["name"], sp, request.user, base)
                     total += n
                     done.append({"name": it["name"], "staff": sp.user.name, "clients": n})
         return Response({"linked": total, "rows": done})
