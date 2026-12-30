@@ -97,6 +97,48 @@ export function Pos() {
 const HOURS = Array.from({ length: 16 }, (_, i) => String(i + 7).padStart(2, "0"));
 const MINS = Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, "0"));
 
+/* Sharing a line's sales credit (commission) between up to 3 staff, e.g. beautician 60% + consultant 40%. */
+const creditsBody = (l: any) => (l.credits || []).filter((c: any) => c.staff).map((c: any) => ({ staff_id: Number(c.staff), share: Number(c.share) }));
+const creditProblem = (l: any) => {
+  const cs = (l.credits || []).filter((c: any) => c.staff);
+  if (!cs.length) return "";
+  if (new Set(cs.map((c: any) => c.staff)).size !== cs.length) return "The same staff member is listed twice";
+  if (cs.some((c: any) => !(Number(c.share) > 0))) return "Each staff member needs a share above 0%";
+  const sum = Math.round(cs.reduce((a: number, c: any) => a + Number(c.share), 0) * 100) / 100;
+  return sum === 100 ? "" : `Shares add up to ${sum}% — they must make 100%`;
+};
+const equalShares = (n: number) => { const each = Math.floor(10000 / n) / 100; const first = Math.round((100 - each * (n - 1)) * 100) / 100; return Array.from({ length: n }, (_, i) => String(i === 0 ? first : each)); };
+
+function CreditSplit({ l, staff, amount, client, onChange, title = "SALES CREDIT (COMMISSION)" }: { l: any; staff: any[]; amount: number; client: any; onChange: (c: any[]) => void; title?: string }) {
+  const cs: any[] = l.credits || [];
+  const resplit = (list: any[]) => { const sh = equalShares(list.length || 1); return list.map((c, i) => ({ ...c, share: sh[i] })); };
+  const herId = client ? String(client.consultant || client.consultant_match?.id || "") : "";
+  const herName = client ? (client.consultant ? client.consultant_name : client.consultant_match?.name) : "";
+  const posOf = (id: string) => staff.find((x: any) => String(x.id) === String(id))?.position || "";
+  const problem = creditProblem(l);
+  return (
+    <div className="col" style={{ gap: 6 }}>
+      <span className="small b muted" style={{ letterSpacing: ".04em" }}>{title}</span>
+      {cs.map((c, i) => (
+        <div key={i} className="row" style={{ gap: 6, alignItems: "center" }}>
+          <select className="input" value={c.staff} onChange={(e) => onChange(cs.map((x, j) => (j === i ? { ...x, staff: e.target.value } : x)))} style={{ flex: 1, minWidth: 160 }}>
+            <option value="">Choose staff…</option>{staff.map((s: any) => <option key={s.id} value={s.id}>{s.name}{s.position ? ` · ${s.position}` : ""}</option>)}</select>
+          <input className="input" type="number" min={0.01} max={100} step="0.01" value={c.share} onChange={(e) => onChange(cs.map((x, j) => (j === i ? { ...x, share: e.target.value } : x)))} style={{ width: 80 }} aria-label="Share %" />
+          <span className="small">%</span>
+          <span className="small muted" style={{ width: 92, textAlign: "right" }}>{rm(amount * (Number(c.share) || 0) / 100)}</span>
+          <button type="button" className="btn ghost sm" aria-label="Remove" onClick={() => onChange(resplit(cs.filter((_, j) => j !== i)))}><Trash2 size={13} /></button>
+        </div>))}
+      <div className="row wrap" style={{ gap: 6 }}>
+        {cs.length < 3 && <button type="button" className="btn ghost sm" onClick={() => onChange(resplit([...cs, { staff: "", share: "0" }]))}><Plus size={13} /> {cs.length ? "Share with another staff" : "Credit a staff member"}</button>}
+        {cs.length < 3 && herId && !cs.some((c) => String(c.staff) === herId) && <button type="button" className="btn ghost sm" onClick={() => onChange(resplit([...cs, { staff: herId, share: "0" }]))}><Plus size={13} /> Her consultant ({herName})</button>}
+        {cs.length > 1 && <button type="button" className="btn ghost sm" onClick={() => onChange(resplit(cs))}>Split equally</button>}
+        {cs.filter((c) => c.staff).length > 1 && !problem && <span className="small muted">{cs.filter((c) => c.staff).map((c) => `${staff.find((x: any) => String(x.id) === String(c.staff))?.name?.split(" ")[0] || ""}${posOf(c.staff) ? ` (${posOf(c.staff)})` : ""} ${Number(c.share)}%`).join(" · ")} — each earns commission at her own rate on her share</span>}
+      </div>
+      {problem && <span className="small" style={{ color: "#A4452C" }}>{problem}</span>}
+    </div>
+  );
+}
+
 export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () => void; mode?: "sale" | "invoice";
   forBooking?: { id: number; code: string; outlet: number; client: any } }) {
   const isInv = mode === "invoice";
@@ -106,6 +148,9 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const [sent, setSent] = useState(false);
   const { me } = useAuth();
   const [lines, setLines] = useState<any[]>([]);
+  // staff sharing for the whole sale (like the old system's top bar): applies to every item; an item can differ
+  const [saleCredits, setSaleCredits] = useState<any[]>([]);
+  const setShareAll = (c: any[]) => { setSaleCredits(c); setLines((ls) => ls.map((l) => ({ ...l, credits: c }))); };
   const [err, setErr] = useState<any>(null);
   const [inv, setInv] = useState<any>(null);
   const [client, setClient] = useState<any>(forBooking?.client || null);
@@ -139,7 +184,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const overCap = (l: any) => isDisc(l) && Number(l.disc || 0) > capOf(l);
   const badDisc = (l: any) => isDisc(l) && (Number(l.disc || 0) < 0 || Number(l.disc || 0) >= 100 || (overCap(l) && !canExceed));
   const add = (it: any) => {
-    setLines([...lines, { it: it.t === "PACKAGE" ? { ...it, name: `${it.name} (package)` } : it, price: discMode ? it.max_price : it.normal_price, disc: "0", qty: 1, promo: "", staff: me?.staff_id || "", reason: "" }]);
+    setLines([...lines, { it: it.t === "PACKAGE" ? { ...it, name: `${it.name} (package)` } : it, price: discMode ? it.max_price : it.normal_price, disc: "0", qty: 1, promo: "", credits: saleCredits.length ? saleCredits : me?.staff_id ? [{ staff: String(me.staff_id), share: "100" }] : [], reason: "" }]);
     setIq("");
   };
   const upd = (i: number, k: string, v: any) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
@@ -153,10 +198,10 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
         booking: booking ? { ...booking, pin } : undefined, lines: lines.map((l) => (l.it.t === "CUSTOM"
         ? { item_type: "CUSTOM", description: l.description, unit_price: l.price, qty: l.qty }
         : l.combo ? { item_type: l.it.t, item_id: l.it.id, qty: l.qty, combo_id: Number(l.combo),
-          credits: l.staff ? [{ staff_id: Number(l.staff), share: 100 }] : [] }
+          credits: creditsBody(l) }
         : { item_type: l.it.t, item_id: l.it.id, qty: l.qty, ...(isDisc(l) ? { discount_percent: l.disc || "0" } : { unit_price: l.promo && discMode && !l.priceTouched ? l.it.max_price : l.price }),
           promo_campaign_id: l.promo || undefined, reason: l.reason,
-          credits: l.staff ? [{ staff_id: Number(l.staff), share: 100 }] : [] })) } });
+          credits: creditsBody(l) })) } });
       const r = booking && bk.date === isoDate(new Date()) ? await runPin("Same-day booking", go) : await go();
       if (r) setInv(r);
     } catch (e) { setErr(e); }
@@ -186,6 +231,10 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
               <div className="col" style={{ gap: 4 }}>{found.map((c: any) => <button key={c.id} className="btn" style={{ justifyContent: "flex-start" }} onClick={() => { setClient(c); setQ(""); }}>{c.name} <span className="muted small">{c.code} · {c.phone}</span></button>)}</div>
             </Field>
           )}
+          <div className="card" style={{ background: "#FBF6F3", padding: 12 }}>
+            <CreditSplit l={{ credits: saleCredits }} staff={staff} amount={total} client={client} onChange={setShareAll} title="STAFF SHARING FOR THIS SALE" />
+            <span className="small muted">Who gets the sales credit and in what %, e.g. beautician 60% + consultant 40%. It applies to every item below; change an item's own split if it differs.</span>
+          </div>
           <Field label="Add a treatment, product or package">
             <div className="row" style={{ gap: 6 }}>
               <input className="input grow" placeholder="Type a name or code, e.g. facial, FC-034" value={iq} onChange={(e) => setIq(e.target.value)} />
@@ -225,9 +274,9 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
                   <div className="row">
                     <Field label="How many combos"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 90 }} /></Field>
                     <Field label={`Client pays (${CURRENCY.symbol})`}><input className="input" readOnly value={(linePrice(l) * l.qty).toFixed(2)} style={{ width: 110 }} /></Field>
-                    <Field label="Credit to"><select className="input" value={l.staff} onChange={(e) => upd(i, "staff", e.target.value)}><option value="">—</option>{staff.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
                   </div>
-                  <div className="small muted">{l.qty * (comboOf(l)?.units || 0)} units to hand over.</div></> : <>
+                  <div className="small muted">{l.qty * (comboOf(l)?.units || 0)} units to hand over.</div>
+                  <CreditSplit l={l} staff={staff} amount={linePrice(l) * l.qty} client={client} onChange={(c) => upd(i, "credits", c)} /></> : <>
                 {discMode ? <div className="small muted">Price {rm(l.it.max_price)} · {capOf(l) > 0 ? `you can give up to ${capOf(l)}% off` : "no discount allowed on this item"}{canExceed ? " (you may go beyond it)" : ""}</div>
                   : <div className="small muted">Allowed: {rm(l.it.min_price)} – {rm(l.it.max_price)} · normal {rm(l.it.normal_price)}</div>}
                 <div className="row">
@@ -236,8 +285,8 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
                     <Field label={`Client pays (${CURRENCY.symbol})`}><input className="input" readOnly value={linePrice(l).toFixed(2)} style={{ width: 110 }} /></Field></>
                     : <Field label={`Price (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={l.price} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, price: e.target.value, priceTouched: true } : x)))} /></Field>}
                   <Field label="Qty"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 70 }} /></Field>
-                  <Field label="Credit to"><select className="input" value={l.staff} onChange={(e) => upd(i, "staff", e.target.value)}><option value="">—</option>{staff.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
                 </div>
+                <CreditSplit l={l} staff={staff} amount={linePrice(l) * l.qty} client={client} onChange={(c) => upd(i, "credits", c)} />
                 <Field label="Promotion"><select className="input" value={l.promo} onChange={(e) => upd(i, "promo", e.target.value)}>
                   <option value="">None</option>{promos.filter((p: any) => p.live).map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
                 {above && <div className="error">Above the maximum price.</div>}</>}
@@ -272,7 +321,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
           <div className="row"><b className="grow">Total</b><b style={{ fontSize: 18 }}>{rm(total)}</b></div>
           <ErrorText error={err} />
           {needsClient && <div className="note warn small">{isInv ? "Choose the client this invoice is for." : "Choose the client buying the package — the sessions go into her account."}</div>}
-          <button className="btn p" disabled={!lines.length || needsClient || (bk.on && client && (!bk.therapist || `${bk.eh}${bk.em}` <= `${bk.sh}${bk.sm}`)) || lines.some((l) => badDisc(l) || (l.it.t === "CUSTOM" && (!l.description || !(Number(l.price) > 0))))} onClick={submit}>{bk.on && client ? "Create invoice & book" : "Create invoice"}</button>
+          <button className="btn p" disabled={!lines.length || needsClient || (bk.on && client && (!bk.therapist || `${bk.eh}${bk.em}` <= `${bk.sh}${bk.sm}`)) || lines.some((l) => badDisc(l) || creditProblem(l) || (l.it.t === "CUSTOM" && (!l.description || !(Number(l.price) > 0))))} onClick={submit}>{bk.on && client ? "Create invoice & book" : "Create invoice"}</button>
         </>
       ) : (
         <>
