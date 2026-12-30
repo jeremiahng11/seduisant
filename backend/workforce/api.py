@@ -43,6 +43,40 @@ def kiosk(request):
                      "server_time": timezone.now()})
 
 
+@api_view(["GET"])
+@permission_classes([IsInternal])
+def my_qr(request):
+    """The staff member's own clock-in QR (changes every 30 s). Only on her registered, approved phone."""
+    from workforce.models import Device
+    sp = getattr(request.user, "staff_profile", None)
+    if sp is None:
+        raise BusinessError("not_staff", "Only staff have a clock-in code")
+    dev = Device.objects.filter(user=request.user, device_hash=services.device_hash(request.headers.get("X-Device-Id") or "")).first()
+    if not (dev and dev.approved):
+        if not dev and request.headers.get("X-Device-Id"):
+            Device.objects.get_or_create(user=request.user, device_hash=services.device_hash(request.headers["X-Device-Id"]),
+                                         defaults={"label": "New phone"})
+        raise BusinessError("device_not_approved", "Your clock-in code only shows on your registered phone. "
+                                                   "Ask your manager to approve this phone (Attendance → Phones waiting).", 403)
+    from core import conf
+    return Response({"token": services.staff_qr_token(sp), "valid_for": int(conf.get("STAFF_QR_SECONDS")),
+                     "next": services.next_kind(sp), "name": request.user.name, "server_time": timezone.now()})
+
+
+@api_view(["POST"])
+@permission_classes([HasCap.of("attendance.outlet", "attendance.all")])
+def scan(request):
+    """Outlet manager / front desk scans a staff member's QR to clock her in or out. {token, kind?, outlet?}"""
+    u = request.user
+    outlet_id = request.data.get("outlet") if u.has_cap("attendance.all") else None
+    outlet = Outlet.objects.filter(pk=outlet_id or u.outlet_id).first()
+    if outlet is None:
+        raise BusinessError("outlet_required", "Choose the outlet you're scanning at")
+    ev = services.clock_by_scan(u, outlet, request.data.get("token"), request.data.get("kind") or None, ip=client_ip(request))
+    return Response({"result": ev.result, "at": ev.at, "kind": ev.kind, "staff": ev.staff.user.name,
+                     "outlet": outlet.name}, status=201)
+
+
 @api_view(["POST"])
 @permission_classes([IsInternal])
 def clock(request):

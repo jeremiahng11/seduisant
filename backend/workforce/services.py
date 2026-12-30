@@ -199,6 +199,76 @@ def kiosk_token_valid(outlet_id, token):
     return now % win < grace and hmac.compare_digest(kiosk_token(outlet_id, now - win), token or "")
 
 
+def staff_qr_token(staff, at=None):
+    """The staff member's own clock-in QR: her ID and the moment it was made, signed. Works for 30 seconds, once."""
+    import secrets as _secrets
+    t = int(at or time.time())
+    nonce = _secrets.token_hex(4)
+    sig = hmac.new(settings.SECRET_KEY.encode(), f"staffqr:{staff.pk}:{t}:{nonce}".encode(), hashlib.sha256).hexdigest()[:24]
+    return f"SQ.{staff.pk}.{t}.{nonce}.{sig}"
+
+
+def staff_qr_check(token):
+    """(staff_id, None) when the code is genuine, unused and under 30 seconds old; (None, reason) otherwise."""
+    from django.core.cache import cache
+    try:
+        kind, sid, t, nonce, sig = str(token or "").strip().split(".")
+        sid, t = int(sid), int(t)
+    except ValueError:
+        return None, "That isn't a staff clock-in code"
+    if kind != "SQ":
+        return None, "That isn't a staff clock-in code"
+    good = hmac.new(settings.SECRET_KEY.encode(), f"staffqr:{sid}:{t}:{nonce}".encode(), hashlib.sha256).hexdigest()[:24]
+    if not hmac.compare_digest(good, sig):
+        return None, "That code isn't genuine"
+    age = time.time() - t
+    if age > int(conf.get("STAFF_QR_SECONDS")) or age < -5:
+        return None, "That code has expired. Ask her to show the live code on her phone (it changes every 30 seconds)."
+    if not cache.add(f"staffqr:used:{sig}", 1, 120):
+        return None, "That code was already used. Ask her to show the new code."
+    return sid, None
+
+
+def next_kind(staff):
+    """What her next clock should be today: in, out, or back from a break."""
+    last = ClockEvent.objects.filter(staff=staff, at__date=timezone.localdate(),
+                                     result__in=[ClockEvent.Result.ACCEPTED, ClockEvent.Result.CORRECTED]).order_by("-at").first()
+    if last is None or last.kind == ClockEvent.Kind.OUT:
+        return ClockEvent.Kind.IN
+    if last.kind == ClockEvent.Kind.BREAK_START:
+        return ClockEvent.Kind.BREAK_END
+    return ClockEvent.Kind.OUT
+
+
+def clock_by_scan(scanner, outlet, token, kind=None, ip=None):
+    """The outlet manager / front desk scans the QR on a staff member's phone to clock her in or out."""
+    from people.models import Shift, StaffProfile
+    sid, why = staff_qr_check(token)
+    if sid is None:
+        raise BusinessError("bad_code", why)
+    staff = StaffProfile.objects.select_related("user").filter(pk=sid, user__is_active=True).first()
+    if staff is None:
+        raise BusinessError("bad_code", "That staff member isn't active")
+    if staff.user_id == scanner.pk:
+        raise BusinessError("own_code", "You can't scan your own code. Another manager or the front desk scans it.")
+    rostered = Shift.objects.filter(staff=staff, date=timezone.localdate(), outlet=outlet).exists()
+    if staff.user.outlet_id != outlet.pk and not rostered and not scanner.has_cap("attendance.all"):
+        raise BusinessError("not_this_outlet", f"{staff.user.name} isn't from {outlet.name} or rostered here today")
+    kind = (kind or next_kind(staff)).upper()
+    if kind not in ClockEvent.Kind.values:
+        raise BusinessError("bad_kind", "Choose clock in, clock out or a break")
+    checks = {"qr": {"ok": True, "detail": "Her own live QR (30 s)"},
+              "scanned_by": {"ok": True, "detail": f"Scanned by {scanner.name} ({scanner.get_role_display()})"}}
+    ev = ClockEvent.objects.create(staff=staff, outlet=outlet, kind=kind, at=timezone.now(), checks=checks,
+                                   result=ClockEvent.Result.ACCEPTED, ip=ip)
+    audit.log(f"clock.{kind.lower()}.scanned", actor=scanner, outlet=outlet, entity="ClockEvent", entity_id=ev.pk,
+              after={"staff": staff.user.name, "staff_id": staff.pk, "kind": kind, "scanned_by": scanner.name})
+    notify(staff.user, "clock", {"IN": "Clocked in", "OUT": "Clocked out", "BREAK_START": "Break started",
+                                 "BREAK_END": "Back from break"}[kind],
+           f"{timezone.localtime(ev.at):%H:%M} at {outlet.name} · scanned by {scanner.name}")
+    return ev
+
+
 def haversine_m(lat1, lon1, lat2, lon2):
     r = 6371000
     p1, p2 = math.radians(lat1), math.radians(lat2)
