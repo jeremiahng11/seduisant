@@ -19,7 +19,7 @@ DONE = [Appointment.Status.COMPLETED, Appointment.Status.AWAITING_CLIENT, Appoin
 def _clients(c):
     qs = Client.objects.filter(c.oq("home_outlet")).select_related("user", "home_outlet", "consultant__user")
     if c.staff:
-        qs = qs.filter(Q(consultant_id=c.staff) | Q(tagged_staff=c.staff)).distinct()
+        qs = qs.filter(consultant_id=c.staff)
     if c.q:
         qs = qs.filter(Q(code__icontains=c.q) | Q(user__name__icontains=c.q) | Q(user__phone__icontains=c.q))
     return qs
@@ -220,7 +220,7 @@ def package_balance(c):
     if c.q:
         qs = qs.filter(Q(client__code__icontains=c.q) | Q(client__user__name__icontains=c.q))
     if c.staff:
-        qs = qs.filter(Q(client__consultant_id=c.staff) | Q(client__tagged_staff=c.staff)).distinct()
+        qs = qs.filter(client__consultant_id=c.staff)
     today = timezone.localdate()
     rows = [{"code": b.client.code, "client": b.client.user.name, "outlet": getattr(b.client.home_outlet, "name", ""),
              "package": b.package.name if b.package else (b.note or "—"), "treatment": b.service.name,
