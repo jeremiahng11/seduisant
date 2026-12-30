@@ -247,6 +247,24 @@ def payroll_publish(request):
     return Response({"published": payroll.publish(y, m, request.user)})
 
 
+@api_view(["POST"])
+@permission_classes([HasCap.of("payroll.manage")])
+def payroll_mark_paid(request):
+    """{year, month, ids?, method: BANK|CASH|CHEQUE, ref?, paid_on?: YYYY-MM-DD, undo?: true}"""
+    from datetime import date as _date
+    from compensation import payroll
+    y, m = _ym(request)
+    d = request.data
+    try:
+        day = _date.fromisoformat(d["paid_on"]) if d.get("paid_on") else None
+    except ValueError:
+        raise BusinessError("bad_date", "Paid on must be a date")
+    n = payroll.mark_paid(y, m, request.user, ids=[int(i) for i in (d.get("ids") or [])] or None,
+                          method=str(d.get("method") or "BANK").upper(), ref=d.get("ref", ""), paid_on=day,
+                          undo=str(d.get("undo")).lower() in ("1", "true"))
+    return Response({"payslips": n, **payroll.summary(y, m)})
+
+
 @api_view(["GET"])
 @permission_classes([HasCap.of("payroll.view")])
 def payroll_summary(request):
@@ -260,6 +278,16 @@ def payroll_summary(request):
         from django.http import HttpResponse
         buf = io.StringIO()
         w = csv.writer(buf)
+        if request.query_params.get("list") == "payment":     # who to pay and how much (bank: last 4 digits only)
+            cols = ["staff_code", "name", "bank", "account_last4", "net", "paid", "paid_on", "paid_method", "paid_ref"]
+            w.writerow(cols)
+            for r in data["rows"]:
+                w.writerow([("Yes" if r[c] else "No") if c == "paid" else r.get(c, "") for c in cols])
+            w.writerow(["", "TOTAL", "", "", data["totals"]["net"]])
+            audit.log("payroll.export", entity="Payroll", entity_id=f"{y}-{m:02d}", after={"list": "payment"})
+            resp = HttpResponse("\ufeff" + buf.getvalue(), content_type="text/csv")
+            resp["Content-Disposition"] = f'attachment; filename="Salary_payments_{y}-{m:02d}.csv"'
+            return resp
         cols = ["staff_code", "name", "gross", "epf_employee", "epf_employer", "socso_employee", "skbbk_employee",
                 "socso_employer", "eis_employee", "eis_employer", "pcb", "hrd_levy", "deductions", "net",
                 "employer_cost"]

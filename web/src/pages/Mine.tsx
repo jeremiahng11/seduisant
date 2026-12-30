@@ -295,6 +295,7 @@ export function MyPayslips() {
         {data.map((p: any) => <tr key={p.id}><td className="b">{p.month}/{p.year}</td><td className="num">Gross {rm(p.gross)}</td>
           <td className="num small">EPF {rm(p.statutory?.epf_employee)} · SOCSO {rm(Number(p.statutory?.socso_employee || 0) + Number(p.statutory?.skbbk_employee || 0))} · EIS {rm(p.statutory?.eis_employee)} · PCB {rm(p.statutory?.pcb)}</td>
           <td className="num">Deductions {rm(p.deductions)}</td><td className="num b">Net {rm(p.net)}</td>
+          <td className="small">{p.paid_on ? <span style={{ color: "#3B7A57" }}>Paid {p.paid_on}</span> : <span className="muted">Not paid yet</span>}</td>
           <td><button className="btn sm" onClick={() => download(`/payroll/payslips/${p.id}/pdf`, `Payslip_${p.year}-${p.month}.pdf`)}>PDF</button></td></tr>)}
         {!data.length && <tr><td className="empty">No payslips published yet</td></tr>}
       </tbody></table></div>

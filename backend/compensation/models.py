@@ -134,6 +134,11 @@ class Payslip(models.Model):
     employer_cost = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
     generated_at = models.DateTimeField(null=True, blank=True)
     published_at = models.DateTimeField(null=True, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    paid_on = models.DateField(null=True, blank=True, help_text="Date the salary reached the staff member")
+    paid_method = models.CharField(max_length=20, blank=True, help_text="BANK / CASH / CHEQUE")
+    paid_ref = models.CharField(max_length=80, blank=True, help_text="Bank batch or transfer reference")
+    paid_by = models.ForeignKey("core.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
 
     class Meta:
         unique_together = ("staff", "year", "month")
