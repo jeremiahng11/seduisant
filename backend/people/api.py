@@ -5,7 +5,7 @@ from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 
-from core import audit
+from core import audit, currency
 from core.errors import BusinessError
 from bookings.services import bump_availability
 from core.models import Outlet, Role
@@ -331,6 +331,7 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         """Clients who still owe money from the previous system — a general balance and / or packages not fully
         paid — for the Sales & Invoices page. Same client visibility as the client list. ?q= to search."""
         from django.db.models import Prefetch, Sum
+        from people import package_money
         qs = self.get_queryset().filter(Q(outstanding__gt=0) | Q(packages__client_owing__gt=0)).distinct()
         q = (request.query_params.get("q") or "").strip()
         if q:
@@ -354,7 +355,8 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
                          "packages": [{"id": b.pk, "service_name": b.service.name,
                                        "package_name": b.package.name if b.package else (b.note or ""),
                                        "client_owing": str(b.client_owing), "sessions_locked": b.sessions_locked,
-                                       "sessions_left": b.sessions_left, "reference": b.reference} for b in c.owing_pkgs]})
+                                       "sessions_left": b.sessions_left, "reference": b.reference, "price": str(b.price) if b.price is not None else None,
+                                       "money": package_money.summary(b)} for b in c.owing_pkgs]})
         return Response({"rows": rows, "count": len(rows), "general": str(gen), "packages": str(pkt)})
 
     @action(detail=True, methods=["post"], url_path="balance-payment", permission_classes=[HasCap.of("sales.pos")])
@@ -373,6 +375,34 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         return Response({"invoice": inv.code, "invoice_id": inv.pk, "unlocked": unlocked,
                          "outstanding": str(c.outstanding),
                          "package_owing": str(bal.client_owing) if bal else None}, status=201)
+
+    @action(detail=True, methods=["post"], url_path=r"packages/(?P<bal_id>\d+)/price",
+            permission_classes=[HasCap.of("sales.pos")])
+    def package_price(self, request, pk=None, bal_id=None):
+        """Staff record a package's total price when it isn't known (e.g. sold in the previous system).
+        {price} — empty clears it."""
+        raw = request.data.get("price")
+        with transaction.atomic():
+            bal = PackageBalance.objects.select_for_update().get(pk=bal_id, client=self.get_object())
+            if raw in (None, ""):
+                price = None
+            else:
+                try:
+                    price = Decimal(str(raw).replace(",", "")).quantize(Decimal("0.01"))
+                except Exception:
+                    raise BusinessError("bad_price", "Enter the package's total price")
+                if price <= 0:
+                    raise BusinessError("bad_price", "Enter the package's total price")
+                if price < bal.client_owing:
+                    raise BusinessError("bad_price", f"The total can't be less than what she still owes "
+                                                     f"({currency.fmt(bal.client_owing)})")
+            before = {"price": str(bal.price) if bal.price is not None else None}
+            bal.price = price
+            bal.save(update_fields=["price"])
+            audit.log("package.price", actor=request.user, entity="PackageBalance", entity_id=bal.pk, before=before,
+                      after={"price": str(price) if price is not None else None, "client": bal.client.code,
+                             "owing": str(bal.client_owing)})
+        return Response(PackageBalanceSerializer(bal).data)
 
     @action(detail=True, methods=["post"], url_path=r"packages/(?P<bal_id>\d+)/adjust",
             permission_classes=[HasCap.of("pricing.approve")])
@@ -430,11 +460,17 @@ def legacy_bookings(request):
 
 class PackageBalanceSerializer(serializers.ModelSerializer):
     service_name = serializers.CharField(source="service.name", read_only=True)
+    money = serializers.SerializerMethodField()
+
+    def get_money(self, bal):
+        from people import package_money
+        return package_money.summary(bal) if bal.client_owing > 0 or bal.price is not None or \
+            bal.payment_lines.exists() else None
 
     class Meta:
         model = PackageBalance
         fields = ["id", "service", "service_name", "package", "sessions_total", "sessions_left", "sessions_locked",
-                  "expires", "source", "value", "client_owing", "reference", "note", "sold_at"]
+                  "expires", "source", "value", "client_owing", "price", "reference", "note", "sold_at", "money"]
 
 
 class ShiftSerializer(serializers.ModelSerializer):

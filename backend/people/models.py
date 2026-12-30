@@ -134,6 +134,8 @@ class PackageBalance(models.Model):
                                 help_text="Value of the sessions still owed (from the previous system)")
     client_owing = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
                                        help_text="Part of this package the client hasn't paid yet")
+    price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True,
+                                help_text="Total price of the package (set by staff when it isn't known, e.g. from the old system)")
     reference = models.CharField(max_length=40, blank=True, help_text="Sales order number")
     invoice_line = models.ForeignKey("sales.InvoiceLine", null=True, blank=True, on_delete=models.SET_NULL,
                                      related_name="balances", help_text="The package sale this came from")

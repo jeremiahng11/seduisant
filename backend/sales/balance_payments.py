@@ -52,7 +52,7 @@ def record(client, amount, method, by, *, balance_id=None, also_general=False, c
     line = InvoiceLine.objects.create(invoice=inv, item_type=InvoiceLine.ItemType.CUSTOM, qty=1, unit_price=amount,
                                       min_price=amount, max_price=amount, description=what[:200],
                                       package=bal.package if bal and bal.package_id else None,
-                                      service=bal.service if bal and not bal.package_id else None)
+                                      service=bal.service if bal and not bal.package_id else None, balance=bal)
     if credit_staff is not None:
         LineCredit.objects.create(line=line, staff=credit_staff, share=Decimal("100"))
     Payment.objects.create(invoice=inv, method=method, amount=amount, provider_ref=(ref or "")[:80])

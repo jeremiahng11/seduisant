@@ -57,3 +57,25 @@ def test_owing_list(api, frontdesk, cindy, tess, svc):
     assert D(r["general"]) >= D("300") and D(r["packages"]) >= D("150")
     assert c.pk in [x["id"] for x in api(frontdesk).get("/api/clients/owing", {"q": c.code}).data["rows"]]
     assert api(frontdesk).get("/api/clients/owing", {"q": "zz-nobody"}).data["rows"] == []
+
+
+def test_package_total_and_paid(api, frontdesk, tess, svc):
+    from django.utils import timezone
+    from people.models import LegacyRecord
+    c = tess.client
+    bal = PackageBalance.objects.create(client=c, service=svc["FC-024"], sessions_total=10, sessions_left=6, sessions_locked=4,
+                                        client_owing=D("1488"), source="migration", reference="SO-77")
+    # the old sales order was this package alone: RM 3,000, RM 1,512 paid, RM 1,488 outstanding
+    LegacyRecord.objects.create(client=c, kind="SALE", reference="SO-77", at=timezone.now(), amount=D("3000"),
+                                data={"Payment to Date": "1,512.00", "Outstanding": "1,488.00"})
+    m = lambda: next(p for p in api(frontdesk).get(f"/api/clients/{c.pk}/packages").data if p["id"] == bal.pk)["money"]  # noqa: E731
+    assert (m()["total_price"], m()["paid"], m()["price_source"]) == ("3000.00", "1512.00", "old_order")
+    api(frontdesk).post(f"/api/clients/{c.pk}/balance-payment", {"amount": "500", "method": "CASH", "balance": bal.pk}, format="json")
+    got = m()
+    assert (got["total_price"], got["paid"], got["paid_here"]) == ("3000.00", "2012.00", "500.00")
+    assert got["payments"][0]["amount"] == "500.00"
+    # staff can set the total when it isn't known; it can't be below what she owes
+    url = f"/api/clients/{c.pk}/packages/{bal.pk}/price"
+    assert api(frontdesk).post(url, {"price": "900"}, format="json").status_code == 400
+    assert api(frontdesk).post(url, {"price": "3200"}, format="json").data["money"]["paid"] == "2212.00"
+    assert m()["price_source"] == "set"
