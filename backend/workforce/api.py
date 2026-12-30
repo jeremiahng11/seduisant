@@ -32,14 +32,18 @@ def _scope(qs, user, all_cap, outlet_cap, staff_field="staff"):
 @permission_classes([HasCap.of("bookings.outlet", "bookings.all")])
 def kiosk(request):
     """Front-desk tablet: the live, rotating clock-in QR for this outlet."""
-    outlet_id = request.query_params.get("outlet") or request.user.outlet_id
+    u = request.user
+    outlet_id = (request.query_params.get("outlet") if u.has_cap("bookings.all") else None) or u.outlet_id
     if not outlet_id:
-        raise BusinessError("outlet_required", "Choose an outlet for the kiosk")
-    outlet_id = int(outlet_id)
+        raise BusinessError("outlet_required", "Choose which outlet this kiosk is at")
+    outlet = Outlet.objects.filter(pk=outlet_id, is_active=True).first()
+    if outlet is None:
+        raise BusinessError("outlet_required", "Choose which outlet this kiosk is at")
+    outlet_id = outlet.pk
     from core import conf
     win = int(conf.get("KIOSK_QR_WINDOW_SECONDS"))
     now = timezone.now().timestamp()
-    return Response({"outlet": outlet_id, "token": services.kiosk_token(outlet_id), "refresh_in": int(win - now % win),
+    return Response({"outlet": outlet_id, "outlet_name": outlet.name, "token": services.kiosk_token(outlet_id), "refresh_in": int(win - now % win),
                      "server_time": timezone.now()})
 
 

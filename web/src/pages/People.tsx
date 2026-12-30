@@ -313,34 +313,56 @@ function AttendanceDay() {
 
 /** Full-screen front-desk tablet page showing the rotating clock-in QR. */
 export function Kiosk() {
-  const { me } = useAuth();
+  const { me, can } = useAuth();
+  const hq = can("bookings.all");
   const canvas = useRef<HTMLCanvasElement>(null);
   const [left, setLeft] = useState(30);
   const [now, setNow] = useState(new Date());
+  const [err, setErr] = useState("");
+  const [name, setName] = useState("");
+  // HQ / admin (no outlet of their own) choose which outlet this tablet is at; remembered on this tablet
+  const [outlet, setOutlet] = useState<string>(() => new URLSearchParams(location.search).get("outlet") || (() => { try { return localStorage.getItem("kiosk_outlet") || ""; } catch { return ""; } })());
+  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets"), enabled: hq });
+  const use = me?.outlet ? String(me.outlet) : outlet;
   useEffect(() => {
-    let timer: any;
+    if (!use) return;
+    let timer: any, alive = true;
     const load = async () => {
-      const r = await api(`/attendance/kiosk?outlet=${me?.outlet || ""}`);
-      if (canvas.current) QRCode.toCanvas(canvas.current, r.token, { width: 380, margin: 1, color: { dark: "#2B3238" } });
-      setLeft(r.refresh_in);
-      timer = setTimeout(load, Math.max(1, r.refresh_in) * 1000);
+      try {
+        const r = await api(`/attendance/kiosk?outlet=${use}`);
+        if (!alive) return;
+        setErr(""); setName(r.outlet_name || "");
+        if (canvas.current) await QRCode.toCanvas(canvas.current, r.token, { width: 380, margin: 1, color: { dark: "#2B3238" } });
+        setLeft(r.refresh_in);
+        timer = setTimeout(load, Math.max(1, r.refresh_in) * 1000);
+      } catch (e: any) {
+        if (!alive) return;
+        setErr(e?.message || "Couldn't load the clock-in code"); timer = setTimeout(load, 10000);
+      }
     };
     load();
     const tick = setInterval(() => { setNow(new Date()); setLeft((l) => Math.max(0, l - 1)); }, 1000);
-    return () => { clearTimeout(timer); clearInterval(tick); };
-  }, [me]);
+    return () => { alive = false; clearTimeout(timer); clearInterval(tick); };
+  }, [use]);
+  const pick = (v: string) => { setOutlet(v); try { localStorage.setItem("kiosk_outlet", v); } catch { /* */ } };
   return (
     <div style={{ height: "100%", background: "linear-gradient(150deg,#2B3238,#3E4850 60%,#5B4A3E)", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", gap: 64, padding: 40, flexWrap: "wrap" }}>
       <div>
         <img src="/logo-white.png" alt="" style={{ height: 54 }} />
-        <div style={{ marginTop: 40, color: "#D8B48A", letterSpacing: ".12em", fontWeight: 600 }}>STAFF CLOCK-IN · {me?.outlet_name?.toUpperCase()}</div>
+        <div style={{ marginTop: 40, color: "#D8B48A", letterSpacing: ".12em", fontWeight: 600 }}>STAFF CLOCK-IN{name ? ` · ${name.toUpperCase()}` : ""}</div>
         <div style={{ fontSize: 110, fontWeight: 300, lineHeight: 1 }}>{now.toLocaleTimeString("en-MY", { hour: "2-digit", minute: "2-digit", hour12: false })}</div>
         <div style={{ color: "#C9CFD3", fontSize: 18 }}>{now.toDateString()}</div>
+        {hq && !me?.outlet && <select value={outlet} onChange={(e) => pick(e.target.value)}
+          style={{ marginTop: 24, padding: "8px 12px", borderRadius: 10, border: "none", fontSize: 15, color: "#2B3238", background: "#fff" }}>
+          <option value="">Which outlet is this tablet at?</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>}
       </div>
-      <div style={{ textAlign: "center" }}>
-        <div style={{ background: "#fff", borderRadius: 28, padding: 26 }}><canvas ref={canvas} /></div>
-        <div style={{ marginTop: 18, fontSize: 17 }}>Scan with the staff app · <b>My Work → Clock In</b></div>
-        <div style={{ marginTop: 8, color: "#B9C1C6" }}>Code refreshes in {left}s — photos of it stop working</div>
+      <div style={{ textAlign: "center", maxWidth: 440 }}>
+        {!use ? <div style={{ background: "rgba(255,255,255,.08)", borderRadius: 28, padding: 40, fontSize: 18 }}>
+          {hq ? "Choose the outlet this tablet is at (on the left) to show its clock-in code." : "Your account isn't attached to an outlet. Ask HQ to set your outlet in Users & Roles."}</div> : <>
+          <div style={{ background: "#fff", borderRadius: 28, padding: 26, display: err ? "none" : "block" }}><canvas ref={canvas} /></div>
+          {err && <div style={{ background: "rgba(255,255,255,.08)", borderRadius: 28, padding: 40, fontSize: 18 }}>{err}</div>}
+          <div style={{ marginTop: 18, fontSize: 17 }}>Staff scan this with their phone · <b>My Work → Clock In / Out</b></div>
+          <div style={{ marginTop: 8, color: "#B9C1C6" }}>Code refreshes in {left}s — photos of it stop working</div></>}
       </div>
     </div>
   );
