@@ -18,7 +18,7 @@ CAPS = {
     "settings.manage": "System settings such as currency",
     "users.manage": "Add internal users and set their roles",
     "catalog.manage": "Edit services, packages, products and price ranges",
-    "payments.setup": "Switch payment types on and off, add payment types and banks",
+    "payments.setup": "Payment Types page: switch payment types on and off, add payment types and banks",
     "pricing.approve": "Approve selling prices below the minimum",
     "promo.manage": "Create and authorise promotional campaigns",
     # bookings & sales
@@ -26,13 +26,13 @@ CAPS = {
     "bookings.outlet": "See and manage bookings at own outlet",
     "bookings.own": "See own appointments",
     "invoices.create": "Create invoices for clients, download the PDF and send it to the client's app",
-    "sales.pos": "Take payments and ring up sales at own outlet",
+    "sales.pos": "Take payments (any switched-on payment type, card details, split payments), ring up sales, record payments towards old-system balances and set a package's total price, at own outlet",
     "refund.direct": "Refund without a PIN",
     "refund.with_pin": "Refund with today's outlet PIN",
     "confirmations.review": "Resolve disputed / unconfirmed treatments",
-    "clients.assign": "Assign a consultant to clients (outlet managers: their own outlet)",
+    "clients.assign": "Assign a consultant to clients and link old-system consultant names to staff (outlet managers: their own outlet)",
     "einvoice.issue": "Send an LHDN e-Invoice for a paid sale when the client asks for one",
-    "einvoice.manage": "LHDN e-Invoice: company details, monthly consolidated e-Invoice, cancelling",
+    "einvoice.manage": "LHDN e-Invoice: company details, weekly / monthly consolidated e-Invoice, cancelling",
     # PIN
     "pins.hold": "View, rotate and send daily PINs",
     "pins.request": "Request today's PIN from HQ",
@@ -46,15 +46,15 @@ CAPS = {
     "staff.manage": "Staff records, transfers, roster",
     "staff.outlet": "Own outlet roster & stand-ins",
     "roster.view": "See the duty roster and who is on leave / MC at own outlet",
-    "hr.manage": "Leave types, entitlements, extra-hours conversion settings",
-    "hr.approve_all": "Approve leave / extra hours at any outlet",
+    "hr.manage": "Leave types, entitlements (edit, Excel import, reset to 0), extra-hours conversion settings",
+    "hr.approve_all": "Approve leave / extra hours at any outlet; edit and import leave entitlements",
     "hr.approve_outlet": "Approve leave / extra hours at own outlet",
     "attendance.all": "Attendance for all outlets",
     "attendance.outlet": "Attendance for own outlet",
     # compensation (confidential)
     "commission.rules": "Set commission & service point rules and targets",
-    "payroll.view": "View salaries, payroll, commission payouts and payslips",
-    "payroll.manage": "Change salaries, run payroll, approve commission payouts",
+    "payroll.view": "View salaries, payroll, commission payouts, payslips and the salary payment list",
+    "payroll.manage": "Change salaries, run payroll (commission and unpaid leave included), publish payslips, mark salaries paid",
 }
 
 # For the Access control page: features grouped by area, in this order.

@@ -37,17 +37,17 @@ class Matcher:
         return hit
 
 
-def unlinked_names():
+def unlinked_names(base=None):
     from people.models import Client
     from django.db.models import Count
-    return list(Client.objects.filter(consultant__isnull=True).exclude(legacy_consultant="")
+    return list((base if base is not None else Client.objects.all()).filter(consultant__isnull=True).exclude(legacy_consultant="")
                 .values("legacy_consultant").annotate(n=Count("id")).order_by("legacy_consultant"))
 
 
-def link(name, staff, by):
+def link(name, staff, by, base=None):
     from core import audit
     from people.models import Client
-    qs = Client.objects.filter(Q(legacy_consultant__iexact=name.strip()), consultant__isnull=True)
+    qs = (base if base is not None else Client.objects.all()).filter(Q(legacy_consultant__iexact=name.strip()), consultant__isnull=True)
     n = qs.update(consultant=staff)
     audit.log("clients.link_consultant", actor=by, entity="StaffProfile", entity_id=staff.pk,
               after={"old_name": name, "staff": staff.user.name, "clients": n})
