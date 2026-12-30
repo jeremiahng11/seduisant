@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, RefreshCw, Send } from "lucide-react";
-import { api, fmtDateTime, list, rm } from "../api";
+import { api, fmtDateTime, isoDate, list, rm } from "../api";
 import { Badge, ErrorText, Field, Kpi, Modal, Page } from "../components/ui";
 
 const STATUS: Record<string, [string, string]> = {
@@ -25,7 +25,7 @@ export function EInvoices() {
   if (!st) return null;
   const ready = st.connected && !st.supplier_missing.length;
   return (
-    <Page title="e-Invoice (LHDN)" sub="Paid sales are reported to LHDN MyInvois: an e-Invoice when a client asks for one, and every other sale in the monthly consolidated e-Invoice.">
+    <Page title="e-Invoice (LHDN)" sub="Paid sales are reported to LHDN MyInvois: an e-Invoice when a client asks for one, and every other sale in the weekly or monthly consolidated e-Invoice.">
       <ErrorText error={err} />{msg && <div className="note" style={{ marginBottom: 12 }}>{msg}</div>}
       <div className="grid g3" style={{ marginBottom: 16 }}>
         <Kpi label="Environment" value={st.env === "production" ? "Production" : "Sandbox (testing)"} hint={st.portal.replace("https://", "")} tone={st.env === "production" ? "green" : "amber"} />
@@ -75,33 +75,41 @@ export function EInvoices() {
 
 function Consolidate({ ready, onDone, onError }: { ready: boolean; onDone: (t: string) => void; onError: (e: any) => void }) {
   const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1);
+  const lastWeek = new Date(); lastWeek.setDate(lastWeek.getDate() - 7);
+  const [mode, setMode] = useState<"month" | "week">("month");
   const [y, setY] = useState(d.getFullYear());
   const [m, setM] = useState(d.getMonth() + 1);
+  const [wk, setWk] = useState(isoDate(lastWeek));
   const [busy, setBusy] = useState(false);
-  const { data: p, refetch } = useQuery({ queryKey: ["einv-cons", y, m], queryFn: () => api(`/einvoice/consolidate?year=${y}&month=${m}`) });
+  const q = mode === "week" ? `week=${wk}` : `year=${y}&month=${m}`;
+  const { data: p, refetch } = useQuery({ queryKey: ["einv-cons", q], queryFn: () => api(`/einvoice/consolidate?${q}`) });
+  const period = p ? (p.weekly ? `${p.start} – ${p.end}` : new Date(p.start + "T00:00:00").toLocaleDateString("en-MY", { month: "long", year: "numeric" })) : "";
   const send = async () => {
-    if (!confirm(`Send the consolidated e-Invoice for ${p.count} sales (${rm(p.total)}) to LHDN?`)) return;
+    if (!confirm(`Send the consolidated e-Invoice for ${period}: ${p.count} sales (${rm(p.total)}) to LHDN?`)) return;
     setBusy(true); onError(null);
-    try { const r = await api("/einvoice/consolidate", { body: { year: y, month: m } }); onDone(`Sent ${r.documents.length} consolidated e-Invoice(s).`); refetch(); }
+    try { const r = await api("/einvoice/consolidate", { body: mode === "week" ? { week: wk } : { year: y, month: m } }); onDone(`Sent ${r.documents.length} consolidated e-Invoice(s) for ${period}.`); refetch(); }
     catch (e) { onError(e); } finally { setBusy(false); }
   };
   return (
     <div className="card">
-      <div className="card-head"><h3>Monthly consolidated e-Invoice</h3>
+      <div className="card-head"><h3>Consolidated e-Invoice</h3>
         <div className="row" style={{ gap: 6 }}>
-          <select className="input" value={m} onChange={(e) => setM(Number(e.target.value))}>{Array.from({ length: 12 }, (_, i) => <option key={i} value={i + 1}>{new Date(2000, i, 1).toLocaleString("en", { month: "short" })}</option>)}</select>
-          <input className="input" style={{ width: 80 }} type="number" value={y} onChange={(e) => setY(Number(e.target.value))} />
+          <div className="tabs"><button className={mode === "week" ? "on" : ""} onClick={() => setMode("week")}>Weekly</button><button className={mode === "month" ? "on" : ""} onClick={() => setMode("month")}>Monthly</button></div>
+          {mode === "week" ? <input className="input" type="date" value={wk} onChange={(e) => setWk(e.target.value)} title="Any day in the week" />
+            : <><select className="input" value={m} onChange={(e) => setM(Number(e.target.value))}>{Array.from({ length: 12 }, (_, i) => <option key={i} value={i + 1}>{new Date(2000, i, 1).toLocaleString("en", { month: "short" })}</option>)}</select>
+              <input className="input" style={{ width: 80 }} type="number" value={y} onChange={(e) => setY(Number(e.target.value))} /></>}
         </div></div>
       {p && <>
         <div className="small" style={{ lineHeight: 1.7 }}>
+          <b>{period}</b>{p.weekly && " (Monday–Sunday, kept within the month)"}<br />
           <b>{p.count}</b> paid sales not yet reported · <b>{rm(p.total)}</b><br />
-          {p.individual} sale(s) already have their own e-Invoice · {p.already_sent} consolidated document(s) sent for this month<br />
-          Send by <b>{p.deadline}</b> (7 days after the month ends).
+          {p.individual} sale(s) already have their own e-Invoice · {p.already_sent} consolidated document(s) already sent for this period<br />
+          Send by <b>{p.deadline}</b> (7 days after the period ends). Sending weekly is fine; the month then only picks up what's left.
         </div>
         {p.over_limit?.length > 0 && <div className="error" style={{ marginTop: 8 }}>
           {p.over_limit.length} sale(s) above RM10,000 can't go in the consolidated e-Invoice. Send each its own e-Invoice from Sales &amp; Invoices: {p.over_limit.map((x: any) => `${x.code} (${x.client}, ${rm(x.total)})`).join(", ")}</div>}
-        <button className="btn p" style={{ marginTop: 10 }} disabled={!ready || busy || !p.count || !p.month_over} onClick={send}>
-          {busy ? "Sending…" : !p.month_over ? "Available after the month ends" : `Send to LHDN (${p.document_count} document${p.document_count === 1 ? "" : "s"})`}</button>
+        <button className="btn p" style={{ marginTop: 10 }} disabled={!ready || busy || !p.count || !p.period_over} onClick={send}>
+          {busy ? "Sending…" : !p.period_over ? `Available after the ${p.weekly ? "week" : "month"} ends` : `Send to LHDN (${p.document_count} document${p.document_count === 1 ? "" : "s"})`}</button>
       </>}
     </div>
   );
