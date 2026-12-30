@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download } from "lucide-react";
-import { CURRENCY, api, download, isoDate, list, rm } from "../api";
+import { CURRENCY, api, download, isoDate, list, rm, LOC } from "../api";
 import { useAuth } from "../auth";
 import { Badge, Drawer, ErrorText, Field, matches, Modal, Page, SearchBox } from "../components/ui";
 
@@ -58,7 +58,7 @@ export function Commission() {
         <div className="col">
           <Groups groups={groups} staff={staff} />
           <Calculator />
-          <div className="card flush"><div className="card-head"><h3>Monthly targets · {now.toLocaleDateString("en-MY", { month: "long", year: "numeric" })}</h3></div>
+          <div className="card flush"><div className="card-head"><h3>Monthly targets · {now.toLocaleDateString(LOC, { month: "long", year: "numeric" })}</h3></div>
             <table className="t"><tbody>{staff.filter((s: any) => s.is_beautician).map((s: any) => (
               <tr key={s.id}><td className="b">{s.name}</td><td className="num"><input className="input" style={{ width: 130, textAlign: "right" }} defaultValue={targets.find((t: any) => t.staff === s.id)?.amount || ""} placeholder={CURRENCY.symbol}
                 onBlur={(e) => e.target.value && setTarget(s.id, e.target.value)} /></td></tr>

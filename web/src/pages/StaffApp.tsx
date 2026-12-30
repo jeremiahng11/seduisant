@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, Download, Users, CalendarDays, CalendarPlus, Camera, CheckCircle2, ChevronRight, Clock as ClockIcon, FileText, LayoutGrid, LogOut, Menu, Plane, QrCode, Receipt, ScanLine, ShoppingBag, XCircle } from "lucide-react";
-import { api, fmtMins, fmtTime, list } from "../api";
+import { api, fmtMins, fmtTime, list, LOC } from "../api";
 import { NewBooking } from "./Appointments";
 import { NewSale } from "./Sales";
 import { disablePush, enablePush, isAndroid, isIOS, pushState, resyncPush, standalone, type PushState } from "../push";
@@ -10,6 +10,7 @@ import { useAuth } from "../auth";
 import { ErrorText } from "../components/ui";
 import { QrScanner } from "../components/QrScanner";
 import { MyClockCode } from "./Mine";
+import { LangToggle } from "../i18n";
 
 /* Staff app (/staff): a phone-first home for staff — clock in / out, my day, leave, payslips. Installable on its own. */
 export function StaffShell() {
@@ -23,7 +24,8 @@ export function StaffShell() {
     <div style={{ minHeight: "100vh", background: "var(--cream, #FAF7F4)", paddingBottom: 76 }}>
       <div className="row" style={{ background: "#2B3238", color: "#fff", padding: "12px 16px", position: "sticky", top: 0, zIndex: 5 }}>
         <img src="/logo-white.png" alt="Séduisant" style={{ height: 26 }} />
-        <span className="grow small" style={{ textAlign: "right", color: "#D8B48A" }}>{me?.name}{me?.outlet_name ? ` · ${me.outlet_name}` : ""}</span>
+        <span className="grow small" style={{ textAlign: "right", color: "#D8B48A", marginRight: 8 }}>{me?.name}{me?.outlet_name ? ` · ${me.outlet_name}` : ""}</span>
+        <LangToggle dark />
         <button style={{ color: "#fff", background: "transparent", border: "1px solid rgba(255,255,255,.3)", borderRadius: 8, padding: "6px 8px", marginLeft: 10, cursor: "pointer" }} aria-label="Sign out" onClick={() => { logout?.(); location.href = "/staff/login"; }}><LogOut size={16} /></button>
       </div>
       <div style={{ maxWidth: 640, margin: "0 auto", padding: 14 }}><Outlet /></div>
@@ -242,7 +244,7 @@ export function StaffClock() {
         <div className="card-head"><h3>My last 14 days</h3></div>
         <table className="t"><thead><tr><th>Day</th><th>In</th><th>Out</th><th className="num">Hours</th><th /></tr></thead><tbody>
           {mine.history.map((h: any) => <tr key={h.date}>
-            <td className="small b">{new Date(h.date + "T00:00:00").toLocaleDateString("en-MY", { weekday: "short", day: "numeric", month: "short" })}</td>
+            <td className="small b">{new Date(h.date + "T00:00:00").toLocaleDateString(LOC, { weekday: "short", day: "numeric", month: "short" })}</td>
             <td>{h.first_in || "—"}</td><td>{h.last_out || (h.first_in ? (h.date < new Date().toLocaleDateString("en-CA") ? <span className="small" style={{ color: "#A4452C" }}>no clock-out</span> : <span className="small muted">still in</span>) : "—")}</td>
             <td className="num">{h.hours ?? ""}</td>
             <td className="small">{h.leave ? <span className="badge s-blue">{h.leave}</span> : h.flags.length ? h.flags.map((f: string) => <div key={f} style={{ color: f.includes("excused") ? "#6B747A" : "#A4452C" }}>{f.startsWith("Late") ? f.replace("Late", `Late ${fmtMins(h.late_min)}`) : f.replace("Left early", `Left ${fmtMins(h.early_min)} early`)}</div>) : h.first_in ? <span style={{ color: "#3E8E6A" }}>On time</span> : h.rostered ? <span style={{ color: "#A4452C" }}>Absent</span> : ""}

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Download, ShieldCheck } from "lucide-react";
-import { api, download, fmtDateTime, fmtTime, isoDate, list, rm } from "../api";
+import { api, download, fmtDateTime, fmtTime, isoDate, list, rm, LOC } from "../api";
 import { useAuth } from "../auth";
 
 import { Badge, ErrorText, Field, Kpi, matches, Modal, Page, SearchBox, Status } from "../components/ui";
@@ -206,7 +206,7 @@ export function ComingUp({ mine = false, title = "Coming up" }: { mine?: boolean
         const sameDay = new Date(a.start).toDateString() === new Date().toDateString();
         return (
           <Link key={a.id} to={calendar ? `/appointments?date=${a.start.slice(0, 10)}&open=${a.id}` : "/me/day"} className="up-row" style={{ color: "inherit", textDecoration: "none" }}>
-            <div className="up-time">{fmtTime(a.start)}<div className="up-in">{sameDay ? when : new Date(a.start).toLocaleDateString("en-MY", { weekday: "short" })}</div></div>
+            <div className="up-time">{fmtTime(a.start)}<div className="up-in">{sameDay ? when : new Date(a.start).toLocaleDateString(LOC, { weekday: "short" })}</div></div>
             <div className="grow"><b>{a.client_name}</b><div className="small muted">{a.items.map((i: any) => i.service_name).join(", ")} · {a.performer_name || a.therapist_name}</div></div>
             <Status s={a.status} />
           </Link>
@@ -386,7 +386,7 @@ export function ShiftEditor({ cell, outlet, onClose }: { cell: { staff: any; dat
     </Modal>
   );
   return (
-    <Modal title={`${cell.staff.name} · ${new Date(cell.date).toDateString()}`} onClose={onClose}>
+    <Modal title={`${cell.staff.name} · ${new Date(cell.date).toLocaleDateString(LOC, { weekday: "short", day: "numeric", month: "short", year: "numeric" })}`} onClose={onClose}>
       <div className="col">
         <div className="tabs">{[["WORK", "Working"], ["STAND_IN", "Stand-in"], ["OFF", "Off"]].map(([k, l]) => <button key={k} className={d.kind === k ? "on" : ""} onClick={() => setD({ ...d, kind: k })}>{l}</button>)}
           <button onClick={() => setLeave(true)}>Leave / MC…</button></div>

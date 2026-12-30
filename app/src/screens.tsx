@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Bell, BellOff, Check, Fingerprint, Share, Trash2, ChevronLeft, Clock, Download, FileText, Gift, Info, MapPin, Repeat, ShieldCheck, Sparkles, Store } from "lucide-react";
-import { api, download, fmtDate, fmtTime, initials, isoDate, list, PAYMENTS, rm } from "./api";
+import { api, download, fmtDate, fmtTime, initials, isoDate, list, PAYMENTS, rm, LOC } from "./api";
 import { useMe } from "./main";
 import { disablePush, enablePush, pushState, type PushState } from "./push";
 import { addPasskey, passkeySupported, platformAuthenticator, signInWithPasskey } from "./passkey";
+import { LangToggle } from "./i18n";
 
 /* Online payment: the gateway (Stripe) answers with a page to send the client to; the demo gateway pays at once. */
 async function startPayment(path: string, body: any = {}) {
@@ -59,7 +60,7 @@ export function Login() {
   };
   if (step === "intro") return (
     <div className="app"><div className="hero">
-      <img src="/logo-white.png" alt="Séduisant" style={{ height: 60, alignSelf: "flex-start" }} />
+      <div style={{ display: "flex", alignItems: "flex-start" }}><img src="/logo-white.png" alt="Séduisant" style={{ height: 60 }} /><span style={{ flex: 1 }} /><LangToggle dark /></div>
       <div style={{ marginTop: "auto" }}>
         <div className="h1" style={{ fontSize: 34, fontWeight: 500 }}>Beauty that fits your schedule.</div>
         <p style={{ marginTop: 12, color: "#EAD9C4", lineHeight: 1.55 }}>Book facials, body and wellness treatments at any Séduisant outlet. Pay securely and you're confirmed.</p>
@@ -265,7 +266,7 @@ export function Book() {
       {step === 3 && <>
         <div className="days">{days.map((d) => (
           <button key={d.toISOString()} className={`day ${day === isoDate(d) ? "on" : ""}`} onClick={() => { setDay(isoDate(d)); setSlot(null); }}>
-            <div className="small">{d.toLocaleDateString("en-MY", { weekday: "short" })}</div><div className="b">{d.getDate()}</div></button>
+            <div className="small">{d.toLocaleDateString(LOC, { weekday: "short" })}</div><div className="b">{d.getDate()}</div></button>
         ))}</div>
         <div className="note"><Info size={16} color="#8D571F" /><span>Same-day bookings aren't available in the app. Please call or WhatsApp the outlet.</span></div>
         {day && allStaff.length > 0 && <>
@@ -466,6 +467,7 @@ export function Me() {
       {notes.map((n: any) => <div key={n.id} className="card"><b className="small">{n.title}</b><div className="small muted">{n.body}</div></div>)}
       {!notes.length && <div className="card small muted">No notifications yet</div>}
       <details className="card"><summary className="b small" style={{ cursor: "pointer" }}>Change password</summary><div style={{ marginTop: 12 }}><ChangePassword /></div></details>
+      <div className="card" style={{ display: "flex", alignItems: "center" }}><b style={{ flex: 1 }}>Language</b><LangToggle /></div>
       <a className="small muted" style={{ textAlign: "center", display: "block" }} href="/privacy">Privacy Notice · Notis Privasi</a>
       <button className="cta2" onClick={() => { localStorage.clear(); setMe(null); }}>Sign out</button>
     </div>

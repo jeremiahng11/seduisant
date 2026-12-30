@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, FileText, ImagePlus, Plus, Send, Trash2 } from "lucide-react";
-import { CURRENCY, api, download, fmtDateTime, isoDate, list, rm } from "../api";
+import { CURRENCY, api, download, fmtDateTime, isoDate, list, rm, LOC } from "../api";
 import { useAuth } from "../auth";
 import { useProtected } from "../components/Layout";
 import { Avatar, Badge, Drawer, ErrorText, Field, matches, Modal, Page, SearchBox } from "../components/ui";
@@ -1019,7 +1019,7 @@ function PackageMoney({ bal, clientId, onChanged, compact }: { bal: any; clientI
         {edit && <button className="btn ghost sm" onClick={setPrice}>Set total price</button>}</div>}
       {m.old_order && m.price_source !== "old_order" && <div className="muted">Previous-system order {m.old_order.reference}: {rm(m.old_order.total)}{m.old_order.paid != null ? `, ${rm(m.old_order.paid)} paid` : ""} (may include other items)</div>}
       {!compact && m.payments.length > 0 && <div className="muted" style={{ marginTop: 2 }}>Paid here: {m.payments.map((x: any) =>
-        `${x.at ? new Date(x.at).toLocaleDateString("en-MY", { day: "numeric", month: "short", year: "numeric" }) : ""} ${rm(x.amount)}${x.method ? ` (${METHOD_NAME[x.method] || x.method})` : ""} · ${x.invoice}`).join("  ·  ")}</div>}
+        `${x.at ? new Date(x.at).toLocaleDateString(LOC, { day: "numeric", month: "short", year: "numeric" }) : ""} ${rm(x.amount)}${x.method ? ` (${METHOD_NAME[x.method] || x.method})` : ""} · ${x.invoice}`).join("  ·  ")}</div>}
     </div>
   );
 }
@@ -1108,7 +1108,7 @@ function ClientBills({ clientId }: { clientId: number }) {
       <table className="t"><thead><tr><th>Invoice</th><th className="num">Total</th><th className="num">Paid</th><th className="num">Balance</th><th /></tr></thead>
         <tbody>{live.map((i: any) => (<Fragment key={i.id}>
           <tr style={{ cursor: "pointer" }} onClick={() => setOpen(open === i.id ? null : i.id)}>
-            <td><b>{i.code}</b><div className="small muted">{new Date(i.created_at).toLocaleDateString("en-MY")} · {i.lines.map((l: any) => l.name).join(", ").slice(0, 60)}</div>
+            <td><b>{i.code}</b><div className="small muted">{new Date(i.created_at).toLocaleDateString(LOC)} · {i.lines.map((l: any) => l.name).join(", ").slice(0, 60)}</div>
               {i.refund_status && <Badge tone="red">{i.refund_status === "REFUNDED" ? "refunded" : "partly refunded"}</Badge>}</td>
             <td className="num">{rm(i.total)}</td><td className="num">{rm(i.paid_amount)}</td>
             <td className="num b" style={{ color: Number(i.balance) > 0 ? "#A4452C" : undefined }}>{i.status === "PAID" ? "—" : rm(i.balance)}</td>
