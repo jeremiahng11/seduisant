@@ -62,6 +62,8 @@ def test_monthly_statement_end_to_end(wendy, jb, svc, tess, manager):
          "credits": [{"staff_id": sp.pk, "share": 100}]}])
     sales.mark_paid(inv, "CARD", inv.total)
     Invoice.objects.filter(pk=inv.pk).update(paid_at=datetime(2026, 11, 10, 12, tzinfo=timezone.get_current_timezone()))
+    from sales.models import Payment
+    Payment.objects.filter(invoice=inv).update(at=datetime(2026, 11, 10, 12, tzinfo=timezone.get_current_timezone()))
     LeaveRequest.objects.create(staff=sp, leave_type=LeaveType.objects.get(code="MC"), starts=date(2026, 11, 5),
                                 ends=date(2026, 11, 6), days=2, status="APPROVED")
     st = compute_statement(sp, 2026, 11)
@@ -81,11 +83,38 @@ def test_refund_reduces_commissionable_sales(wendy, jb, svc, tess, manager):
          "credits": [{"staff_id": sp.pk, "share": 100}]}])
     sales.mark_paid(inv, "CARD", inv.total)
     Invoice.objects.filter(pk=inv.pk).update(paid_at=datetime(2026, 10, 3, 12, tzinfo=timezone.get_current_timezone()))
+    from sales.models import Payment, Refund
+    Payment.objects.filter(invoice=inv).update(at=datetime(2026, 10, 3, 12, tzinfo=timezone.get_current_timezone()))
     before = compute_statement(sp, 2026, 10, save=False)["monthly_sales"]
     from core import pins
     from core.crypto import decrypt
     code = decrypt(pins.ensure_pin(jb).pin_encrypted)
     sales.refund(inv, manager, lines=[{"line_id": inv.lines.first().pk, "amount": "100"}], method="WALLET",
                  reason="Partial goodwill", pin=code)
+    Refund.objects.filter(invoice=inv).update(at=datetime(2026, 10, 20, 12, tzinfo=timezone.get_current_timezone()))
     after = compute_statement(sp, 2026, 10, save=False)["monthly_sales"]
     assert before - after == D("100.00")
+
+
+@pytest.mark.django_db
+def test_commission_on_payments_received_only(wendy, jb, tess, manager):
+    """A RM3,000 package paid RM800 now: only RM800 counts this month; the rest counts when it's paid."""
+    from catalog.models import Package
+    from sales import services as sales
+    from sales.models import Payment
+    sp = wendy.staff_profile
+    pkg = Package.objects.filter(is_active=True, outlets=jb).first()
+    inv = sales.create_invoice(outlet=jb, client=tess.client, channel="POS", by=manager, lines=[
+        {"item_type": "PACKAGE", "item_id": pkg.pk, "qty": 1, "unit_price": str(pkg.max_price),
+         "credits": [{"staff_id": sp.pk, "share": 100}]}])
+    tz = timezone.get_current_timezone()
+    first = (inv.total * D("0.25")).quantize(D("0.01"))
+    sales.record_payment(inv, "CASH", first, by=manager)
+    Payment.objects.filter(invoice=inv).update(at=datetime(2026, 9, 5, 12, tzinfo=tz))
+    assert compute_statement(sp, 2026, 9, save=False)["monthly_sales"] == first
+    inv.refresh_from_db()
+    rest = inv.total - first
+    sales.record_payment(inv, "CARD", rest, by=manager)
+    Payment.objects.filter(invoice=inv, amount=rest).update(at=datetime(2026, 10, 2, 12, tzinfo=tz))
+    assert compute_statement(sp, 2026, 9, save=False)["monthly_sales"] == first
+    assert compute_statement(sp, 2026, 10, save=False)["monthly_sales"] == rest.quantize(D("0.01"))

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, FileText, ImagePlus, Plus, Send, Trash2 } from "lucide-react";
 import { CURRENCY, api, download, fmtDateTime, isoDate, list, rm } from "../api";
@@ -617,6 +617,42 @@ function Promos() {
   );
 }
 
+/* Client profile: her bills, what she has paid (every instalment) and the balance; take the next payment. */
+function ClientBills({ clientId }: { clientId: number }) {
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const { data = [] } = useQuery({ queryKey: ["client-bills", clientId], queryFn: () => list(`/invoices?client=${clientId}&limit=100`) });
+  const [open, setOpen] = useState<number | null>(null);
+  const [paying, setPaying] = useState<any>(null);
+  const live = data.filter((i: any) => i.status !== "VOID");
+  const owed = live.filter((i: any) => i.status === "UNPAID").reduce((a: number, i: any) => a + Number(i.balance), 0);
+  const paid = live.reduce((a: number, i: any) => a + Number(i.paid_amount || 0), 0);
+  if (!live.length) return null;
+  return (
+    <div className="col" style={{ marginBottom: 14 }}>
+      <h3 className="b" style={{ fontFamily: "Inter", margin: "14px 0 0" }}>Bills & payments</h3>
+      <div className="row small" style={{ gap: 18 }}><span>Paid <b>{rm(paid)}</b></span><span style={{ color: owed > 0 ? "#A4452C" : undefined }}>Balance <b>{rm(owed)}</b></span></div>
+      <table className="t"><thead><tr><th>Invoice</th><th className="num">Total</th><th className="num">Paid</th><th className="num">Balance</th><th /></tr></thead>
+        <tbody>{live.map((i: any) => (<Fragment key={i.id}>
+          <tr style={{ cursor: "pointer" }} onClick={() => setOpen(open === i.id ? null : i.id)}>
+            <td><b>{i.code}</b><div className="small muted">{new Date(i.created_at).toLocaleDateString("en-MY")} · {i.lines.map((l: any) => l.name).join(", ").slice(0, 60)}</div>
+              {i.refund_status && <Badge tone="red">{i.refund_status === "REFUNDED" ? "refunded" : "partly refunded"}</Badge>}</td>
+            <td className="num">{rm(i.total)}</td><td className="num">{rm(i.paid_amount)}</td>
+            <td className="num b" style={{ color: Number(i.balance) > 0 ? "#A4452C" : undefined }}>{i.status === "PAID" ? "—" : rm(i.balance)}</td>
+            <td className="num">{i.status === "UNPAID" && can("sales.pos") && <button className="btn sm p" onClick={(e) => { e.stopPropagation(); setPaying(i); }}>
+              {Number(i.paid_amount) > 0 ? "Record payment" : "Take payment"}</button>}</td></tr>
+          {open === i.id && <tr key={`${i.id}-p`}><td colSpan={5} style={{ background: "#FBF6F3" }}>
+            {i.payments?.length ? <table className="t"><tbody>{i.payments.map((p: any) => (
+              <tr key={p.id}><td className="small">{fmtDateTime(p.at)}</td><td className="small">{p.method}{p.ref && ` · ${p.ref}`}</td>
+                <td className="num small">{rm(p.amount)}</td><td className="num small muted">balance {rm(p.balance_after)}</td></tr>))}</tbody></table>
+              : <span className="small muted">No payments yet.</span>}
+          </td></tr>}
+        </Fragment>))}</tbody></table>
+      {paying && <PayModal inv={paying} onClose={() => { setPaying(null); qc.invalidateQueries({ queryKey: ["client-bills", clientId] }); qc.invalidateQueries({ queryKey: ["invoices"] }); qc.invalidateQueries({ queryKey: ["client", clientId] }); }} />}
+    </div>
+  );
+}
+
 /* ---------------- History carried over from the previous system ---------------- */
 function ClientHistory({ clientId }: { clientId: number }) {
   const [kind, setKind] = useState("");
@@ -741,6 +777,7 @@ export function Clients() {
             {canAssign && <> <button className="btn sm" onClick={() => setAssignFor([sel.id])}>{sel.consultant_name ? "Change" : "Assign"} consultant…</button></>}
             {sel.first_visit && <> · First visit {sel.first_visit}</>}{sel.source && <> · Found us via {sel.source}</>}
           </div>
+          <ClientBills clientId={sel.id} />
           <h3 className="b" style={{ fontFamily: "Inter" }}>Products waiting for collection</h3>
           <ErrorText error={err} />
           {sel.products_owed.length === 0 && <div className="small muted">Nothing waiting.</div>}
