@@ -18,6 +18,8 @@ def django_db_setup(django_db_setup, django_db_blocker):
 def _settings(settings):
     settings.CELERY_TASK_ALWAYS_EAGER = True
     settings.IMPORT_INLINE = True
+    # most older tests pay online with the mock provider; pay-at-outlet tests switch this off (fixture outlet_pay)
+    settings.SEDUISANT = {**settings.SEDUISANT, "ONLINE_PAYMENTS": True}
     settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     from django.core.cache import cache
     cache.clear()
@@ -111,3 +113,11 @@ def pay_at_booking(db):
     SystemSetting.objects.update_or_create(key="CLIENT_BOOK_OWNED_ONLY", defaults={"value": False})
     from django.core.cache import cache
     cache.delete("setting:CLIENT_BOOK_OWNED_ONLY")
+
+
+@pytest.fixture
+def outlet_pay(db):
+    from core.models import SystemSetting
+    SystemSetting.objects.update_or_create(key="ONLINE_PAYMENTS", defaults={"value": False})
+    from django.core.cache import cache
+    cache.delete("setting:ONLINE_PAYMENTS")

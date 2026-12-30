@@ -51,9 +51,25 @@ class InvoiceSerializer(serializers.ModelSerializer):
         model = Invoice
         fields = ["id", "code", "outlet", "outlet_name", "client", "client_name", "client_code", "appointment", "channel",
                   "status", "currency", "total", "refunded", "created_at", "paid_at", "due_date", "notes", "sent_at",
-                  "payment_method", "lines", "einvoice", "paid_online"]
+                  "payment_method", "lines", "einvoice", "paid_online", "paid_amount", "balance", "refund_status",
+                  "instalments_allowed"]
 
     paid_online = serializers.SerializerMethodField()
+    balance = serializers.SerializerMethodField()
+    refund_status = serializers.SerializerMethodField()
+    instalments_allowed = serializers.SerializerMethodField()
+
+    def get_balance(self, inv):
+        return str(inv.total - inv.paid_amount) if inv.status != Invoice.Status.VOID else "0.00"
+
+    def get_refund_status(self, inv):
+        if inv.refunded and inv.refunded >= inv.total:
+            return "REFUNDED"
+        return "PARTLY_REFUNDED" if inv.refunded else ""
+
+    def get_instalments_allowed(self, inv):
+        lines = list(inv.lines.all())
+        return bool(lines) and all(l.item_type == "PACKAGE" for l in lines)
 
     def get_paid_online(self, inv):
         return any(p.provider_ref.startswith("pi_") for p in inv.payments.all())
@@ -162,6 +178,9 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
         inv = self.get_object()
         if request.user.role != Role.CLIENT or inv.client is None or inv.client.user_id != request.user.pk:
             raise BusinessError("forbidden", "Only the client can pay this invoice online.", 403)
+        from core import conf
+        if not conf.get("ONLINE_PAYMENTS"):
+            raise BusinessError("pay_at_outlet", "Please pay at the outlet. Online payment isn't available yet.")
         if inv.status != Invoice.Status.UNPAID:
             raise BusinessError("not_payable", "This invoice can't be paid now." if inv.status != Invoice.Status.PAID
                                 else "This invoice is already paid.")
@@ -192,7 +211,7 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
     def pay(self, request, pk=None):
         inv = services.mark_paid(self.get_object(), request.data.get("method", "CARD"), request.data.get("amount"),
                                  request.data.get("ref", ""), by=request.user)
-        return Response(InvoiceSerializer(inv).data)
+        return Response(InvoiceSerializer(inv, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], permission_classes=[HasCap.of("refund.direct", "refund.with_pin")])
     def refund(self, request, pk=None):

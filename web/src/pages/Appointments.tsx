@@ -135,7 +135,10 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
       <ErrorText error={err} />
       <div className="col">
         {a.status === "CONFIRMED" && isToday && <button className="btn" onClick={() => act("Check in", () => api(`/appointments/${a.id}/checkin`, { body: {} }))}>Check in client</button>}
-        {a.status === "AWAITING_PAYMENT" && <button className="btn" onClick={() => act("Record payment", () => api(`/appointments/${a.id}/pay`, { body: { method: "CARD" } }))}>Record payment at counter</button>}
+        {(a.status === "AWAITING_PAYMENT" || (!a.paid_at && Number(a.amount_due) > 0 && !["CANCELLED", "RELEASED", "NO_SHOW"].includes(a.status))) && <>
+          <span className="small b" style={{ color: "#A4452C" }}>Unpaid · {rm(a.amount_due)} to pay at the outlet</span>
+          <button className="btn" onClick={() => act("Mark paid", () => api(`/appointments/${a.id}/pay`, { body: { method: "CARD" } }))}>Mark paid (card terminal)</button>
+          <button className="btn" onClick={() => act("Mark paid", () => api(`/appointments/${a.id}/pay`, { body: { method: "CASH" } }))}>Paid in cash</button></>}
         {["AWAITING_PAYMENT", "CONFIRMED"].includes(a.status) && (
           <>
             <Field label="Move to"><input type="datetime-local" className="input" value={newStart} onChange={(e) => setNewStart(e.target.value)} /></Field>

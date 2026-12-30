@@ -39,7 +39,10 @@ export function Pos() {
             <td>{i.client_name || "Walk-in"}{i.sent_at && <div className="small muted">sent {fmtDateTime(i.sent_at)}</div>}</td><td className="small">{i.outlet_name}</td>
             <td className="small">{i.lines.map((l: any) => <div key={l.id}>{l.qty}× {l.name} @ {rm(l.unit_price)}{Number(l.discount_percent) > 0 && <span className="muted"> ({Number(l.discount_percent)}% off {rm(l.list_price)})</span>} {l.price_status !== "OK" && <Badge tone={l.price_status === "NEEDS_APPROVAL" ? "amber" : "plum"}>{l.price_status.replace("_", " ").toLowerCase()}</Badge>}</div>)}</td>
             <td className="num b">{rm(i.total)}{Number(i.refunded) > 0 && <div className="small muted">refunded {rm(i.refunded)}</div>}</td>
-            <td><Badge tone={tone(i.status)}>{i.status === "UNPAID" ? "awaiting payment" : i.status === "VOID" ? "cancelled" : i.status.replace("_", " ").toLowerCase()}</Badge>
+            <td>{i.refund_status === "REFUNDED" ? <Badge tone="red">refunded</Badge> : i.refund_status === "PARTLY_REFUNDED" ? <Badge tone="amber">partly refunded</Badge>
+              : i.status === "UNPAID" && Number(i.paid_amount) > 0 ? <Badge tone="amber">partly paid</Badge>
+              : <Badge tone={tone(i.status)}>{i.status === "UNPAID" ? "awaiting payment" : i.status === "VOID" ? "cancelled" : i.status.replace("_", " ").toLowerCase()}</Badge>}
+              {i.status === "UNPAID" && Number(i.paid_amount) > 0 && <div className="small muted">paid {rm(i.paid_amount)} · balance {rm(i.balance)}</div>}
               {i.einvoice && <div className="small" style={{ marginTop: 4 }}>e-Invoice{i.einvoice.kind === "CONSOLIDATED" ? " (monthly)" : ""} <EStatus s={i.einvoice.status} /></div>}</td>
             <td><div className="row" style={{ gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
               <button className="btn sm" title="Download PDF" onClick={() => download(`/invoices/${i.id}/pdf`, `Seduisant_${i.code}.pdf`).catch(setErr)}><Download size={14} />PDF</button>
@@ -117,7 +120,7 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
       setInv(r);
     } catch (e) { setErr(e); }
   };
-  const pay = async () => { try { await api(`/invoices/${inv.id}/pay`, { body: { method: "CARD", amount: inv.total } }); onClose(); } catch (e) { setErr(e); } };
+  const [payNow, setPayNow] = useState(false);
   return (
     <Drawer title={isInv ? "New invoice" : "New sale"} onClose={onClose}>
       {!inv ? (
@@ -208,10 +211,11 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
               {inv.client && <button className="btn" disabled={sent} onClick={async () => { setErr(null); try { await api(`/invoices/${inv.id}/send`, { body: {} }); setSent(true); } catch (e) { setErr(e); } }}>
                 <Send size={15} />{sent ? "Sent to the client's app" : "Send to client's app"}</button>}
               <button className="btn" onClick={() => download(`/invoices/${inv.id}/pdf`, `Seduisant_${inv.code}.pdf`).catch(setErr)}><Download size={15} />Download PDF</button>
-              {can("sales.pos") && <button className={isInv ? "btn" : "btn p"} onClick={pay}>Take payment now {rm(inv.total)}</button>}
+              {can("sales.pos") && <button className={isInv ? "btn" : "btn p"} onClick={() => setPayNow(true)}>Take payment at the outlet terminal</button>}
               {isInv && <button className="btn p" onClick={onClose}>Done</button>}
             </>}
           <ErrorText error={err} />
+          {payNow && <PayModal inv={inv} onClose={() => { setPayNow(false); onClose(); }} />}
         </>
       )}
     </Drawer>
@@ -711,27 +715,37 @@ export function Clients() {
 }
 
 /* Record a payment at the counter: pick how the client paid. */
-const METHODS: [string, string][] = [["CASH", "Cash"], ["CARD", "Card"], ["DUITNOW", "DuitNow / transfer"], ["EWALLET", "E-wallet"], ["WALLET", "Client's Séduisant wallet"]];
-function PayModal({ inv, onClose }: { inv: any; onClose: () => void }) {
+const METHODS: [string, string][] = [["CARD", "Card (outlet terminal)"], ["CASH", "Cash"], ["DUITNOW", "DuitNow QR / transfer"], ["EWALLET", "E-wallet"], ["WALLET", "Client's Séduisant wallet"]];
+export function PayModal({ inv, onClose }: { inv: any; onClose: () => void }) {
   const [method, setMethod] = useState("CARD");
+  const balance = Number(inv.balance ?? inv.total);
+  const [amount, setAmount] = useState(balance.toFixed(2));
+  const [ref, setRef] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<any>(null);
+  const partial = Number(amount) < balance;
   const pay = async () => {
     setErr(null); setBusy(true);
-    try { await api(`/invoices/${inv.id}/pay`, { body: { method, amount: inv.total } }); onClose(); }
+    try { await api(`/invoices/${inv.id}/pay`, { body: { method, amount, ref } }); onClose(); }
     catch (e) { setErr(e); } finally { setBusy(false); }
   };
   return (
     <Modal title={`Take payment · ${inv.code}`} onClose={onClose}>
-      <div className="muted small">{inv.client_name || "Walk-in"} · amount due</div>
-      <div style={{ fontSize: 28, fontWeight: 600 }}>{rm(inv.total)}</div>
+      <div className="muted small">{inv.client_name || "Walk-in"} · {Number(inv.paid_amount) > 0 ? `paid ${rm(inv.paid_amount)} so far · balance` : "amount due"}</div>
+      <div style={{ fontSize: 28, fontWeight: 600 }}>{rm(balance)}</div>
+      {inv.instalments_allowed ? <Field label="Amount received (packages can be paid in instalments)">
+        <input className="input" type="number" step="0.01" min={0.01} max={balance} value={amount} onChange={(e) => setAmount(e.target.value)} style={{ width: 160 }} /></Field>
+        : <span className="small muted">Paid in full. Instalments are only for packages.</span>}
+      {partial && inv.instalments_allowed && <div className="note small">Instalment: sessions unlock in proportion to what's paid; free gifts are given once it's fully paid.</div>}
+      <Field label="Terminal / receipt ref (optional)"><input className="input" value={ref} onChange={(e) => setRef(e.target.value)} /></Field>
       <Field label="How did the client pay?">
         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
           {METHODS.map(([k, l]) => <button key={k} type="button" className={method === k ? "btn p" : "btn"} onClick={() => setMethod(k)}>{l}</button>)}
         </div>
       </Field>
       <ErrorText error={err} />
-      <button className="btn p" style={{ justifyContent: "center" }} disabled={busy} onClick={pay}>Record {rm(inv.total)} paid</button>
+      <button className="btn p" style={{ justifyContent: "center" }} disabled={busy || !(Number(amount) > 0) || Number(amount) > balance} onClick={pay}>
+        {partial ? `Record instalment of ${rm(amount)}` : `Record ${rm(amount)} paid`}</button>
     </Modal>
   );
 }

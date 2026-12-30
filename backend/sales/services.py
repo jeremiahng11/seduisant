@@ -194,40 +194,101 @@ def decide_price_override(req, by, approve):
     return req
 
 
+def _package_only(inv):
+    lines = list(inv.lines.all())
+    return bool(lines) and all(l.item_type == InvoiceLine.ItemType.PACKAGE for l in lines)
+
+
+def _issue_packages(inv, by):
+    """Package sessions for what has been paid so far. Paying in instalments unlocks sessions as the client pays;
+    the free treatments and gifts that come with a package are given once it is fully paid."""
+    import math
+    paid_all = inv.paid_amount >= inv.total
+    frac = (inv.paid_amount / inv.total) if inv.total else Decimal("1")
+    for line in inv.lines.filter(item_type=InvoiceLine.ItemType.PACKAGE).select_related("package__service"):
+        pkg = line.package
+        mains = list(PackageBalance.objects.select_for_update().filter(invoice_line=line, package=pkg, service=pkg.service,
+                                                                       note=""))
+        usable = pkg.sessions if paid_all else int(math.floor(pkg.sessions * frac + Decimal("0.000001")))
+        owing_each = (line.unit_price * (1 - frac)).quantize(Decimal("0.01")) if not paid_all else Decimal("0")
+        while len(mains) < line.qty:
+            bal = PackageBalance.objects.create(
+                client=inv.client, package=pkg, service=pkg.service, sessions_total=pkg.sessions, sessions_left=0,
+                sessions_locked=pkg.sessions, invoice_line=line, reference=inv.code,
+                expires=(timezone.localdate() + timedelta(days=pkg.validity_days)) if pkg.validity_days else None)
+            mains.append(bal)
+        for bal in mains:
+            issued = bal.sessions_total - bal.sessions_locked
+            unlock = max(min(usable - issued, bal.sessions_locked), 0)
+            if unlock:
+                bal.sessions_locked -= unlock
+                bal.sessions_left += unlock
+                SessionLedger.objects.create(balance=bal, delta=unlock, kind=SessionLedger.Kind.PURCHASE, by=by)
+            bal.client_owing = owing_each
+            bal.save(update_fields=["sessions_locked", "sessions_left", "client_owing"])
+        if paid_all and not PackageBalance.objects.filter(invoice_line=line).exclude(note="").exists():
+            exp = mains[0].expires if mains else None
+            for _ in range(line.qty):
+                for extra in pkg.extras.select_related("service", "product"):   # free treatments and gifts
+                    if extra.service_id:
+                        eb = PackageBalance.objects.create(
+                            client=inv.client, package=pkg, service=extra.service, sessions_total=extra.quantity,
+                            sessions_left=extra.quantity, note=f"Comes with {pkg.name}"[:120], reference=inv.code,
+                            expires=exp, invoice_line=line)
+                        SessionLedger.objects.create(balance=eb, delta=extra.quantity, kind=SessionLedger.Kind.PURCHASE,
+                                                     by=by)
+                    elif extra.product_id:
+                        from sales.models import ProductOwed
+                        ProductOwed.objects.create(client=inv.client, product=extra.product, outlet=inv.outlet,
+                                                   quantity=extra.quantity, value=extra.value * extra.quantity,
+                                                   reference=inv.code, sold_at=timezone.now(), invoice=inv)
+        if inv.appointment_id:      # a booking made with this invoice takes its session from the new package
+            from bookings.models import AppointmentItem
+            first = next((b for b in mains if b.sessions_left > 0), None)
+            if first:
+                AppointmentItem.objects.filter(appointment_id=inv.appointment_id, service=pkg.service,
+                                               package_balance__isnull=True, price=0).update(package_balance=first)
+
+
 @transaction.atomic
-def mark_paid(inv, method, amount, provider_ref="", by=None):
+def record_payment(inv, method, amount, provider_ref="", by=None):
+    """Money received for an invoice (at the outlet terminal, cash, DuitNow…). The full balance marks it paid;
+    a smaller amount is an instalment, which only package-only invoices allow."""
     inv = Invoice.objects.select_for_update().get(pk=inv.pk)
     if inv.status == Invoice.Status.NEEDS_APPROVAL:
         raise BusinessError("needs_approval", "A price on this invoice is waiting for management approval")
     if inv.status == Invoice.Status.PAID:
         return inv
-    if Decimal(str(amount)) != inv.total:
-        raise BusinessError("amount_mismatch", "Payment amount does not match the invoice total")
+    if inv.status == Invoice.Status.VOID:
+        raise BusinessError("cancelled", "This invoice was cancelled")
+    try:
+        amount = Decimal(str(amount)).quantize(Decimal("0.01"))
+    except Exception:
+        raise BusinessError("bad_amount", "Enter the amount received")
+    remaining = inv.total - inv.paid_amount
+    if amount <= 0:
+        raise BusinessError("bad_amount", "Enter the amount received")
+    if amount > remaining:
+        raise BusinessError("amount_mismatch", f"The balance to pay is {currency.fmt(remaining)}")
+    if amount < remaining and not _package_only(inv):
+        raise BusinessError("amount_mismatch", f"Pay the full {currency.fmt(remaining)}. Instalments are for packages only.")
     Payment.objects.create(invoice=inv, method=method, amount=amount, provider_ref=provider_ref)
-    inv.status, inv.paid_at, inv.payment_method = Invoice.Status.PAID, timezone.now(), str(method)[:20]
-    inv.save(update_fields=["status", "paid_at", "payment_method"])
-    # Packages bought become session balances for the client.
-    for line in inv.lines.filter(item_type=InvoiceLine.ItemType.PACKAGE).select_related("package"):
-        pkg = line.package
-        for _ in range(line.qty):
-            bal = PackageBalance.objects.create(
-                client=inv.client, package=pkg, service=pkg.service, sessions_total=pkg.sessions,
-                sessions_left=pkg.sessions,
-                expires=(timezone.localdate() + timedelta(days=pkg.validity_days)) if pkg.validity_days else None)
-            SessionLedger.objects.create(balance=bal, delta=pkg.sessions, kind=SessionLedger.Kind.PURCHASE, by=by)
-            for extra in pkg.extras.select_related("service", "product"):   # free treatments and gifts
-                if extra.service_id:
-                    eb = PackageBalance.objects.create(
-                        client=inv.client, package=pkg, service=extra.service, sessions_total=extra.quantity,
-                        sessions_left=extra.quantity, note=f"Comes with {pkg.name}"[:120], reference=inv.code,
-                        expires=bal.expires)
-                    SessionLedger.objects.create(balance=eb, delta=extra.quantity, kind=SessionLedger.Kind.PURCHASE,
-                                                 by=by)
-                elif extra.product_id:
-                    from sales.models import ProductOwed
-                    ProductOwed.objects.create(client=inv.client, product=extra.product, outlet=inv.outlet,
-                                               quantity=extra.quantity, value=extra.value * extra.quantity,
-                                               reference=inv.code, sold_at=timezone.now(), invoice=inv)
+    inv.paid_amount += amount
+    inv.payment_method = str(method)[:20]
+    if inv.paid_amount < inv.total:
+        inv.save(update_fields=["paid_amount", "payment_method"])
+        _issue_packages(inv, by)
+        audit.log("invoice.instalment", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
+                  after={"code": inv.code, "method": method, "amount": amount, "paid_so_far": inv.paid_amount,
+                         "balance": inv.total - inv.paid_amount, "ref": provider_ref})
+        if inv.client_id:
+            notify(inv.client.user, "invoice", "Instalment received",
+                   f"{currency.fmt(amount)} for {inv.code}. Balance {currency.fmt(inv.total - inv.paid_amount)}.",
+                   invoice=inv.pk)
+        return inv
+    inv.status, inv.paid_at = Invoice.Status.PAID, timezone.now()
+    inv.save(update_fields=["status", "paid_at", "paid_amount", "payment_method"])
+    _issue_packages(inv, by)
     if inv.channel == "APP" and inv.appointment_id is None and inv.client_id:
         _fulfil_app_shop(inv, by)
     else:
@@ -239,6 +300,11 @@ def mark_paid(inv, method, amount, provider_ref="", by=None):
     audit.log("invoice.paid", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "method": method, "amount": amount, "ref": provider_ref})
     return inv
+
+
+def mark_paid(inv, method, amount, provider_ref="", by=None):
+    """Pay what is left on the invoice in one go."""
+    return record_payment(inv, method, amount, provider_ref, by)
 
 
 def _fulfil_app_shop(inv, by):

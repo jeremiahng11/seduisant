@@ -132,6 +132,8 @@ class PackageBalance(models.Model):
     client_owing = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
                                        help_text="Part of this package the client hasn't paid yet")
     reference = models.CharField(max_length=40, blank=True, help_text="Sales order number")
+    invoice_line = models.ForeignKey("sales.InvoiceLine", null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="balances", help_text="The package sale this came from")
     note = models.CharField(max_length=120, blank=True, help_text="e.g. promotion it was sold under")
     sold_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

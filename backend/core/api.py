@@ -971,4 +971,6 @@ def config(request):
         audit.log("settings.currency", entity="SystemSetting", entity_id="CURRENCY",
                   before={"currency": old}, after={"currency": new})
     c = currency.info()
-    return Response({**c, "currencies": list(currency.CURRENCIES.values()), "timezone": settings.TIME_ZONE})
+    from core import conf
+    return Response({**c, "currencies": list(currency.CURRENCIES.values()), "timezone": settings.TIME_ZONE,
+                     "online_payments": bool(conf.get("ONLINE_PAYMENTS"))})
