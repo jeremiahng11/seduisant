@@ -483,3 +483,31 @@ def leave_reset(request):
         audit.log("leave.reset", actor=request.user, entity="LeaveEntitlement",
                   before={"entitlements": before}, after={"year": year, "staff": n, "all": bool(d.get("all"))})
     return Response({"staff": n, "year": year})
+
+
+@api_view(["GET"])
+@permission_classes([HasCap.of("hr.manage", "users.manage", "hr.approve_all")])
+def leave_template(request):
+    """Excel template of every staff member's leave entitlements for ?year= (default this year)."""
+    from django.http import HttpResponse
+    from workforce import leave_import
+    year = int(request.query_params.get("year") or timezone.localdate().year)
+    resp = HttpResponse(leave_import.template(year),
+                        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    resp["Content-Disposition"] = f'attachment; filename="leave-entitlements-{year}.xlsx"'
+    return resp
+
+
+@api_view(["POST"])
+@permission_classes([HasCap.of("hr.manage", "users.manage", "hr.approve_all")])
+def leave_import_view(request):
+    """Upload the filled template: file, year?, apply=0 (preview) / 1 (save). Each change is audited."""
+    from workforce import leave_import
+    f = request.FILES.get("file")
+    if not f:
+        raise BusinessError("file_required", "Choose the Excel file")
+    if f.size > 5 * 1024 * 1024:
+        raise BusinessError("too_big", "The file is over 5 MB")
+    year = int(request.data.get("year") or timezone.localdate().year)
+    return Response(leave_import.run(f.read(), year, request.user,
+                                     apply=str(request.data.get("apply", "0")).lower() in ("1", "true")))
