@@ -230,6 +230,12 @@ def mark_paid(inv, method, amount, provider_ref="", by=None):
                                                reference=inv.code, sold_at=timezone.now(), invoice=inv)
     if inv.channel == "APP" and inv.appointment_id is None and inv.client_id:
         _fulfil_app_shop(inv, by)
+    else:
+        # sold over the counter: the client takes the products home now, so they leave the outlet's stock
+        from catalog import stock
+        for line in inv.lines.filter(item_type=InvoiceLine.ItemType.PRODUCT).select_related("product", "combo"):
+            stock.move(line.product, inv.outlet, -line.units, stock.K.SALE, by, reference=inv.code, invoice=inv,
+                       log=False)
     audit.log("invoice.paid", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "method": method, "amount": amount, "ref": provider_ref})
     return inv

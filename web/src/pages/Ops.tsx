@@ -185,6 +185,8 @@ export function Audit() {
 
 /* ---------------- Outlets ---------------- */
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+export const REGIONS: Record<string, string> = { JB: "Johor Bahru", KL: "Kuala Lumpur / Klang Valley", PENANG: "Penang", SG: "Singapore", OTHER: "Other" };
+
 export function Outlets() {
   const qc = useQueryClient();
   const { can } = useAuth();
@@ -212,7 +214,7 @@ export function Outlets() {
               try { await api(`/outlets/${o.id}`, { method: "PATCH", body: { visible_in_app: v } }); qc.invalidateQueries({ queryKey: ["outlets"] }); } catch (e: any) { alert(e.message || e); }
             }} />{o.visible_in_app ? "Shown in the client app" : <b style={{ color: "#A4452C" }}>Hidden from the client app</b>}</label>}
             <div className="small muted">{o.address}</div>
-            <div className="small">{o.rooms.length} rooms · clock-in radius {o.geofence_m} m · {o.network_ips.length ? `${o.network_ips.length} outlet Wi-Fi IPs` : "Wi-Fi IP not set"}</div>
+            <div className="small">{o.region ? REGIONS[o.region] || o.region : <span style={{ color: "#A4452C" }}>Region not set</span>} · {o.rooms.length} rooms · clock-in radius {o.geofence_m} m · {o.network_ips.length ? `${o.network_ips.length} outlet Wi-Fi IPs` : "Wi-Fi IP not set"}</div>
             <div className="row"><button className="btn sm" onClick={() => setForm(o)}>Edit details</button><button className="btn sm" onClick={() => setEdit(o)}>Operating hours</button></div>
           </div>
         ))}
@@ -454,7 +456,7 @@ function OutletForm({ o, onClose, hq = true }: { o: any; onClose: () => void; hq
   const save = async () => {
     setErr(null);
     const body = hq ? { code: d.code, name: d.name, address: d.address, phone: d.phone, latitude: d.latitude || null, longitude: d.longitude || null,
-      geofence_m: Number(d.geofence_m) || 60, network_ips: String(d.network_ips).split(",").map((x) => x.trim()).filter(Boolean), is_active: d.is_active, visible_in_app: d.visible_in_app }
+      geofence_m: Number(d.geofence_m) || 60, network_ips: String(d.network_ips).split(",").map((x) => x.trim()).filter(Boolean), is_active: d.is_active, visible_in_app: d.visible_in_app, region: d.region || "" }
       : { address: d.address, phone: d.phone, latitude: d.latitude || null, longitude: d.longitude || null };
     try { if (o.id) await api(`/outlets/${o.id}`, { method: "PATCH", body }); else await api("/outlets", { body }); onClose(); } catch (e) { setErr(e); }
   };
@@ -463,6 +465,8 @@ function OutletForm({ o, onClose, hq = true }: { o: any; onClose: () => void; hq
       <div className="col">
         <div className="grid g2"><Field label="Code"><input className="input" value={d.code} onChange={f("code")} placeholder="JB" disabled={!hq} /></Field><Field label="Phone"><input className="input" value={d.phone} onChange={f("phone")} /></Field></div>
         <Field label="Name"><input className="input" value={d.name} onChange={f("name")} disabled={!hq} /></Field>
+        {hq && <Field label="Region (for regional reports)"><select className="input" value={d.region || ""} onChange={f("region")}>
+          <option value="">Not set</option>{Object.entries(REGIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>}
         <Field label="Address"><textarea className="input" rows={2} value={d.address} onChange={f("address")} /></Field>
         <div className="grid g3"><Field label="Latitude"><input className="input" value={d.latitude ?? ""} onChange={f("latitude")} /></Field><Field label="Longitude"><input className="input" value={d.longitude ?? ""} onChange={f("longitude")} /></Field>
           {hq && <Field label="Clock-in radius (m)"><input className="input" type="number" value={d.geofence_m} onChange={f("geofence_m")} /></Field>}</div>

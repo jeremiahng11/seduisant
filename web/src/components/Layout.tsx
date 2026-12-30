@@ -2,6 +2,7 @@ import { createContext, ReactNode, useContext, useEffect, useRef, useState } fro
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Boxes,
   BadgeCheck, Bell, Briefcase, CalendarDays, CalendarRange, ChartColumn, Clock, Fingerprint, History, KeyRound,
   ArrowLeftRight, CalendarClock, LayoutDashboard, LogOut, Percent, Upload, Plane, Receipt, ReceiptText, Settings2, ShieldCheck,
   Sparkles, Store, Tag, UserCog, Users, UsersRound, Wallet, FileCheck2 } from "lucide-react";
@@ -33,6 +34,7 @@ function useNav(): { label: string; items: Item[] }[] {
     ["/outlets", Store, can("outlets.manage") ? "Outlets" : "My Outlet", ["outlets.manage", "outlet.settings"]],
     ["/users", UserCog, "Users & Roles", ["users.manage"]],
     ["/access", ShieldCheck, "Access Control", ["users.manage"]],
+    ["/stock", Boxes, "Stock", ["stock.manage", "reports.outlet", "reports.group", "catalog.manage"]],
     ["/reports", ChartColumn, "Reports", ["reports.group", "reports.outlet"]],
     ["/audit", History, "Audit Trail", ["audit.all", "audit.outlet"]],
     ["/import", Upload, "Import Data", ["settings.manage"]],
