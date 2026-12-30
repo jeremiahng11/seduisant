@@ -16,8 +16,19 @@ def deliver_notification(notification_id):
     n = Notification.objects.select_related("user").filter(pk=notification_id).first()
     if n:
         d = n.data or {}
-        url = d.get("url") or (f"/bookings/{d['appointment']}" if d.get("appointment") and n.user.role == "CLIENT"
-                               else "/invoices" if n.kind in ("invoice", "refund") and n.user.role == "CLIENT" else "/")
+        if n.user.role == "CLIENT":
+            url = d.get("url") or (f"/bookings/{d['appointment']}" if d.get("appointment")
+                                   else "/invoices" if n.kind in ("invoice", "refund") else "/")
+        else:   # staff: open the staff app on the right tab (managers' booking alerts open the calendar)
+            staff_desk = n.user.has_cap("bookings.all") or n.user.has_cap("bookings.outlet")
+            url = d.get("url") or (
+                f"/appointments?date={d.get('date', '')}&open={d['appointment']}" if d.get("appointment") and staff_desk
+                else "/staff/day" if d.get("appointment") or n.kind.startswith("booking")
+                else "/staff" if n.kind in ("clock", "clock_blocked")
+                else "/staff/leave" if n.kind == "leave"
+                else "/staff/payslips" if n.kind == "payslip"
+                else "/approvals" if n.kind == "leave_request"
+                else "/staff")
         # Never put codes or security details on a lock screen: the full text stays inside the app.
         body = "Open Séduisant to see it." if n.kind in PRIVATE_KINDS else n.body
         sent = send_to_user(n.user, n.title, body, url=url, tag=n.kind, notification_id=n.pk)

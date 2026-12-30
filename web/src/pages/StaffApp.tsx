@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Users, CalendarDays, CalendarPlus, Camera, CheckCircle2, ChevronRight, Clock as ClockIcon, FileText, LayoutGrid, LogOut, Menu, Plane, QrCode, Receipt, ScanLine, ShoppingBag, XCircle } from "lucide-react";
+import { Bell, Download, Users, CalendarDays, CalendarPlus, Camera, CheckCircle2, ChevronRight, Clock as ClockIcon, FileText, LayoutGrid, LogOut, Menu, Plane, QrCode, Receipt, ScanLine, ShoppingBag, XCircle } from "lucide-react";
 import { api, fmtMins, fmtTime, list } from "../api";
 import { NewBooking } from "./Appointments";
 import { NewSale } from "./Sales";
+import { disablePush, enablePush, isAndroid, isIOS, pushState, resyncPush, standalone, type PushState } from "../push";
 import { useAuth } from "../auth";
 import { ErrorText } from "../components/ui";
 import { QrScanner } from "../components/QrScanner";
@@ -13,6 +14,7 @@ import { MyClockCode } from "./Mine";
 /* Staff app (/staff): a phone-first home for staff — clock in / out, my day, leave, payslips. Installable on its own. */
 export function StaffShell() {
   const { me, logout, can } = useAuth() as any;
+  useEffect(() => { resyncPush(); }, []);
   const tabs: [string, any, string][] = [["/staff", ClockIcon, "Clock"], ["/staff/today", CalendarDays, "Today"],
     ...(can("bookings.all", "bookings.outlet", "bookings.own") ? [["/staff/book", CalendarPlus, "Book"]] as [string, any, string][] : []),
     ...(can("sales.pos", "invoices.create") ? [["/staff/sell", ShoppingBag, "Sell"]] as [string, any, string][] : []),
@@ -94,6 +96,55 @@ export function StaffTeam() {
   );
 }
 
+/* Turn on notifications and install the app (steps for iPhone and Android). */
+let installEvt: any = null;
+if (typeof window !== "undefined") window.addEventListener("beforeinstallprompt", (e: any) => { e.preventDefault(); installEvt = e; });
+
+function AppSetup() {
+  const [st, setSt] = useState<PushState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [canInstall, setCanInstall] = useState(!!installEvt);
+  useEffect(() => { pushState().then(setSt); const t = setInterval(() => setCanInstall(!!installEvt), 1000); return () => clearInterval(t); }, []);
+  const on = async () => { setBusy(true); setMsg(""); try { const r = await enablePush(); setSt(r); if (r === "on") { await api("/me/push/test", { body: {} }).catch(() => {}); setMsg("Done — a test notification is on its way."); } } catch (e: any) { setMsg(e?.message || "Couldn't turn on notifications"); } finally { setBusy(false); } };
+  const off = async () => { setBusy(true); await disablePush(); setSt("off"); setBusy(false); setMsg("Notifications are off on this phone."); };
+  const installed = standalone();
+  const ios = isIOS(), android = isAndroid();
+  return (
+    <div className="col" style={{ gap: 10 }}>
+      <div className="card col" style={{ gap: 8 }}>
+        <div className="row"><Bell size={18} color="#8D571F" /><b className="grow">Notifications</b>
+          {st === "on" && <span className="badge s-green">On</span>}</div>
+        <span className="small muted">Get new bookings, clock-ins, leave answers and payslips on this phone, even when the app is closed.</span>
+        {st === "on" && <div className="row" style={{ gap: 8 }}><button className="btn" disabled={busy} onClick={() => api("/me/push/test", { body: {} }).then(() => setMsg("Test sent.")).catch((e: any) => setMsg(e?.message))}>Send a test</button>
+          <button className="btn ghost" disabled={busy} onClick={off}>Turn off</button></div>}
+        {st === "off" && <button className="btn p" disabled={busy} onClick={on}>{busy ? "Turning on…" : "Turn on notifications"}</button>}
+        {st === "ios-install" && <div className="note small">On iPhone, notifications work once the app is on your Home Screen (iOS 16.4 or newer). Follow the steps below, open <b>Séduisant Staff</b> from the Home Screen, then come back here.</div>}
+        {st === "blocked" && <div className="note small">Notifications are blocked for this app. {ios ? "iPhone: Settings → Notifications → Séduisant Staff → Allow Notifications." : "Android: tap the lock icon next to the address (or long-press the app icon → App info) → Notifications → Allow."} Then come back and tap Turn on.</div>}
+        {st === "unsupported" && <div className="note small">This browser can't show notifications. On Android use Chrome; on iPhone add the app to the Home Screen first.</div>}
+        {msg && <span className="small">{msg}</span>}
+      </div>
+      <div className="card col" style={{ gap: 8 }}>
+        <div className="row"><Download size={18} color="#8D571F" /><b className="grow">Install the staff app</b>{installed && <span className="badge s-green">Installed</span>}</div>
+        {installed ? <span className="small muted">You're using the installed app. It opens straight on Clock.</span> : <>
+          {canInstall && <button className="btn p" onClick={async () => { installEvt?.prompt(); await installEvt?.userChoice; installEvt = null; setCanInstall(false); }}>Install Séduisant Staff</button>}
+          {(ios || !android) && <div className="small"><b>iPhone / iPad (Safari)</b><ol style={{ margin: "4px 0 0 18px", padding: 0, lineHeight: 1.6 }}>
+            <li>Open <b>seduisant-admin.onrender.com/staff</b> in <b>Safari</b>.</li>
+            <li>Tap the <b>Share</b> button (square with an arrow up) at the bottom.</li>
+            <li>Scroll down and tap <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+            <li>Open <b>Séduisant Staff</b> from your Home Screen and sign in.</li>
+            <li>Go to <b>More → Turn on notifications</b> and tap <b>Allow</b>.</li></ol></div>}
+          {(android || !ios) && <div className="small"><b>Android (Chrome)</b><ol style={{ margin: "4px 0 0 18px", padding: 0, lineHeight: 1.6 }}>
+            <li>Open <b>seduisant-admin.onrender.com/staff</b> in <b>Chrome</b>.</li>
+            <li>Tap <b>Install</b> above, or the <b>⋮</b> menu → <b>Install app</b> (or <b>Add to Home screen</b>).</li>
+            <li>Open <b>Séduisant Staff</b> from your home screen or app drawer.</li>
+            <li>Go to <b>More → Turn on notifications</b> and tap <b>Allow</b>.</li></ol></div>}
+        </>}
+      </div>
+    </div>
+  );
+}
+
 /* More: leave, payslips, scanning staff (managers), the full console. */
 export function StaffMore() {
   const { can } = useAuth();
@@ -108,6 +159,7 @@ export function StaffMore() {
   ];
   return (
     <div className="col" style={{ gap: 8 }}>
+      <AppSetup />
       {rows.filter((r) => r[4]).map(([to, Icon, label, sub]) => (
         <Link key={to} to={to} className="card row" style={{ textDecoration: "none", color: "inherit" }}>
           <Icon color="#8D571F" size={20} /><div className="grow"><b>{label}</b><div className="small muted">{sub}</div></div><ChevronRight size={18} /></Link>))}

@@ -35,7 +35,8 @@ def unsubscribe(request):
 
 @api_view(["POST"])
 def test_push(request):
-    sent = push.send_to_user(request.user, "Notifications are on", "This is how Séduisant will reach you.", url="/me", tag="test")
+    sent = push.send_to_user(request.user, "Notifications are on", "This is how Séduisant will reach you.",
+                             url="/me" if request.user.role == "CLIENT" else "/staff", tag="test")
     if not sent:
         raise BusinessError("push_failed", "Couldn't reach this phone. Turn notifications off and on again.")
     return Response({"sent": sent})
