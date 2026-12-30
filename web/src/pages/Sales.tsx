@@ -161,7 +161,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const { data: found = [] } = useQuery({ queryKey: ["clients", q], enabled: q.length > 1, queryFn: () => list(`/clients?q=${encodeURIComponent(q)}&limit=6`) });
   // every treatment, product and package (searched as you type; not limited to a first page)
   const [iq, setIq] = useState("");
-  const [kind, setKind] = useState<"" | "SERVICE" | "PRODUCT" | "PACKAGE">("");
+  const [kind, setKind] = useState<"" | "SERVICE" | "PRODUCT" | "PACKAGE" | "SET">("");
   const enc = encodeURIComponent(iq.trim());
   const search = (path: string, t: string) => ({ queryKey: ["pick", t, enc], enabled: iq.trim().length >= 2 && (!kind || kind === t),
     queryFn: () => list(`/${path}?is_active=true&limit=25&q=${enc}`).then((r: any[]) => r.map((x) => ({ ...x, t }))) });
@@ -170,17 +170,21 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const { data: packages = [] } = useQuery(search("packages", "PACKAGE"));
   const { data: promos = [] } = useQuery({ queryKey: ["promos"], queryFn: () => list("/promos").catch(() => []) });
   const { data: staff = [] } = useQuery({ queryKey: ["staff", outlet], queryFn: () => list(`/staff?limit=200${outlet ? `&outlet=${outlet}` : ""}`) });
-  const items = [...services, ...packages, ...products];
-  const KIND_LABEL: Record<string, string> = { SERVICE: "Treatment", PRODUCT: "Product", PACKAGE: "Package" };
+  const { data: sets = [] } = useQuery({ queryKey: ["live-sets", outlet], enabled: !!outlet,
+    queryFn: () => api(`/product-sets?live=1&outlet=${outlet}`).catch(() => []) });
+  const setHits = (!kind || kind === "SET") && iq.trim().length >= 2 ? sets.filter((x: any) => matches({ n: x.name, p: x.products.map((p: any) => `${p.name} ${p.sku}`).join(" ") }, iq.trim()))
+    .map((x: any) => ({ ...x, t: "SET", sku: `${x.products.length} products`, max_price: x.price, normal_price: x.price, min_price: x.price })) : [];
+  const items = [...setHits, ...services, ...packages, ...products];
+  const KIND_LABEL: Record<string, string> = { SERVICE: "Treatment", PRODUCT: "Product", PACKAGE: "Package", SET: "Set promo" };
   const needsClient = (isInv || lines.some((l) => l.it.t === "PACKAGE")) && !client;
   const addCustom = () => setLines([...lines, { it: { t: "CUSTOM", name: "Other charge", min_price: 0, max_price: 1e9, normal_price: 0 }, price: "", qty: 1, promo: "", staff: "", reason: "", description: "" }]);
   const discMode = me?.pricing_rule !== "RANGE";
   const canExceed = can("pricing.approve");
   const comboOf = (l: any) => (l.combo ? (l.it.combos || []).find((c: any) => String(c.id) === String(l.combo)) : null);
   const combosFor = (it: any) => (it.combos || []).filter((c: any) => !c.outlets?.length || c.outlets.includes(Number(outlet)));
-  const isDisc = (l: any) => discMode && l.it.t !== "CUSTOM" && !l.promo && !l.combo;
+  const isDisc = (l: any) => discMode && l.it.t !== "CUSTOM" && l.it.t !== "SET" && !l.promo && !l.combo;
   const capOf = (l: any) => Number(l.it.discount_cap ?? 0);
-  const linePrice = (l: any) => l.combo ? Number(comboOf(l)?.price || 0) : isDisc(l) ? Math.round(Number(l.it.max_price) * (100 - Number(l.disc || 0))) / 100 : Number(l.price || 0);
+  const linePrice = (l: any) => l.it.t === "SET" ? Number(l.it.price) : l.combo ? Number(comboOf(l)?.price || 0) : isDisc(l) ? Math.round(Number(l.it.max_price) * (100 - Number(l.disc || 0))) / 100 : Number(l.price || 0);
   const overCap = (l: any) => isDisc(l) && Number(l.disc || 0) > capOf(l);
   const badDisc = (l: any) => isDisc(l) && (Number(l.disc || 0) < 0 || Number(l.disc || 0) >= 100 || (overCap(l) && !canExceed));
   const add = (it: any) => {
@@ -195,7 +199,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
       const booking = bk.on && client ? { therapist: Number(bk.therapist), start: isoAt(bk.date, bk.sh, bk.sm), end: isoAt(bk.date, bk.eh, bk.em) } : undefined;
       const go = (pin?: string) => api("/invoices", { body: { outlet, client: client?.id, due_date: isInv ? due : undefined, notes,
         appointment: forBooking?.id,
-        booking: booking ? { ...booking, pin } : undefined, lines: lines.map((l) => (l.it.t === "CUSTOM"
+        booking: booking ? { ...booking, pin } : undefined, lines: lines.map((l) => (l.it.t === "SET" ? { item_type: "SET", item_id: l.it.id, qty: l.qty, credits: creditsBody(l) } : l.it.t === "CUSTOM"
         ? { item_type: "CUSTOM", description: l.description, unit_price: l.price, qty: l.qty }
         : l.combo ? { item_type: l.it.t, item_id: l.it.id, qty: l.qty, combo_id: Number(l.combo),
           credits: creditsBody(l) }
@@ -239,7 +243,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
             <div className="row" style={{ gap: 6 }}>
               <input className="input grow" placeholder="Type a name or code, e.g. facial, FC-034" value={iq} onChange={(e) => setIq(e.target.value)} />
               <select className="input" style={{ width: 130 }} value={kind} onChange={(e) => setKind(e.target.value as any)}>
-                <option value="">Everything</option><option value="SERVICE">Treatments</option><option value="PRODUCT">Products</option><option value="PACKAGE">Packages</option></select>
+                <option value="">Everything</option><option value="SERVICE">Treatments</option><option value="PRODUCT">Products</option><option value="PACKAGE">Packages</option><option value="SET">Set promos</option></select>
             </div>
             {iq.trim().length >= 2 && (
               <div className="card flush" style={{ maxHeight: 260, overflowY: "auto", marginTop: 6 }}>
@@ -254,6 +258,14 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
           </Field>
           {isInv && can("pricing.approve") && <button className="btn sm" style={{ alignSelf: "flex-start" }} onClick={addCustom}><Plus size={14} />Other charge</button>}
           {lines.map((l, i) => {
+            if (l.it.t === "SET") return (
+              <div key={i} className="card col" style={{ gap: 8 }}>
+                <div className="row"><b className="grow">{l.it.name} <span className="badge s-bronze">Set promo</span></b><button className="btn sm" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={14} /></button></div>
+                <div className="small muted">{l.it.products.map((p: any) => `${p.qty > 1 ? `${p.qty}× ` : ""}${p.name}`).join(" + ")} · set price {rm(l.it.price)} (worth {rm(l.it.worth)}) — fixed, no extra discount.</div>
+                <div className="row"><Field label="How many sets"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 90 }} /></Field>
+                  <Field label={`Client pays (${CURRENCY.symbol})`}><input className="input" readOnly value={(Number(l.it.price) * l.qty).toFixed(2)} style={{ width: 110 }} /></Field></div>
+                <CreditSplit l={l} staff={staff} amount={Number(l.it.price) * l.qty} client={client} onChange={(c) => upd(i, "credits", c)} />
+              </div>);
             if (l.it.t === "CUSTOM") return (
               <div key={i} className="card col" style={{ gap: 8 }}>
                 <div className="row"><b className="grow">Other charge</b><button className="btn sm" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={14} /></button></div>
@@ -287,8 +299,13 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
                   <Field label="Qty"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 70 }} /></Field>
                 </div>
                 <CreditSplit l={l} staff={staff} amount={linePrice(l) * l.qty} client={client} onChange={(c) => upd(i, "credits", c)} />
-                <Field label="Promotion"><select className="input" value={l.promo} onChange={(e) => upd(i, "promo", e.target.value)}>
-                  <option value="">None</option>{promos.filter((p: any) => p.live).map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
+                <Field label="Promotion"><select className="input" value={l.promo} onChange={(e) => {
+                  const pr = promos.find((p: any) => String(p.id) === e.target.value);
+                  const f = ({ SERVICE: "service", PACKAGE: "package", PRODUCT: "product" } as any)[l.it.t];
+                  const hit = pr?.items.find((x: any) => x[f] === l.it.id);
+                  setLines(lines.map((x, j) => (j === i ? { ...x, promo: e.target.value, ...(hit ? { price: hit.promo_price, priceTouched: true } : {}) } : x)));
+                }}>
+                  <option value="">None</option>{promos.filter((p: any) => p.live && p.items.some((x: any) => x[({ SERVICE: "service", PACKAGE: "package", PRODUCT: "product" } as any)[l.it.t]] === l.it.id)).map((p: any) => <option key={p.id} value={p.id}>{p.name} · {rm(p.items.find((x: any) => x[({ SERVICE: "service", PACKAGE: "package", PRODUCT: "product" } as any)[l.it.t]] === l.it.id)?.promo_price)}</option>)}</select></Field>
                 {above && <div className="error">Above the maximum price.</div>}</>}
                 {overCap(l) && (canExceed ? <div className="note warn small">More than the {capOf(l)}% limit — allowed for management and recorded.</div>
                   : <div className="error">{capOf(l) > 0 ? <>The most you can give on this item is {capOf(l)}% off ({rm(Math.round(Number(l.it.max_price) * (100 - capOf(l))) / 100)}).</> : <>No discount is allowed on this item — it sells at {rm(l.it.max_price)}.</>}</div>)}
@@ -385,12 +402,14 @@ export function Pricing() {
         {can("catalog.manage") && <><button className={tab === "services" ? "on" : ""} onClick={() => setTab("services")}>Services</button>
           <button className={tab === "products" ? "on" : ""} onClick={() => setTab("products")}>Products</button>
           <button className={tab === "packages" ? "on" : ""} onClick={() => setTab("packages")}>Packages</button>
-          <button className={tab === "combos" ? "on" : ""} onClick={() => setTab("combos")}>Combo prices</button></>}
+          <button className={tab === "combos" ? "on" : ""} onClick={() => setTab("combos")}>Combo prices</button>
+          <button className={tab === "sets" ? "on" : ""} onClick={() => setTab("sets")}>Set promos</button></>}
         {can("pricing.approve") && <button className={tab === "approvals" ? "on" : ""} onClick={() => setTab("approvals")}>Below-minimum approvals</button>}
         {can("promo.manage") && <button className={tab === "promos" ? "on" : ""} onClick={() => setTab("promos")}>Promotions</button>}
       </div>
       {["services", "products", "packages"].includes(tab) && <PriceTable kind={tab} />}
       {tab === "combos" && <Combos />}
+      {tab === "sets" && <ProductSets />}
       {tab === "approvals" && <Approvals />}
       {tab === "promos" && <Promos />}
     </Page>
@@ -678,18 +697,152 @@ function Approvals() {
   );
 }
 
+/* Search treatments, packages and products by name or code (shared by the promotion and set editors). */
+function ItemPicker({ kinds, onPick, placeholder }: { kinds: ("SERVICE" | "PACKAGE" | "PRODUCT")[]; onPick: (it: any) => void; placeholder?: string }) {
+  const [q, setQ] = useState("");
+  const enc = encodeURIComponent(q.trim());
+  const on = q.trim().length >= 2;
+  const path: Record<string, string> = { SERVICE: "services", PACKAGE: "packages", PRODUCT: "products" };
+  const res = kinds.map((k) => useQuery({ queryKey: ["ipick", k, enc], enabled: on, // eslint-disable-line react-hooks/rules-of-hooks
+    queryFn: () => list(`/${path[k]}?is_active=true&limit=15&q=${enc}`).then((r: any[]) => r.map((x) => ({ ...x, t: k }))) }).data || []).flat();
+  return (
+    <div className="col" style={{ gap: 4 }}>
+      <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder={placeholder || "Type a name or code"} />
+      {on && <div className="col" style={{ gap: 2, maxHeight: 200, overflow: "auto" }}>{res.map((it: any) => (
+        <button key={it.t + it.id} type="button" className="btn ghost sm" style={{ justifyContent: "flex-start" }} onClick={() => { onPick(it); setQ(""); }}>
+          <span className="muted small" style={{ width: 70 }}>{({ SERVICE: "Treatment", PACKAGE: "Package", PRODUCT: "Product" } as any)[it.t]}</span>{it.name} <span className="muted small">{it.sku} · {rm(it.max_price)}</span></button>))}
+        {!res.length && <span className="small muted">Nothing found</span>}</div>}
+    </div>
+  );
+}
+
+function OutletPick({ value, onChange }: { value: number[]; onChange: (v: number[]) => void }) {
+  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
+  return (
+    <div className="row wrap" style={{ gap: 6 }}>{outlets.map((o: any) => (
+      <label key={o.id} className="row small" style={{ gap: 4 }}><input type="checkbox" checked={value.includes(o.id)} onChange={(e) => onChange(e.target.checked ? [...value, o.id] : value.filter((x) => x !== o.id))} />{o.name}</label>))}
+      <span className="small muted">{value.length ? "" : "None ticked = every outlet"}</span></div>
+  );
+}
+
 function Promos() {
   const qc = useQueryClient();
+  const { can } = useAuth();
   const { data = [] } = useQuery({ queryKey: ["promos"], queryFn: () => list("/promos") });
-  const auth = async (id: number) => { await api(`/promos/${id}/authorise`, { body: {} }); qc.invalidateQueries({ queryKey: ["promos"] }); };
+  const [err, setErr] = useState<any>(null);
+  const run = async (fn: () => Promise<any>) => { setErr(null); try { await fn(); qc.invalidateQueries({ queryKey: ["promos"] }); return true; } catch (e) { setErr(e); return false; } };
   const [find, setFind] = useState("");
+  const today = isoDate(new Date());
+  const blank = { name: "", starts: today, ends: today, outlets: [] as number[], items: [] as any[] };
+  const [form, setForm] = useState<any>(null);
+  const field: Record<string, string> = { SERVICE: "service", PACKAGE: "package", PRODUCT: "product" };
+  const save = async () => {
+    const body = { name: form.name, starts: form.starts, ends: form.ends, outlets: form.outlets,
+      items: form.items.map((i: any) => ({ [field[i.kind]]: i.id, promo_price: i.promo_price })) };
+    if (await run(() => form.id ? api(`/promos/${form.id}`, { method: "PATCH", body }) : api("/promos", { body }))) setForm(null);
+  };
+  const edit = (p: any) => setForm({ id: p.id, name: p.name, starts: p.starts, ends: p.ends, outlets: p.outlets,
+    items: p.items.map((i: any) => ({ kind: i.kind, id: i.service || i.package || i.product, name: i.name, max_price: i.max_price, promo_price: i.promo_price })) });
   return (
-    <div className="col">{data.length > 4 && <SearchBox value={find} onChange={setFind} placeholder="Search promotions" />}
-    <div className="grid g2">{data.filter((p: any) => matches(p, find)).map((p: any) => (
-      <div key={p.id} className="card col"><div className="row"><b className="grow">{p.name}</b><Badge tone={p.live ? "green" : "amber"}>{p.live ? "Live" : p.authorised_by ? "Scheduled" : "Not authorised"}</Badge></div>
-        <div className="small muted">{p.starts} → {p.ends} · {p.items.length} item(s) · promo price {p.items.map((i: any) => rm(i.promo_price)).join(", ")}</div>
-        {!p.authorised_by && <button className="btn sm p" style={{ alignSelf: "flex-start" }} onClick={() => auth(p.id)}>Authorise campaign</button>}</div>
-    ))}</div></div>
+    <div className="col">
+      <ErrorText error={err} />
+      {can("promo.manage") && !form && <button className="btn p" style={{ alignSelf: "flex-start" }} onClick={() => setForm(blank)}><Plus size={15} /> New promotion</button>}
+      {form && <div className="card col" style={{ gap: 10 }}>
+        <b>{form.id ? "Edit promotion" : "New promotion"}</b>
+        <div className="row wrap" style={{ gap: 10, alignItems: "flex-end" }}>
+          <Field label="Name"><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. CNY special" style={{ width: 260 }} /></Field>
+          <Field label="Starts"><input className="input" type="date" value={form.starts} onChange={(e) => setForm({ ...form, starts: e.target.value })} /></Field>
+          <Field label="Ends"><input className="input" type="date" value={form.ends} min={form.starts} onChange={(e) => setForm({ ...form, ends: e.target.value })} /></Field>
+        </div>
+        <Field label="Outlets"><OutletPick value={form.outlets} onChange={(v) => setForm({ ...form, outlets: v })} /></Field>
+        <Field label="Items and their promotional price">
+          <div className="col" style={{ gap: 6 }}>
+            {form.items.map((i: any, k: number) => (
+              <div key={k} className="row" style={{ gap: 8 }}><span className="grow">{i.name} <span className="small muted">normally {rm(i.max_price)}</span></span>
+                <input className="input" type="number" step="0.01" min={0.01} value={i.promo_price} placeholder="Promo price" style={{ width: 120 }}
+                  onChange={(e) => setForm({ ...form, items: form.items.map((x: any, j: number) => (j === k ? { ...x, promo_price: e.target.value } : x)) })} />
+                <button type="button" className="btn ghost sm" onClick={() => setForm({ ...form, items: form.items.filter((_: any, j: number) => j !== k) })}><Trash2 size={13} /></button></div>))}
+            <ItemPicker kinds={["SERVICE", "PACKAGE", "PRODUCT"]} placeholder="Add a treatment, package or product…"
+              onPick={(it) => !form.items.some((x: any) => x.kind === it.t && x.id === it.id) && setForm({ ...form, items: [...form.items, { kind: it.t, id: it.id, name: it.name, max_price: it.max_price, promo_price: "" }] })} />
+          </div></Field>
+        <div className="row" style={{ gap: 8 }}>
+          <button className="btn p" disabled={!form.name.trim() || !form.items.length || form.items.some((i: any) => !(Number(i.promo_price) > 0))} onClick={save}>Save promotion</button>
+          <button className="btn ghost" onClick={() => setForm(null)}>Cancel</button></div>
+        <span className="small muted">After saving, it must be authorised before staff can use it (editing it later needs authorising again). On an invoice staff pick the promotion on the item and the promo price is filled in.</span>
+      </div>}
+      {data.length > 4 && <SearchBox value={find} onChange={setFind} placeholder="Search promotions" />}
+      {!data.length && !form && <div className="card muted">No promotions yet.</div>}
+      <div className="grid g2">{data.filter((p: any) => matches(p, find)).map((p: any) => (
+        <div key={p.id} className="card col" style={{ opacity: p.is_active ? 1 : 0.55 }}><div className="row"><b className="grow">{p.name}</b><Badge tone={p.live ? "green" : !p.is_active ? "grey" : "amber"}>{p.live ? "Live" : !p.is_active ? "Switched off" : p.authorised_by ? "Scheduled" : "Not authorised"}</Badge></div>
+          <div className="small muted">{p.starts} → {p.ends}</div>
+          <div className="small">{p.items.map((i: any) => `${i.name} ${rm(i.promo_price)}`).join(" · ")}</div>
+          {can("promo.manage") && <div className="row" style={{ gap: 6 }}>
+            {!p.authorised_by && p.is_active && <button className="btn sm p" onClick={() => run(() => api(`/promos/${p.id}/authorise`, { body: {} }))}>Authorise campaign</button>}
+            <button className="btn sm" onClick={() => edit(p)}>Edit</button>
+            {p.is_active ? <button className="btn sm ghost" onClick={() => confirm(`Remove ${p.name}? (Switched off if it was already used on invoices.)`) && run(() => api(`/promos/${p.id}`, { method: "DELETE" }))}>Remove</button>
+              : <button className="btn sm ghost" onClick={() => run(() => api(`/promos/${p.id}`, { method: "PATCH", body: { is_active: true } }))}>Switch on</button>}</div>}
+        </div>
+      ))}</div></div>
+  );
+}
+
+/* Set promos: several different products at one price, e.g. A + B = RM 298, A + B + C + D = RM 488. */
+function ProductSets() {
+  const qc = useQueryClient();
+  const { data = [] } = useQuery({ queryKey: ["product-sets"], queryFn: () => api("/product-sets") });
+  const [err, setErr] = useState<any>(null);
+  const [form, setForm] = useState<any>(null);
+  const [find, setFind] = useState("");
+  const run = async (fn: () => Promise<any>) => { setErr(null); try { await fn(); qc.invalidateQueries({ queryKey: ["product-sets"] }); return true; } catch (e) { setErr(e); return false; } };
+  const worth = form ? form.items.reduce((a: number, i: any) => a + Number(i.max_price) * (Number(i.qty) || 1), 0) : 0;
+  const save = async () => {
+    const body = { name: form.name.trim() || form.items.map((i: any) => i.name).join(" + ").slice(0, 120), price: form.price, starts: form.starts || null, ends: form.ends || null, outlets: form.outlets,
+      show_in_app: form.show_in_app, items: form.items.map((i: any) => ({ product: i.product, qty: Number(i.qty) || 1 })) };
+    if (await run(() => form.id ? api(`/product-sets/${form.id}`, { method: "PATCH", body }) : api("/product-sets", { body }))) setForm(null);
+  };
+  return (
+    <div className="col">
+      <ErrorText error={err} />
+      {!form && <button className="btn p" style={{ alignSelf: "flex-start" }} onClick={() => setForm({ name: "", price: "", starts: "", ends: "", outlets: [], show_in_app: false, items: [] })}><Plus size={15} /> New set promo</button>}
+      {form && <div className="card col" style={{ gap: 10 }}>
+        <b>{form.id ? "Edit set promo" : "New set promo"}</b>
+        <Field label="Products in the set">
+          <div className="col" style={{ gap: 6 }}>
+            {form.items.map((i: any, k: number) => (
+              <div key={k} className="row" style={{ gap: 8 }}><span className="grow">{i.name} <span className="small muted">{rm(i.max_price)} each</span></span>
+                <span className="small">Qty</span><input className="input" type="number" min={1} value={i.qty} style={{ width: 70 }}
+                  onChange={(e) => setForm({ ...form, items: form.items.map((x: any, j: number) => (j === k ? { ...x, qty: e.target.value } : x)) })} />
+                <button type="button" className="btn ghost sm" onClick={() => setForm({ ...form, items: form.items.filter((_: any, j: number) => j !== k) })}><Trash2 size={13} /></button></div>))}
+            <ItemPicker kinds={["PRODUCT"]} placeholder="Add a product…" onPick={(it) => !form.items.some((x: any) => x.product === it.id) && setForm({ ...form, items: [...form.items, { product: it.id, name: it.name, max_price: it.max_price, qty: 1 }] })} />
+          </div></Field>
+        <div className="row wrap" style={{ gap: 10, alignItems: "flex-end" }}>
+          <Field label="Set price (RM)"><input className="input" type="number" step="0.01" min={0.01} value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} style={{ width: 130 }} /></Field>
+          <Field label="Name"><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={form.items.map((i: any) => i.name).join(" + ").slice(0, 60) || "e.g. Glow set"} style={{ width: 280 }} /></Field>
+          <Field label="Starts (optional)"><input className="input" type="date" value={form.starts || ""} onChange={(e) => setForm({ ...form, starts: e.target.value })} /></Field>
+          <Field label="Ends (optional)"><input className="input" type="date" value={form.ends || ""} onChange={(e) => setForm({ ...form, ends: e.target.value })} /></Field>
+        </div>
+        {form.items.length > 0 && <span className="small muted">Bought separately: {rm(worth)}{Number(form.price) > 0 && worth > Number(form.price) ? ` · client saves ${rm(worth - Number(form.price))}` : ""}</span>}
+        <Field label="Outlets"><OutletPick value={form.outlets} onChange={(v) => setForm({ ...form, outlets: v })} /></Field>
+        <label className="row small"><input type="checkbox" checked={form.show_in_app} onChange={(e) => setForm({ ...form, show_in_app: e.target.checked })} /> Show in the client app</label>
+        <div className="row" style={{ gap: 8 }}>
+          <button className="btn p" disabled={form.items.reduce((a: number, i: any) => a + (Number(i.qty) || 1), 0) < 2 || !(Number(form.price) > 0)} onClick={() => save()}>Save set</button>
+          <button className="btn ghost" onClick={() => setForm(null)}>Cancel</button></div>
+        <span className="small muted">On the invoice the set shows as one item at the set price; each product is still taken out of stock and counted in product reports.</span>
+      </div>}
+      {data.length > 4 && <SearchBox value={find} onChange={setFind} placeholder="Search sets by name or product" />}
+      {!data.length && !form && <div className="card muted">No set promos yet.</div>}
+      <div className="grid g2">{data.filter((s: any) => matches({ n: s.name, p: s.products.map((x: any) => x.name).join(" ") }, find)).map((st: any) => (
+        <div key={st.id} className="card col" style={{ opacity: st.is_active ? 1 : 0.55 }}>
+          <div className="row"><b className="grow">{st.name}</b><b>{rm(st.price)}</b></div>
+          <div className="small">{st.products.map((x: any) => `${x.qty > 1 ? `${x.qty}× ` : ""}${x.name}`).join(" + ")}</div>
+          <div className="small muted">Worth {rm(st.worth)} · {st.live ? "Live" : st.is_active ? "Not running now" : "Switched off"}{st.show_in_app ? " · in the app" : ""}{st.starts || st.ends ? ` · ${st.starts || "…"} → ${st.ends || "…"}` : ""}</div>
+          <div className="row" style={{ gap: 6 }}>
+            <button className="btn sm" onClick={() => setForm({ id: st.id, name: st.name, price: st.price, starts: st.starts || "", ends: st.ends || "", outlets: st.outlets, show_in_app: st.show_in_app,
+              items: st.products.map((x: any) => ({ product: x.product, name: x.name, max_price: x.max_price, qty: x.qty })) })}>Edit</button>
+            {st.is_active ? <button className="btn sm ghost" onClick={() => confirm(`Remove ${st.name}? (Switched off if it was already sold.)`) && run(() => api(`/product-sets/${st.id}`, { method: "DELETE" }))}>Remove</button>
+              : <button className="btn sm ghost" onClick={() => run(() => api(`/product-sets/${st.id}`, { method: "PATCH", body: { is_active: true } }))}>Switch on</button>}</div>
+        </div>))}</div>
+    </div>
   );
 }
 

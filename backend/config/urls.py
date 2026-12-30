@@ -38,6 +38,7 @@ r.register("services", catalog.ServiceViewSet, basename="service")
 r.register("packages", catalog.PackageViewSet, basename="package")
 r.register("products", catalog.ProductViewSet, basename="product")
 r.register("product-combos", catalog.ProductComboViewSet, basename="product-combo")
+r.register("product-sets", catalog.ProductSetViewSet, basename="product-set")
 r.register("promos", catalog.PromoViewSet, basename="promo")
 r.register("staff", people.StaffViewSet, basename="staff")
 r.register("clients", people.ClientViewSet, basename="client")
@@ -93,6 +94,7 @@ api = [
     path("hr/leave-template", wf.leave_template),
     path("hr/leave-import", wf.leave_import_view),
     path("shop/checkout", shop.shop_checkout),
+    path("shop/sets", catalog.app_sets),
     path("payments/stripe/webhook", pay.stripe_webhook),
     path("payments/stripe/return", pay.stripe_return),
     path("einvoice/status", einv.einvoice_status),

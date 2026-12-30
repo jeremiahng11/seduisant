@@ -92,6 +92,48 @@ class Product(PricedItem):
     is_backbar = models.BooleanField(default=False)
 
 
+class ProductSet(models.Model):
+    """A set promo of different products at one price, e.g. Cleanser + Toner = RM 298, or A + B + C + D = RM 488."""
+
+    name = models.CharField(max_length=120)
+    price = models.DecimalField(max_digits=10, decimal_places=2, help_text="Price for the whole set")
+    is_active = models.BooleanField(default=True)
+    show_in_app = models.BooleanField(default=False)
+    starts = models.DateField(null=True, blank=True)
+    ends = models.DateField(null=True, blank=True)
+    outlets = models.ManyToManyField("core.Outlet", blank=True, related_name="+", help_text="Empty = all outlets")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+    def is_live(self, outlet_id=None, on=None):
+        on = on or timezone.localdate()
+        if not self.is_active or (self.starts and on < self.starts) or (self.ends and on > self.ends):
+            return False
+        if outlet_id is None:
+            return True
+        ids = [o.pk for o in self.outlets.all()]
+        return not ids or outlet_id in ids
+
+    @property
+    def worth(self):
+        """What the products would cost bought one by one (at their maximum price)."""
+        return sum((i.product.max_price * i.qty for i in self.items.all()), Decimal("0"))
+
+
+class ProductSetItem(models.Model):
+    set = models.ForeignKey(ProductSet, on_delete=models.CASCADE, related_name="items")
+    product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name="+")
+    qty = models.PositiveSmallIntegerField(default=1)
+
+    class Meta:
+        ordering = ["pk"]
+
+
 class ProductCombo(models.Model):
     """A fixed-price bundle of one product, e.g. DH Mask: buy 3 free 2 = 5 boxes for RM 444."""
 

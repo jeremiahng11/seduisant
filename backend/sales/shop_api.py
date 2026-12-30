@@ -34,6 +34,16 @@ def shop_checkout(request):
     lines = []
     for it in items:
         kind = str(it.get("item_type", "")).upper()
+        if kind == "SET":      # a set promo shown in the app; checked in create_invoice
+            try:
+                qty = int(it.get("qty") or 1)
+            except (TypeError, ValueError):
+                qty = 0
+            if not 1 <= qty <= MAX_QTY:
+                raise BusinessError("bad_qty", f"Choose a quantity from 1 to {MAX_QTY}")
+            lines.append({"item_type": "SET", "item_id": it.get("item_id"), "qty": qty,
+                          "credits": [{"staff_id": client.consultant_id, "share": 100}] if client.consultant_id else []})
+            continue
         if kind not in models:
             raise BusinessError("bad_item", "Unknown item")
         if kind != "PRODUCT" and conf.get("CLIENT_BOOK_OWNED_ONLY"):

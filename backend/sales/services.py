@@ -83,6 +83,60 @@ def _discounted_price(kind, item, spec, by):
     return price, pct
 
 
+def _credit(line, credits):
+    if len(credits) > 3:
+        raise BusinessError("too_many_credits", "Split a sale across at most 3 staff")
+    if credits and sum(Decimal(str(c["share"])) for c in credits) != 100:
+        raise BusinessError("bad_split", "Commission split must add up to 100%")
+    for c in credits:
+        LineCredit.objects.create(line=line, staff_id=c["staff_id"], share=Decimal(str(c["share"])))
+
+
+def _set_lines(inv, spec, outlet, channel, group):
+    """A set promo becomes one line per product (so stock, collection, reports and commission work per product),
+    the set price shared over them by their normal value. The lines add up to the set price exactly."""
+    from catalog.models import ProductSet
+    st = ProductSet.objects.prefetch_related("items__product", "outlets").filter(pk=spec.get("item_id")).first()
+    if st is None or not st.is_live(outlet.pk):
+        raise BusinessError("set_not_live", f"That set isn't available at {outlet.name}")
+    if channel == Invoice.Channel.APP and not st.show_in_app:
+        raise BusinessError("set_not_live", f"{st.name} isn't available in the app")
+    n = int(spec.get("qty", 1))
+    if n < 1:
+        raise BusinessError("bad_qty", "Quantity must be at least 1")
+    comps = list(st.items.all())
+    if not comps:
+        raise BusinessError("set_empty", f"{st.name} has no products")
+    for c in comps:
+        if not c.product.outlets.filter(pk=outlet.pk).exists():
+            raise BusinessError("not_at_outlet", f"{c.product.name} (in {st.name}) is not sold at {outlet.name}")
+    worth = sum((c.product.max_price * c.qty for c in comps), Decimal("0")) or Decimal(len(comps))
+    target = st.price * n
+    plan, allocated = [], Decimal("0")
+    for c in comps:
+        units = c.qty * n
+        weight = (c.product.max_price * c.qty) if worth else Decimal("1")
+        unit = (st.price * weight / worth / c.qty).quantize(Decimal("0.01"))
+        plan.append([c.product, units, unit])
+        allocated += unit * units
+    diff = target - allocated               # rounding cents: carried by one unit of the first product
+    if diff:
+        p, units, unit = plan[0]
+        if units == 1:
+            plan[0][2] = unit + diff
+        else:
+            plan[0][1] = units - 1
+            plan.insert(1, [p, 1, unit + diff])
+    out = []
+    for p, units, unit in plan:
+        out.append(InvoiceLine.objects.create(
+            invoice=inv, item_type=InvoiceLine.ItemType.PRODUCT, product=p, qty=units, unit_price=unit,
+            min_price=p.min_price, max_price=p.max_price, list_price=p.max_price,
+            discount_percent=max(disc.pct_off(p.max_price, unit), Decimal("0")), product_set=st, set_group=group,
+            description=f"{st.name} (set)"[:200], price_status=InvoiceLine.PriceStatus.OK))
+    return out
+
+
 @transaction.atomic
 def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_date=None, notes="", staff_pricing=False):
     """lines: [{item_type, item_id, qty, unit_price | discount_percent, promo_campaign_id?, credits:[{staff_id, share}], reason?}]
@@ -99,8 +153,15 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
                                  appointment=appointment, due_date=due_date, notes=(notes or "")[:500])
     total = Decimal("0")
     needs_approval = False
+    set_no = 0
     for spec in lines:
         it = spec["item_type"]
+        if it == "SET":
+            set_no += 1
+            for line in _set_lines(inv, spec, outlet, channel, set_no):
+                _credit(line, spec.get("credits") or [])
+                total += line.amount
+            continue
         if it == "CUSTOM":
             if by is None or not by.has_cap("pricing.approve"):
                 raise BusinessError("forbidden", "Only management can add other charges to an invoice", 403)
@@ -140,13 +201,7 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
                                           discount_percent=pct, combo=combo,
                                           description=(f"{combo.title} · {combo.units} units" if combo else ""),
                                           price_status=status, **{ITEM_FIELD[it]: item})
-        credits = spec.get("credits") or []
-        if len(credits) > 3:
-            raise BusinessError("too_many_credits", "Split a sale across at most 3 staff")
-        if credits and sum(Decimal(str(c["share"])) for c in credits) != 100:
-            raise BusinessError("bad_split", "Commission split must add up to 100%")
-        for c in credits:
-            LineCredit.objects.create(line=line, staff_id=c["staff_id"], share=Decimal(str(c["share"])))
+        _credit(line, spec.get("credits") or [])
         if status == InvoiceLine.PriceStatus.NEEDS_APPROVAL:
             needs_approval = True
             PriceOverrideRequest.objects.create(line=line, requested_by=by, requested_price=price,
@@ -158,7 +213,7 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
     audit.log("invoice.create", actor=by, outlet=outlet, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "client": getattr(client, "code", None), "total": total, "status": inv.status,
                      "due_date": due_date, "lines": [{"type": l.item_type, "item": l.item.name, "qty": l.qty,
-                                                      "price": l.unit_price, "combo": l.combo_id} for l in inv.lines.all()]})
+                                                      "price": l.unit_price, "combo": l.combo_id, "set": l.product_set_id} for l in inv.lines.all()]})
     if needs_approval:
         from core.models import Role, User
         for u in User.objects.filter(role__in=[Role.OWNER, Role.HQ_ADMIN], is_active=True):
