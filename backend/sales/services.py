@@ -251,9 +251,11 @@ def _issue_packages(inv, by):
 
 
 @transaction.atomic
-def record_payment(inv, method, amount, provider_ref="", by=None):
+def record_payment(inv, method, amount, provider_ref="", by=None, items=None):
     """Money received for an invoice (at the outlet terminal, cash, DuitNow…). The full balance marks it paid;
-    a smaller amount is an instalment, which only package-only invoices allow."""
+    a smaller amount is an instalment, which only package-only invoices allow. `items` pays it with several
+    payment types at once (e.g. part cash, part card): [{payment_type, amount, card_type, bank, ref, ...}]."""
+    from sales import payment_types
     inv = Invoice.objects.select_for_update().get(pk=inv.pk)
     if inv.status == Invoice.Status.NEEDS_APPROVAL:
         raise BusinessError("needs_approval", "A price on this invoice is waiting for management approval")
@@ -261,20 +263,20 @@ def record_payment(inv, method, amount, provider_ref="", by=None):
         return inv
     if inv.status == Invoice.Status.VOID:
         raise BusinessError("cancelled", "This invoice was cancelled")
-    try:
-        amount = Decimal(str(amount)).quantize(Decimal("0.01"))
-    except Exception:
+    parsed = [payment_types.fields(it) for it in (items or [{"method": method, "amount": amount, "ref": provider_ref}])]
+    if not parsed:
         raise BusinessError("bad_amount", "Enter the amount received")
+    amount = sum((a for a, _ in parsed), Decimal("0"))
     remaining = inv.total - inv.paid_amount
-    if amount <= 0:
-        raise BusinessError("bad_amount", "Enter the amount received")
     if amount > remaining:
         raise BusinessError("amount_mismatch", f"The balance to pay is {currency.fmt(remaining)}")
     if amount < remaining and not _package_only(inv):
         raise BusinessError("amount_mismatch", f"Pay the full {currency.fmt(remaining)}. Instalments are for packages only.")
-    Payment.objects.create(invoice=inv, method=method, amount=amount, provider_ref=provider_ref)
+    made = [Payment.objects.create(invoice=inv, amount=a, **f) for a, f in parsed]
+    method = made[0].method if len(made) == 1 else "MIXED"
+    provider_ref = ", ".join(payment_types.describe(p) for p in made)[:300]
     inv.paid_amount += amount
-    inv.payment_method = str(method)[:20]
+    inv.payment_method = (made[0].method if len(made) == 1 else "MIXED")[:20]
     if inv.paid_amount < inv.total:
         inv.save(update_fields=["paid_amount", "payment_method"])
         _issue_packages(inv, by)

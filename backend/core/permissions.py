@@ -18,6 +18,7 @@ CAPS = {
     "settings.manage": "System settings such as currency",
     "users.manage": "Add internal users and set their roles",
     "catalog.manage": "Edit services, packages, products and price ranges",
+    "payments.setup": "Switch payment types on and off, add payment types and banks",
     "pricing.approve": "Approve selling prices below the minimum",
     "promo.manage": "Create and authorise promotional campaigns",
     # bookings & sales
@@ -64,7 +65,7 @@ AREAS = [
     ("Daily PIN", ["pins.hold", "pins.request"]),
     ("Roster, leave & attendance", ["roster.view", "staff.outlet", "staff.manage", "hr.approve_outlet",
                                     "hr.approve_all", "hr.manage", "attendance.outlet", "attendance.all"]),
-    ("Outlets & catalogue", ["outlet.settings", "outlets.manage", "catalog.manage", "promo.manage", "stock.manage"]),
+    ("Outlets & catalogue", ["outlet.settings", "outlets.manage", "catalog.manage", "promo.manage", "stock.manage", "payments.setup"]),
     ("Reports & audit", ["reports.outlet", "reports.group", "audit.outlet", "audit.all"]),
     ("Salary & payroll (confidential)", ["commission.rules", "payroll.view", "payroll.manage"]),
     ("Administration", ["users.manage", "settings.manage"]),

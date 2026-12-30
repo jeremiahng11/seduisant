@@ -69,7 +69,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
             if p.method == "PACKAGE":
                 continue
             running += p.amount
-            out.append({"id": p.pk, "at": p.at, "method": p.get_method_display(), "amount": str(p.amount),
+            from sales.payment_types import describe
+            out.append({"id": p.pk, "at": p.at, "method": p.label, "details": describe(p), "amount": str(p.amount),
                         "ref": p.provider_ref if not p.provider_ref.startswith(("pi_", "desk")) else "",
                         "balance_after": str(inv.total - running)})
         return out
@@ -124,7 +125,7 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
     def _scoped(self):
         u = self.request.user
         qs = Invoice.objects.select_related("client__user", "outlet", "einvoice").prefetch_related(
-            "lines__credits__staff__user", "lines__service", "lines__package", "lines__product", "payments")
+            "lines__credits__staff__user", "lines__service", "lines__package", "lines__product", "payments__payment_type")
         if u.role == Role.CLIENT:
             from django.db.models import Q as _Q
             return qs.filter(client__user=u).filter(
@@ -259,8 +260,9 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
 
     @action(detail=True, methods=["post"], permission_classes=[HasCap.of("sales.pos")])
     def pay(self, request, pk=None):
-        inv = services.mark_paid(self.get_object(), request.data.get("method", "CARD"), request.data.get("amount"),
-                                 request.data.get("ref", ""), by=request.user)
+        d = request.data
+        inv = services.record_payment(self.get_object(), d.get("method", "CARD"), d.get("amount"), d.get("ref", ""),
+                                      by=request.user, items=d.get("payments") or None)
         return Response(InvoiceSerializer(inv, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], permission_classes=[HasCap.of("refund.direct", "refund.with_pin")])

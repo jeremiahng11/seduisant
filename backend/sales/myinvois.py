@@ -41,7 +41,7 @@ STATES = {
     "13": "Sarawak", "14": "Wilayah Persekutuan Kuala Lumpur", "15": "Wilayah Persekutuan Labuan",
     "16": "Wilayah Persekutuan Putrajaya", "17": "Not Applicable",
 }
-PAYMENT_CODES = {"CASH": "01", "CHEQUE": "02", "DUITNOW": "03", "TRANSFER": "03", "FPX": "03", "CARD": "04",
+PAYMENT_CODES = {"CASH": "01", "CHEQUE": "02", "DUITNOW": "03", "TRANSFER": "03", "BANK": "03", "FPX": "03", "CARD": "04",
                  "CREDIT": "04", "DEBIT": "05", "EWALLET": "06"}      # anything else → 08 Others
 
 

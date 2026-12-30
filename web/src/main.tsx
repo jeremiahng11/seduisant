@@ -16,6 +16,7 @@ import { Stock } from "./pages/Stock";
 import { Board } from "./pages/Board";
 import { Scan } from "./pages/Scan";
 import { ClientHistoryPage, Clients, Pos, Pricing } from "./pages/Sales";
+import { PaymentSetup } from "./pages/PaymentSetup";
 import Access from "./pages/Access";
 import { Approvals, Attendance, HrSettings, Kiosk, Roster } from "./pages/People";
 import { Commission, Payroll } from "./pages/Money";
@@ -59,6 +60,7 @@ loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).re
               <Route path="pos" element={<Need caps={["sales.pos", "reports.group", "invoices.create"]}><Pos /></Need>} />
               <Route path="clients" element={<Need caps={["bookings.all", "bookings.outlet", "reports.group"]}><Clients /></Need>} />
               <Route path="clients/:id/history" element={<Need caps={["bookings.all", "bookings.outlet", "reports.group"]}><ClientHistoryPage /></Need>} />
+              <Route path="payment-types" element={<Need caps={["payments.setup"]}><PaymentSetup /></Need>} />
               <Route path="pricing" element={<Need caps={["catalog.manage", "pricing.approve"]}><Pricing /></Need>} />
               <Route path="roster" element={<Need caps={["staff.manage", "staff.outlet", "roster.view"]}><Roster /></Need>} />
               <Route path="attendance" element={<Need caps={["attendance.all", "attendance.outlet"]}><Attendance /></Need>} />

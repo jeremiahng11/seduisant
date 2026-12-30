@@ -6,6 +6,7 @@ import { useAuth } from "../auth";
 import { useProtected } from "../components/Layout";
 import { Avatar, Badge, Drawer, ErrorText, Field, matches, Modal, Page, SearchBox } from "../components/ui";
 import { EStatus, IssueEInvoice } from "./EInvoice";
+import { lineProblem, newLine, PaymentLines, toBody, usePaymentSetup, type PayLine } from "../components/payments";
 
 /* ---------------- Sales, POS & refunds ---------------- */
 export function Pos() {
@@ -678,8 +679,10 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
   const { me } = useAuth();
   const owed = Number(balance ? balance.client_owing : client.outstanding);
   const [amount, setAmount] = useState("");
-  const [method, setMethod] = useState("CARD");
-  const [ref, setRef] = useState("");
+  const { types } = usePaymentSetup();
+  const [payLines, setPayLines] = useState<PayLine[]>([]);
+  useEffect(() => { if (types.length && !payLines.length) setPayLines([newLine(types)]); }, [types.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const payProblem = payLines.length ? lineProblem({ ...payLines[0], amount: amount || "0" }, types) : "Choose the payment type";
   const [also, setAlso] = useState(!!balance && Number(client.outstanding) > 0);
   const [credit, setCredit] = useState<string>(String(client.consultant || ""));
   const [err, setErr] = useState<any>(null);
@@ -697,7 +700,7 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
   const go = async () => {
     setErr(null); setBusy(true);
     try {
-      setDone(await api(`/clients/${client.id}/balance-payment`, { body: { amount, method, ref, balance: balance?.id || undefined,
+      setDone(await api(`/clients/${client.id}/balance-payment`, { body: { ...toBody([{ ...payLines[0], amount }])[0], balance: balance?.id || undefined,
         also_general: also, credit_staff: credit || undefined } }));
     } catch (e) { setErr(e); } finally { setBusy(false); }
   };
@@ -713,8 +716,7 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
         {balance?.sessions_locked > 0 && <span className="small">{balance.sessions_locked} locked session(s) unlock in proportion to what she pays.</span>}
         <Field label="Amount she is paying now"><div className="row" style={{ gap: 8 }}><input className="input" type="number" step="0.01" min={0.01} max={owed} placeholder="e.g. 500" autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} style={{ width: 160 }} />
           <button type="button" className="btn ghost sm" onClick={() => setAmount(owed.toFixed(2))}>Pays all {rm(owed)}</button></div></Field>
-        <Field label="How did she pay?"><div className="row wrap" style={{ gap: 6 }}>{METHODS.map(([k, l]) => <button key={k} type="button" className={method === k ? "btn p" : "btn"} onClick={() => setMethod(k)}>{l}</button>)}</div></Field>
-        <Field label="Terminal / receipt ref (optional)"><input className="input" value={ref} onChange={(e) => setRef(e.target.value)} /></Field>
+        <PaymentLines lines={payLines} onChange={setPayLines} balance={owed} split={false} hideAmount />
         <Field label="Credit commission to (optional)"><select className="input" value={credit} onChange={(e) => setCredit(e.target.value)}>
           <option value="">Nobody</option>
           {client.consultant && !staff.some((x: any) => String(x.id) === String(client.consultant)) && <option value={client.consultant}>{client.consultant_name || "Her consultant"}</option>}
@@ -722,7 +724,8 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
         {balance && Number(client.outstanding) > 0 && <label className="row small"><input type="checkbox" checked={also} onChange={(e) => setAlso(e.target.checked)} />
           Also take it off her previous-system balance ({rm(client.outstanding)}) — tick if that balance includes this package</label>}
         <ErrorText error={err} />
-        <button className="btn p" disabled={busy || !(Number(amount) > 0) || Number(amount) > owed} onClick={go}>
+        {Number(amount) > 0 && payProblem && !payProblem.endsWith("enter the amount") && <span className="small" style={{ color: "#A4452C" }}>{payProblem}</span>}
+        <button className="btn p" disabled={busy || !(Number(amount) > 0) || Number(amount) > owed || (!!payProblem && !payProblem.endsWith("enter the amount"))} onClick={go}>
           {!(Number(amount) > 0) ? "Enter the amount she is paying" : Number(amount) > owed ? `More than she owes (${rm(owed)})` : Number(amount) < owed ? `Record ${rm(amount)} (balance ${rm(owed - Number(amount))})` : `Record ${rm(amount)} — paid in full`}</button>
       </div>}
     </Modal>
@@ -985,36 +988,32 @@ export function Clients() {
 }
 
 /* Record a payment at the counter: pick how the client paid. */
-const METHODS: [string, string][] = [["CARD", "Card (outlet terminal)"], ["CASH", "Cash"], ["DUITNOW", "DuitNow QR / transfer"], ["EWALLET", "E-wallet"], ["WALLET", "Client's Séduisant wallet"]];
 export function PayModal({ inv, onClose }: { inv: any; onClose: () => void }) {
-  const [method, setMethod] = useState("CARD");
   const balance = Number(inv.balance ?? inv.total);
-  const [amount, setAmount] = useState(balance.toFixed(2));
-  const [ref, setRef] = useState("");
+  const { types } = usePaymentSetup();
+  const [lines, setLines] = useState<PayLine[]>([]);
+  useEffect(() => { if (types.length && !lines.length) setLines([newLine(types, balance.toFixed(2))]); }, [types.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<any>(null);
-  const partial = Number(amount) < balance;
+  const amount = Math.round(lines.reduce((a, l) => a + (Number(l.amount) || 0), 0) * 100) / 100;
+  const partial = amount < balance;
+  const problem = lines.map((l) => lineProblem(l, types)).find(Boolean)
+    || (amount > balance ? `That's more than the ${rm(balance)} due` : partial && !inv.instalments_allowed ? `Payments must add up to ${rm(balance)} (instalments are for packages only)` : "");
   const pay = async () => {
     setErr(null); setBusy(true);
-    try { await api(`/invoices/${inv.id}/pay`, { body: { method, amount, ref } }); onClose(); }
+    try { await api(`/invoices/${inv.id}/pay`, { body: { payments: toBody(lines) } }); onClose(); }
     catch (e) { setErr(e); } finally { setBusy(false); }
   };
   return (
     <Modal title={`Take payment · ${inv.code}`} onClose={onClose}>
       <div className="muted small">{inv.client_name || "Walk-in"} · {Number(inv.paid_amount) > 0 ? `paid ${rm(inv.paid_amount)} so far · balance` : "amount due"}</div>
       <div style={{ fontSize: 28, fontWeight: 600 }}>{rm(balance)}</div>
-      {inv.instalments_allowed ? <Field label="Amount received (packages can be paid in instalments)">
-        <input className="input" type="number" step="0.01" min={0.01} max={balance} value={amount} onChange={(e) => setAmount(e.target.value)} style={{ width: 160 }} /></Field>
-        : <span className="small muted">Paid in full. Instalments are only for packages.</span>}
-      {partial && inv.instalments_allowed && <div className="note small">Instalment: sessions unlock in proportion to what's paid; free gifts are given once it's fully paid.</div>}
-      <Field label="Terminal / receipt ref (optional)"><input className="input" value={ref} onChange={(e) => setRef(e.target.value)} /></Field>
-      <Field label="How did the client pay?">
-        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-          {METHODS.map(([k, l]) => <button key={k} type="button" className={method === k ? "btn p" : "btn"} onClick={() => setMethod(k)}>{l}</button>)}
-        </div>
-      </Field>
+      {inv.instalments_allowed && <span className="small muted">Packages can be paid in instalments: enter what she pays today.</span>}
+      <PaymentLines lines={lines} onChange={setLines} balance={balance} />
+      {partial && inv.instalments_allowed && !problem && <div className="note small">Instalment: sessions unlock in proportion to what's paid; free gifts are given once it's fully paid.</div>}
+      {problem && lines.length > 0 && <span className="small" style={{ color: "#A4452C" }}>{problem}</span>}
       <ErrorText error={err} />
-      <button className="btn p" style={{ justifyContent: "center" }} disabled={busy || !(Number(amount) > 0) || Number(amount) > balance} onClick={pay}>
+      <button className="btn p" style={{ justifyContent: "center" }} disabled={busy || !!problem} onClick={pay}>
         {partial ? `Record instalment of ${rm(amount)}` : `Record ${rm(amount)} paid`}</button>
     </Modal>
   );

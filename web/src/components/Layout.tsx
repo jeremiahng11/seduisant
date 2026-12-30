@@ -5,7 +5,7 @@ import {
   Boxes, ScanLine,
   BadgeCheck, Bell, Briefcase, CalendarDays, CalendarRange, ChartColumn, Clock, Fingerprint, History, KeyRound,
   ArrowLeftRight, CalendarClock, LayoutDashboard, LogOut, Percent, Upload, Plane, Receipt, ReceiptText, Settings2, ShieldCheck,
-  Sparkles, Store, Tag, UserCog, Users, UsersRound, Wallet, FileCheck2 } from "lucide-react";
+  Sparkles, Store, Tag, UserCog, Users, UsersRound, Wallet, FileCheck2, CreditCard } from "lucide-react";
 import { api, fmtDateTime, list } from "../api";
 import { ROLE_LABEL, useAuth } from "../auth";
 import { Avatar, ErrorText, Field, Modal, PinInput } from "./ui";
@@ -25,6 +25,7 @@ function useNav(): { label: string; items: Item[] }[] {
     ["/einvoice", FileCheck2, "e-Invoice (LHDN)", ["einvoice.manage"]],
     ["/clients", UsersRound, "Clients", ["bookings.all", "bookings.outlet", "reports.group"]],
     ["/pricing", Tag, "Services & Pricing", ["catalog.manage", "pricing.approve"]],
+    ["/payment-types", CreditCard, "Payment Types", ["payments.setup"]],
     ["/roster", CalendarRange, "Duty Roster", ["staff.manage", "staff.outlet", "roster.view"]],
     ["/attendance", Fingerprint, "Attendance", ["attendance.all", "attendance.outlet"]],
     ["/scan", ScanLine, "Scan Staff Clock-in", ["attendance.outlet", "attendance.all"]],
