@@ -6,7 +6,7 @@ import { api, download, fmtDate, fmtTime, initials, isoDate, list, PAYMENTS, rm,
 import { useMe } from "./main";
 import { disablePush, enablePush, pushState, type PushState } from "./push";
 import { addPasskey, passkeySupported, platformAuthenticator, signInWithPasskey } from "./passkey";
-import { LangToggle } from "./i18n";
+import { LangToggle, syncLang } from "./i18n";
 
 /* Online payment: the gateway (Stripe) answers with a page to send the client to; the demo gateway pays at once. */
 async function startPayment(path: string, body: any = {}) {
@@ -55,7 +55,7 @@ export function Login() {
     try {
       const r = await signInWithPasskey();
       try { localStorage.setItem("pk", "1"); } catch { /* ignore */ }
-      localStorage.setItem("access", r.access); localStorage.setItem("refresh", r.refresh); setMe(r.user);
+      localStorage.setItem("access", r.access); localStorage.setItem("refresh", r.refresh); setMe(r.user); syncLang(r.user);
     } catch (e: any) { if (e?.name !== "NotAllowedError") { setErr(e); setStep("signin"); } } finally { setBusy(false); }
   };
   if (step === "intro") return (
@@ -76,7 +76,7 @@ export function Login() {
       const r = step === "signin"
         ? await api("/auth/member/login", { body: { phone, password } })
         : await api("/auth/member/register", { body: { phone, name, password } });
-      localStorage.setItem("access", r.access); localStorage.setItem("refresh", r.refresh); setMe(r.user);
+      localStorage.setItem("access", r.access); localStorage.setItem("refresh", r.refresh); setMe(r.user); syncLang(r.user);
     } catch (e) { setErr(e); } finally { setBusy(false); }
   };
   const join = step === "join";

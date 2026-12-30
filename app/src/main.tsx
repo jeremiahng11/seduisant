@@ -10,7 +10,7 @@ import { Book, Bookings, BookingDetail, ChangePassword, ConfirmTreatment, Home, 
 import { PrivacyNotice } from "./privacy";
 import { startMonitoring } from "./monitoring";
 startI18n();
-import { startI18n } from "./i18n";
+import { startI18n, syncLang } from "./i18n";
 startMonitoring("client-app");
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 15000, retry: 1, refetchOnWindowFocus: true } } });
@@ -35,7 +35,7 @@ function App() {
   const [me, setMe] = useState<User | null>(null);
   const [loading, setLoading] = useState(!!localStorage.getItem("access"));
   useEffect(() => {
-    if (localStorage.getItem("access")) api("/me").then(setMe).catch(() => setMe(null)).finally(() => setLoading(false));
+    if (localStorage.getItem("access")) api("/me").then((m: any) => { setMe(m); syncLang(m); }).catch(() => setMe(null)).finally(() => setLoading(false));
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   }, []);
   useEffect(() => { if (me) resyncPush(); }, [me?.id]);

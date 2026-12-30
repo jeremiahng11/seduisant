@@ -31,7 +31,9 @@ def deliver_notification(notification_id):
                 else "/staff")
         # Never put codes or security details on a lock screen: the full text stays inside the app.
         body = "Open Séduisant to see it." if n.kind in PRIVATE_KINDS else n.body
-        sent = send_to_user(n.user, n.title, body, url=url, tag=n.kind, notification_id=n.pk)
+        from core.i18n import tr
+        lang = getattr(n.user, "language", "en")
+        sent = send_to_user(n.user, tr(n.title, lang), tr(body, lang), url=url, tag=n.kind, notification_id=n.pk)
         log.info("notify user %s [%s] pushed to %s device(s)", n.user_id, n.kind, sent)
 
 

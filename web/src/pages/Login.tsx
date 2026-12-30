@@ -4,7 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { ErrorText, Field } from "../components/ui";
-import { LangToggle } from "../i18n";
+import { LangToggle, syncLang } from "../i18n";
 
 type Method = "sms" | "totp" | "password";
 
@@ -29,7 +29,7 @@ export default function Login({ home }: { home?: string }) {
     if (r.user.role === "CLIENT") throw new Error("This is the staff console. Clients please use the Séduisant app.");
     localStorage.setItem("access", r.access);
     localStorage.setItem("refresh", r.refresh);
-    setMe(r.user);
+    setMe(r.user); syncLang(r.user);
     nav(home || (r.user.role === "STAFF" ? (window.innerWidth < 760 ? "/staff" : "/me/day") : "/"));
   };
   const send = async (e: React.FormEvent) => {
