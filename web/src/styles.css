@@ -39,7 +39,13 @@ a { color: var(--bronze); text-decoration: none; }
 .g3 { grid-template-columns: repeat(3, 1fr); }
 .g4 { grid-template-columns: repeat(4, 1fr); }
 @media (max-width: 1100px) { .g4 { grid-template-columns: repeat(2, 1fr); } .g3 { grid-template-columns: 1fr 1fr; } }
-@media (max-width: 760px) { .side { display: none; } .g2, .g3, .g4 { grid-template-columns: 1fr; } .content { padding: 16px; } }
+.menu-btn { display: none; }
+@media (max-width: 760px) {
+  .side { display: none; } .g2, .g3, .g4 { grid-template-columns: 1fr; } .content { padding: 16px; }
+  .menu-btn { display: inline-flex; }
+  .side.open { display: flex; position: fixed; top: 0; bottom: 0; left: 0; z-index: 60; width: 270px; box-shadow: 0 0 40px rgba(0,0,0,.35); }
+  .side-backdrop { position: fixed; inset: 0; background: rgba(20,24,28,.45); z-index: 59; }
+}
 
 .card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
 .card.flush { padding: 0; overflow-x: auto; }   /* wide tables scroll sideways instead of being cut off */
