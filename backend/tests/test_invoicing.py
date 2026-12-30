@@ -69,3 +69,16 @@ def test_other_client_cannot_see_or_pay(db, api, frontdesk, hq):
     assert api(hq).post(f"/api/invoices/{inv['id']}/void", {}, format="json").status_code == 400
     v = api(hq).post(f"/api/invoices/{inv['id']}/void", {"reason": "Client changed her mind"}, format="json")
     assert v.data["status"] == "VOID" and AuditLog.objects.filter(action="invoice.void").exists()
+
+
+def test_search_invoices(db, api, frontdesk, tess):
+    from catalog.models import Product
+    p = Product.objects.filter(is_active=True, outlets__pk=frontdesk.outlet_id).first()
+    inv = api(frontdesk).post("/api/invoices", {"outlet": frontdesk.outlet_id, "client": tess.client.pk,
+                                                "lines": [{"item_type": "PRODUCT", "item_id": p.pk, "qty": 1}]}, format="json").data
+    for q in (inv["code"][-6:], tess.name.split()[0], tess.client.code, tess.phone[-8:]):
+        r = api(frontdesk).get("/api/invoices", {"q": q}).data
+        rows = r["results"] if isinstance(r, dict) else r
+        assert inv["id"] in [x["id"] for x in rows], q
+    r = api(frontdesk).get("/api/invoices", {"q": "zzz-no-such"}).data
+    assert (r["results"] if isinstance(r, dict) else r) == []

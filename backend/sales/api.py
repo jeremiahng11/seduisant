@@ -88,6 +88,25 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
     filterset_fields = {"outlet": ["exact"], "status": ["exact"], "client": ["exact"], "paid_at": ["date__gte", "date__lte"]}
 
     def get_queryset(self):
+        qs = self._scoped()
+        q = (self.request.query_params.get("q") or "").strip()
+        if q and self.action == "list":
+            from django.db.models import Q as _Q
+            from core.api import normalise_phone
+            cond = (_Q(code__icontains=q) | _Q(client__code__icontains=q) | _Q(client__user__name__icontains=q)
+                    | _Q(client__membership_no__iexact=q) | _Q(client__legacy_code__icontains=q)
+                    | _Q(payments__provider_ref__icontains=q) | _Q(einvoice__code__icontains=q))
+            digits = "".join(ch for ch in q if ch.isdigit())
+            if len(digits) >= 6:
+                try:
+                    cond |= _Q(client__user__phone=normalise_phone(q))
+                except Exception:
+                    pass
+                cond |= _Q(client__user__phone__endswith=digits[-8:]) | _Q(client__contact_phone__endswith=digits[-8:])
+            qs = qs.filter(cond).distinct()
+        return qs
+
+    def _scoped(self):
         u = self.request.user
         qs = Invoice.objects.select_related("client__user", "outlet", "einvoice").prefetch_related(
             "lines__credits__staff__user", "lines__service", "lines__package", "lines__product", "payments")
