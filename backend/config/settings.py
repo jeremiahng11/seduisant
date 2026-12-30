@@ -221,7 +221,8 @@ SEDUISANT = {
     "EXTRA_HOURS_BUFFER_MINUTES": 15,           # clean-up time allowed after an over-running appointment
     "PIN_MAX_ATTEMPTS": 3,
     "PIN_LOCK_MINUTES": 15,
-    "KIOSK_QR_WINDOW_SECONDS": 30,
+    "KIOSK_QR_WINDOW_SECONDS": 60,              # the clock-in QR changes every minute and only works that minute
+    "KIOSK_QR_GRACE_SECONDS": 5,                # a scan sent just as the code changed still counts
     "OTP_DEV_ECHO": env_bool("OTP_DEV_ECHO", DEBUG),
     # Staff console second factor: "required" (authenticator app for every staff login), "optional" or "off".
     "STAFF_MFA": env("STAFF_MFA", "required"),

@@ -72,7 +72,17 @@ def staff_window(staff, outlet, day, outlet_open, outlet_close, shift="unset"):
     if shift is None:
         # No roster entry: home-outlet staff work outlet hours (keeps booking usable before rosters are set).
         return (outlet_open, outlet_close) if staff.user.outlet_id == outlet.pk else None
-    if shift.kind not in (Shift.Kind.WORK, Shift.Kind.STAND_IN) or shift.outlet_id != outlet.pk:
+    if shift.outlet_id != outlet.pk:
+        return None
+    if shift.kind == Shift.Kind.LEAVE and shift.half in ("AM", "PM"):
+        # half-day leave: works the other half of the day
+        lo = datetime.combine(day, shift.start, tzinfo=_tz()) if shift.start else outlet_open
+        hi = datetime.combine(day, shift.end, tzinfo=_tz()) if shift.end else outlet_close
+        mid = datetime.combine(day, time(13, 0), tzinfo=_tz())
+        lo, hi = (max(lo, mid), hi) if shift.half == "AM" else (lo, min(hi, mid))
+        lo, hi = max(outlet_open, lo), min(outlet_close, hi)
+        return (lo, hi) if lo < hi else None
+    if shift.kind not in (Shift.Kind.WORK, Shift.Kind.STAND_IN):
         return None
     return (max(outlet_open, datetime.combine(day, shift.start, tzinfo=_tz())),
             min(outlet_close, datetime.combine(day, shift.end, tzinfo=_tz())))

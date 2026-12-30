@@ -307,8 +307,38 @@ function StartingPassword({ onClose }: { onClose: () => void }) {
 }
 
 /* ---------------- Users & roles ---------------- */
+function ResetLeave({ users, onClose }: { users: any[]; onClose: () => void }) {
+  const staff = users.filter((u: any) => u.staff_id && u.is_active !== false);
+  const [all, setAll] = useState(true);
+  const [pick, setPick] = useState<number[]>([]);
+  const [confirm, setConfirm] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const [done, setDone] = useState("");
+  const go = async () => {
+    setErr(null);
+    try { const r = await api("/hr/leave-reset", { body: all ? { all: true, confirm } : { staff_ids: pick, confirm } }); setDone(`Leave set to 0 for ${r.staff} staff (${r.year}).`); }
+    catch (e) { setErr(e); }
+  };
+  return (
+    <Modal title="Reset leave to 0" onClose={onClose}>
+      <div className="col">
+        {done ? <><div className="note">{done}</div><button className="btn p" onClick={onClose}>Close</button></> : <>
+          <span className="small">Sets this year's leave entitlements and days carried forward to 0. Leave already taken stays on record. Set new entitlements on each user afterwards.</span>
+          <div className="tabs"><button className={all ? "on" : ""} onClick={() => setAll(true)}>All staff</button><button className={!all ? "on" : ""} onClick={() => setAll(false)}>Choose staff</button></div>
+          {!all && <div style={{ maxHeight: 260, overflow: "auto" }}>{staff.map((u: any) => <label key={u.staff_id} className="row small" style={{ padding: "3px 0" }}>
+            <input type="checkbox" checked={pick.includes(u.staff_id)} onChange={(e) => setPick(e.target.checked ? [...pick, u.staff_id] : pick.filter((x) => x !== u.staff_id))} />{u.name}</label>)}</div>}
+          <Field label="Type RESET to confirm"><input className="input" value={confirm} onChange={(e) => setConfirm(e.target.value)} /></Field>
+          <ErrorText error={err} />
+          <button className="btn p" disabled={confirm.toUpperCase() !== "RESET" || (!all && !pick.length)} onClick={go}>Reset {all ? "everyone's" : `${pick.length} staff`} leave to 0</button>
+        </>}
+      </div>
+    </Modal>
+  );
+}
+
 export function Users() {
-  const { me } = useAuth();
+  const { me, can } = useAuth();
+  const [resetLeave, setResetLeave] = useState(false);
   const qc = useQueryClient();
   const { data = [] } = useQuery({ queryKey: ["users"], queryFn: () => list("/users?limit=500") });
   const { data: meta } = useQuery({ queryKey: ["roles"], queryFn: () => api("/users/roles") });
@@ -331,8 +361,10 @@ export function Users() {
     <Page title="Users & roles" sub="HQ adds internal users and sets what each can see. Salary data is Owner-only and can never be given to Accounts."
       actions={<>
         {(me?.role === "OWNER" || me?.role === "HQ_ADMIN") && <button className="btn" onClick={() => setStarting(true)}>Starting password</button>}
+        {can("hr.manage", "users.manage") && <button className="btn" onClick={() => setResetLeave(true)}>Reset leave to 0</button>}
         <button className="btn p" onClick={() => setForm({ name: "", phone: "", role: "STAFF", outlet: "", is_beautician: true, extra_caps: [] })}>Add user</button></>}>
       {starting && <StartingPassword onClose={() => { setStarting(false); qc.invalidateQueries({ queryKey: ["users"] }); }} />}
+      {resetLeave && <ResetLeave users={data} onClose={() => { setResetLeave(false); qc.invalidateQueries({ queryKey: ["leave-team"] }); qc.invalidateQueries({ queryKey: ["users"] }); }} />}
       <div className="card flush"><table className="t">
         <thead><tr><th>User</th><th>Type</th><th>Outlet</th><th>Beautician</th><th>Pay data</th><th>Status</th><th /></tr></thead>
         <tbody>{data.map((u: any) => (

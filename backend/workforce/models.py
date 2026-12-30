@@ -108,6 +108,8 @@ class LeaveRequest(models.Model):
     starts = models.DateField()
     ends = models.DateField()
     half_day = models.BooleanField(default=False)
+    half = models.CharField(max_length=2, blank=True, choices=[("AM", "Morning"), ("PM", "Afternoon")],
+                            help_text="Half-day leave: AM or PM")
     days = models.DecimalField(max_digits=5, decimal_places=1)
     reason = models.CharField(max_length=200, blank=True)
     document = models.FileField(upload_to="leave/%Y/%m/", null=True, blank=True)
