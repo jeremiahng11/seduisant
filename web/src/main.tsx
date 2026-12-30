@@ -1,4 +1,4 @@
-import { StaffClock, StaffShell } from "./pages/StaffApp";
+import { StaffBook, StaffClock, StaffMore, StaffSell, StaffShell } from "./pages/StaffApp";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
@@ -59,6 +59,10 @@ loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).re
             <Route path="/staff" element={<Guard login="/staff/login"><StaffShell /></Guard>}>
               <Route index element={<StaffClock />} />
               <Route path="day" element={<MyDay />} />
+              <Route path="today" element={<Board />} />
+              <Route path="book" element={<StaffBook />} />
+              <Route path="sell" element={<StaffSell />} />
+              <Route path="more" element={<StaffMore />} />
               <Route path="leave" element={<MyLeave />} />
               <Route path="payslips" element={<MyPayslips />} />
             </Route>
