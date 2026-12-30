@@ -114,7 +114,8 @@ table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabula
 
 .login { display: flex; height: 100%; }
 .login .art { width: 44%; background: linear-gradient(160deg, #2b3238 0%, #3e4850 55%, #6b5a4a 100%); color: #fff; padding: 56px; display: flex; flex-direction: column; position: relative; overflow: hidden; }
-.login .form { flex: 1; display: flex; align-items: center; justify-content: center; padding: 20px; }
+.login .form { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 20px; }
+@media (max-width: 520px) { .login .form { padding: 12px; } .login .form form { padding: 22px !important; } }
 @media (max-width: 860px) { .login .art { display: none; } }
 .bar { height: 26px; background: #f4efeb; border-radius: 8px; overflow: hidden; }
 .bar > div { height: 100%; border-radius: 8px; background: var(--bronze); }
@@ -133,3 +134,5 @@ table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabula
 .up-row { display: flex; gap: 12px; align-items: center; padding: 10px 16px; border-top: 1px solid var(--line); }
 .up-time { width: 54px; font-weight: 700; }
 .up-in { font-size: 11px; color: var(--muted); }
+.staff-head { background: #2B3238; margin: -32px -32px 0; padding: 18px 32px; border-radius: 16px 16px 0 0; }
+@media (max-width: 520px) { .staff-head { margin: -22px -22px 0; padding: 16px 22px; } }

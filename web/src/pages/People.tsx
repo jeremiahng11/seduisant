@@ -361,7 +361,7 @@ export function Kiosk() {
           {hq ? "Choose the outlet this tablet is at (on the left) to show its clock-in code." : "Your account isn't attached to an outlet. Ask HQ to set your outlet in Users & Roles."}</div> : <>
           <div style={{ background: "#fff", borderRadius: 28, padding: 26, display: err ? "none" : "block" }}><canvas ref={canvas} /></div>
           {err && <div style={{ background: "rgba(255,255,255,.08)", borderRadius: 28, padding: 40, fontSize: 18 }}>{err}</div>}
-          <div style={{ marginTop: 18, fontSize: 17 }}>Staff scan this with their phone · <b>My Work → Clock In / Out</b></div>
+          <div style={{ marginTop: 18, fontSize: 17 }}>Staff scan this in the staff app · <b>seduisant-admin.onrender.com/staff → Clock</b></div>
           <div style={{ marginTop: 8, color: "#B9C1C6" }}>Code refreshes in {left}s — photos of it stop working</div></>}
       </div>
     </div>
