@@ -315,7 +315,7 @@ export function DataImport() {
           Use the old system's reports exactly as exported, CSV or Excel:
           <ul style={{ margin: "6px 0" }}>
             <li><b>Clients and balances:</b> Customer Listing, Pending Service Redemption, Service Owed to Customer, Credit Voucher Balance, Product Owed to Customer (or Customer Creation for one outlet)</li>
-            <li><b>Menu and products:</b> Service Listing, Inventory Listing, Promo Listing</li>
+            <li><b>Menu and products:</b> Service Listing, Inventory Listing, Promo Listing, Inventory Listing Excel with MIN / NORMAL / MAXIMUM PRICE columns (updates product prices)</li>
             <li><b>History</b> (shown on each client, read-only): Sales Detailed, Payment Detailed, Customer Redemption, Service Activity by Customer, Appointments Detailed, Customer Manual Transactions, Cross Outlet Service Redemption, Customer Cross Outlet Invoicing, Customer Statement Of Account</li>
             <li><b>Staff:</b> the staff template (<a href="#" onClick={(e) => { e.preventDefault(); download("/imports/staff-template", "Seduisant_Staff_Template.xlsx").catch(setErr); }}>download it here</a>)</li>
           </ul>
