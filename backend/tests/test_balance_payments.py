@@ -44,3 +44,16 @@ def test_pay_package_unlocks_sessions_and_commission(api, frontdesk, wendy, tess
     from compensation.services import compute_statement
     t = timezone.localdate()
     assert compute_statement(wendy.staff_profile, t.year, t.month, save=False)["monthly_sales"] >= D("200")
+
+
+def test_owing_list(api, frontdesk, cindy, tess, svc):
+    c = tess.client
+    type(c).objects.filter(pk=c.pk).update(outstanding=D("300"))
+    PackageBalance.objects.create(client=c, service=svc["FC-024"], sessions_total=4, sessions_left=2, sessions_locked=2,
+                                  client_owing=D("150"), source="migration")
+    r = api(frontdesk).get("/api/clients/owing").data
+    row = next(x for x in r["rows"] if x["id"] == c.pk)
+    assert row["outstanding"] == "300.00" and row["packages"][0]["client_owing"] == "150.00"
+    assert D(r["general"]) >= D("300") and D(r["packages"]) >= D("150")
+    assert c.pk in [x["id"] for x in api(frontdesk).get("/api/clients/owing", {"q": c.code}).data["rows"]]
+    assert api(frontdesk).get("/api/clients/owing", {"q": "zz-nobody"}).data["rows"] == []

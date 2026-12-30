@@ -1,3 +1,4 @@
+from decimal import Decimal
 from django.db import transaction
 from django.db.models import Count, Q
 from rest_framework import mixins, serializers, viewsets
@@ -324,6 +325,37 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         u.save(update_fields=["password", "must_change_password", "failed_logins", "locked_until"])
         audit.log("member.password_reset", actor=request.user, entity="Client", entity_id=c.pk, after={"client": c.code})
         return Response({"phone": u.phone, "temporary_password": temp})
+
+    @action(detail=False, methods=["get"], url_path="owing", permission_classes=[HasCap.of("sales.pos", "reports.group")])
+    def owing(self, request):
+        """Clients who still owe money from the previous system — a general balance and / or packages not fully
+        paid — for the Sales & Invoices page. Same client visibility as the client list. ?q= to search."""
+        from django.db.models import Prefetch, Sum
+        qs = self.get_queryset().filter(Q(outstanding__gt=0) | Q(packages__client_owing__gt=0)).distinct()
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            digits = "".join(ch for ch in q if ch.isdigit())
+            cond = Q(user__name__icontains=q) | Q(code__icontains=q) | Q(legacy_code__icontains=q) | Q(membership_no__iexact=q)
+            if len(digits) >= 6:
+                cond |= Q(user__phone__endswith=digits[-8:]) | Q(contact_phone__endswith=digits[-8:])
+            qs = qs.filter(cond)
+        qs = qs.select_related("user", "home_outlet", "consultant__user").prefetch_related(
+            Prefetch("packages", queryset=PackageBalance.objects.filter(client_owing__gt=0).select_related("service", "package"),
+                     to_attr="owing_pkgs"))
+        rows, gen, pkt = [], Decimal("0"), Decimal("0")
+        for c in qs.order_by("user__name")[:1000]:
+            pk_owed = sum((b.client_owing for b in c.owing_pkgs), Decimal("0"))
+            gen += c.outstanding
+            pkt += pk_owed
+            rows.append({"id": c.pk, "name": c.user.name, "code": c.code, "phone": "" if (c.user.phone or "").startswith("~") else c.user.phone,
+                         "outlet": getattr(c.home_outlet, "name", ""), "consultant": c.consultant_id,
+                         "consultant_name": c.consultant.user.name if c.consultant else c.legacy_consultant,
+                         "outstanding": str(c.outstanding),
+                         "packages": [{"id": b.pk, "service_name": b.service.name,
+                                       "package_name": b.package.name if b.package else (b.note or ""),
+                                       "client_owing": str(b.client_owing), "sessions_locked": b.sessions_locked,
+                                       "sessions_left": b.sessions_left, "reference": b.reference} for b in c.owing_pkgs]})
+        return Response({"rows": rows, "count": len(rows), "general": str(gen), "packages": str(pkt)})
 
     @action(detail=True, methods=["post"], url_path="balance-payment", permission_classes=[HasCap.of("sales.pos")])
     def balance_payment(self, request, pk=None):
