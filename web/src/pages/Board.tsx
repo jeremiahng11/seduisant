@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, fmtTime, isoDate, list, rm } from "../api";
+import { api, fmtTime, isoDate, list, rm, LOC } from "../api";
 import { useAuth } from "../auth";
 import { Badge, ErrorText, matches, Page, SearchBox, Status } from "../components/ui";
 
@@ -41,7 +41,7 @@ export function Board() {
       {!isLoading && !rows.length && <div className="card muted">No appointments for these dates.</div>}
       {days.map((d) => (
         <div key={d} className="card flush" style={{ marginBottom: 14 }}>
-          <div className="card-head"><h3>{new Date(d + "T00:00:00").toLocaleDateString("en-MY", { weekday: "long", day: "numeric", month: "long" })}</h3></div>
+          <div className="card-head"><h3>{new Date(d + "T00:00:00").toLocaleDateString(LOC, { weekday: "long", day: "numeric", month: "long" })}</h3></div>
           <table className="t"><thead><tr><th>Time</th><th>Client</th><th>Treatments</th><th>Beautician</th>{all && !outlet && <th>Outlet</th>}<th>Status</th><th>Payment</th></tr></thead>
             <tbody>{rows.filter((r) => isoDate(new Date(r.start)) === d).map((r) => (
               <tr key={r.id} style={{ opacity: ["CANCELLED", "NO_SHOW"].includes(r.status) ? 0.5 : 1 }}>

@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { ErrorText, Field } from "../components/ui";
+import { LangToggle } from "../i18n";
 
 type Method = "sms" | "totp" | "password";
 
@@ -87,6 +88,7 @@ export default function Login({ home }: { home?: string }) {
       </div>
       <div className="form">
         <form className="card" style={{ width: "100%", maxWidth: 420, boxSizing: "border-box", padding: 32, display: "flex", flexDirection: "column", gap: 16 }} onSubmit={submit}>
+          <div style={{ alignSelf: "flex-end" }}><LangToggle /></div>
           {home === "/staff" && <div className="staff-head">
             <img src="/logo-white.png" alt="Séduisant" style={{ height: 30 }} /><div style={{ color: "#D8B48A", fontSize: 13, marginTop: 6, letterSpacing: ".08em" }}>STAFF APP · CLOCK IN / OUT</div></div>}
           {step === "newpw" ? (

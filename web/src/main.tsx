@@ -25,6 +25,8 @@ import { EInvoices } from "./pages/EInvoice";
 import { Clock, ExtraHours, MyClients, MyCommission, MyDay, MyLeave, MyPayslips } from "./pages/Mine";
 import { PrivacyNotice } from "./privacy";
 import { startMonitoring } from "./monitoring";
+startI18n();
+import { startI18n } from "./i18n";
 startMonitoring(location.pathname.startsWith("/staff") ? "staff-app" : "console");
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 15000, retry: 1, refetchOnWindowFocus: false } } });

@@ -9,6 +9,8 @@ import { api, loadConfig } from "./api";
 import { Book, Bookings, BookingDetail, ChangePassword, ConfirmTreatment, Home, Invoices, Login, Me, Packages, Payments, Shop } from "./screens";
 import { PrivacyNotice } from "./privacy";
 import { startMonitoring } from "./monitoring";
+startI18n();
+import { startI18n } from "./i18n";
 startMonitoring("client-app");
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 15000, retry: 1, refetchOnWindowFocus: true } } });

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api, rm } from "../api";
+import { api, rm, LOC } from "../api";
 import { useAuth } from "../auth";
 import { Kpi, Page } from "../components/ui";
 import { ComingUp } from "./Extra";
@@ -11,7 +11,7 @@ export default function Dashboard() {
   const max = Math.max(1, ...(d?.sales_by_outlet_month || []).map((r: any) => Number(r.net)));
   return (
     <Page title={`Good ${new Date().getHours() < 12 ? "morning" : "afternoon"}, ${me?.name.split(" ")[0]}`}
-      sub={me?.role === "OUTLET_MANAGER" ? `Outlet Manager · ${me.outlet_name} — salaries, commission amounts, prices and the daily PIN stay with HQ` : new Date().toDateString()}
+      sub={me?.role === "OUTLET_MANAGER" ? `Outlet Manager · ${me.outlet_name} — salaries, commission amounts, prices and the daily PIN stay with HQ` : new Date().toLocaleDateString(LOC, { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
       actions={can("bookings.all", "bookings.outlet") && <Link className="btn p" to="/appointments?new=1">New booking</Link>}>
       <div className="grid g4">
         <Kpi label="Sales today (net of refunds)" value={rm(d?.sales_today)} />

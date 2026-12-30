@@ -1,13 +1,13 @@
 /* Privacy Notice under Malaysia's Personal Data Protection Act 2010 (PDPA), in English and Bahasa Malaysia
-   (s.7(3) asks for both). The same file is used by the console / staff app and the client app. Company and contact
+   (s.7(3) asks for both), plus Simplified Chinese. The same file is used by the console / staff app and the client app. Company and contact
    details come from Settings → Privacy (/api/privacy). Have the company's adviser review the wording before launch. */
 import { useEffect, useState } from "react";
 import { api } from "./api";
 
-type Lang = "en" | "ms";
+type Lang = "en" | "ms" | "zh";
 type Section = { h: string; p?: string[]; li?: string[] };
 
-const T: Record<Lang, { title: string; intro: (c: string) => string; who: string; clients: Section[]; staff: Section[]; shared: Section[]; contact: string; staffHead: string; clientHead: string; updated: string; switch: string }> = {
+const T: Record<Lang, { title: string; intro: (c: string) => string; who: string; clients: Section[]; staff: Section[]; shared: Section[]; contact: string; staffHead: string; clientHead: string; updated: string; switch: string; all: string; back: string; staffNote: string; ask: string }> = {
   en: {
     title: "Privacy Notice",
     intro: (c) => `${c} ("we") respects your privacy. This notice explains, as required by the Personal Data Protection Act 2010, what personal data we collect through our app, booking and outlet systems, why we use it, who we share it with, and your rights.`,
@@ -64,6 +64,7 @@ const T: Record<Lang, { title: string; intro: (c: string) => string; who: string
     contact: "Contact us about your personal data",
     updated: "Last updated",
     switch: "Bahasa Malaysia",
+    all: "For everyone", back: "Back", staffNote: "Staff: see the full notice in the staff app.", ask: "Ask at any of our outlets.",
   },
   ms: {
     title: "Notis Privasi",
@@ -121,6 +122,65 @@ const T: Record<Lang, { title: string; intro: (c: string) => string; who: string
     contact: "Hubungi kami mengenai data peribadi anda",
     updated: "Kemas kini terakhir",
     switch: "English",
+    all: "Untuk semua", back: "Kembali", staffNote: "Kakitangan: lihat notis penuh dalam aplikasi kakitangan.", ask: "Tanya di mana-mana cawangan kami.",
+  },
+  zh: {
+    title: "隐私声明",
+    intro: (c) => `${c}（“我们”）尊重您的隐私。根据《2010 年个人资料保护法令》（PDPA）的要求，本声明说明我们通过应用程序、预约和分店系统收集哪些个人资料、使用目的、与谁共享，以及您的权利。`,
+    who: "我们是谁",
+    clientHead: "致我们的客户",
+    clients: [
+      { h: "我们收集的资料", li: [
+        "您的姓名、手机号码、电邮、性别、出生日期和常去分店。",
+        "您的预约、疗程、配套与疗程次数、购买的产品、发票、付款、退款和余额。",
+        "美容师为安全进行疗程而记录的疗程与皮肤备注，以及您对已完成疗程的确认。",
+        "从旧系统转入的记录（以往的销售、付款和疗程）。我们没有转入身份证或护照号码、地址、种族、宗教或婚姻状况。",
+        "如您要求电子发票：您提供的税务资料（TIN、MyKad / 护照 / 商业登记号码、地址）。",
+        "技术资料：您登录所用的设备、通行密钥（Face ID / 指纹）登记和推送通知令牌。我们从不接收您的指纹或面部数据。",
+      ] },
+      { h: "使用目的", li: [
+        "为您预约及提醒、提供疗程，并记录您的配套和疗程余额。",
+        "开账单、收款、退款，以及开具收据和电子发票（LHDN MyInvois）。",
+        "保障您和员工的安全，并处理查询和投诉。",
+        "履行我们的法律责任（税务、会计、消费者保护）。",
+        "仅在您同意时向您发送优惠和资讯。您可随时在分店或联系我们拒绝或更改决定。",
+      ] },
+      { h: "付款", p: ["线上付款由 Stripe 处理。我们不会看到或保存您的完整卡号；我们保存付款参考号、金额，以及分店刷卡终端单据上的卡类型、银行和批准码。"] },
+    ],
+    staffHead: "致我们的员工",
+    staff: [
+      { h: "我们收集的资料", li: [
+        "雇佣资料：姓名、手机、职位、分店、排班、假期、佣金及计入您名下的销售。",
+        "考勤：每次上下班打卡的时间和分店、打卡所用的手机、扫描时的位置（以确认您在分店内），以及公司开启时的自拍。",
+        "薪资：薪金、津贴、法定号码（EPF、SOCSO、税号）、您的 MyKad 或护照号码（加密保存，仅用于 EPF、PERKESO 和 LHDN 文件）及银行账户末 4 位数字。",
+      ] },
+      { h: "使用目的", li: [
+        "安排排班、考勤、假期、佣金和薪资，并依法缴纳 EPF、SOCSO、EIS、LINDUNG 24 Jam、HRD Corp 和 PCB。",
+        "仅在您扫描上下班打卡时检查位置；其他时间我们不会追踪您。",
+      ] },
+    ],
+    shared: [
+      { h: "与谁共享", li: [
+        "为我们运行系统的服务供应商：Render（服务器，位于新加坡）、Stripe（线上付款）、Apple 和 Google（推送通知）及我们的电邮 / 短信供应商。他们只能为向我们提供服务而使用资料。",
+        "法律要求时的政府机构：LHDN（电子发票、PCB）、KWSP、PERKESO 和 HRD Corp。",
+        "工作上需要的分店和总部员工。访问权限按角色限制，每项更改都会记录。",
+        "我们不会出售您的个人资料。",
+      ] },
+      { h: "转移至马来西亚境外", p: ["我们的服务器位于新加坡，上述部分供应商可能在其他国家处理资料。我们选用的供应商对个人资料的保护水平与 PDPA 相当。"] },
+      { h: "保存期限", p: ["在您作为客户或员工期间，以及之后税务、会计和雇佣法律要求的期限内（财务和薪资记录一般为 7 年）。之后我们会删除或匿名化。"] },
+      { h: "安全", p: ["资料通过加密连接传输，密码和敏感号码以加密或哈希方式保存，访问权限视每个人的角色而定，退款等敏感操作需要 PIN 或总部批准，每项更改都记录在审计记录中。"] },
+      { h: "您的权利", li: [
+        "要求获取我们所持有的您的个人资料副本，并要求更正。",
+        "随时撤回营销同意。",
+        "要求我们限制资料的使用，或关闭您的账户。部分记录即使在账户关闭后仍须依法保存。",
+        "向我们或马来西亚个人资料保护专员投诉。",
+        "提供资料属自愿，但没有您的姓名和手机号码，我们无法为您预约或保存您的配套。",
+      ] },
+    ],
+    contact: "就您的个人资料联系我们",
+    updated: "最后更新",
+    switch: "English",
+    all: "致所有人", back: "返回", staffNote: "员工：请在员工应用中查看完整声明。", ask: "请到我们任何一家分店询问。",
   },
 };
 
@@ -135,24 +195,30 @@ function Block({ s }: { s: Section }) {
 }
 
 export function PrivacyNotice({ show = "all" }: { show?: "all" | "clients" }) {
-  const [lang, setLang] = useState<Lang>(() => (navigator.language || "").toLowerCase().startsWith("ms") ? "ms" : "en");
+  const [lang, setLang] = useState<Lang>(() => {
+    try { if (localStorage.getItem("lang") === "zh") return "zh"; } catch { /* ignore */ }
+    return (navigator.language || "").toLowerCase().startsWith("ms") ? "ms" : "en";
+  });
   const [c, setC] = useState<any>({});
   useEffect(() => { api("/privacy").then((r: any) => setC(r.values || {})).catch(() => {}); }, []);
   const t = T[lang];
   const company = c.company || "Séduisant";
   return (
-    <div style={{ maxWidth: 760, margin: "0 auto", padding: "24px 18px 60px", color: "#2b3238", fontSize: 15 }}>
+    <div data-no-translate style={{ maxWidth: 760, margin: "0 auto", padding: "24px 18px 60px", color: "#2b3238", fontSize: 15 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 8 }}>
         <h1 style={{ fontSize: 26, margin: 0, flex: 1 }}>{t.title}</h1>
-        <button type="button" onClick={() => setLang(lang === "en" ? "ms" : "en")}
-          style={{ border: "1px solid #d9cfc8", background: "#fff", borderRadius: 999, padding: "6px 14px", cursor: "pointer" }}>{t.switch}</button>
+        <span style={{ display: "inline-flex", gap: 2, padding: 2, border: "1px solid #d9cfc8", borderRadius: 999 }}>
+          {(["en", "ms", "zh"] as Lang[]).map((k) => <button key={k} type="button" onClick={() => setLang(k)}
+            style={{ border: "none", borderRadius: 999, padding: "4px 10px", fontSize: 12, fontWeight: 600, cursor: "pointer",
+              background: lang === k ? "#2b3238" : "transparent", color: lang === k ? "#fff" : "#2b3238" }}>{{ en: "EN", ms: "BM", zh: "中文" }[k]}</button>)}
+        </span>
       </div>
       {c.updated && <div style={{ color: "#8a9399", fontSize: 13, marginBottom: 12 }}>{t.updated}: {c.updated}</div>}
       <p style={{ lineHeight: 1.55 }}>{t.intro(company)}</p>
       <h2 style={{ fontSize: 20, margin: "22px 0 10px" }}>{t.clientHead}</h2>
       {t.clients.map((s) => <Block key={s.h} s={s} />)}
       {show === "all" && <><h2 style={{ fontSize: 20, margin: "22px 0 10px" }}>{t.staffHead}</h2>{t.staff.map((s) => <Block key={s.h} s={s} />)}</>}
-      <h2 style={{ fontSize: 20, margin: "22px 0 10px" }}>{lang === "en" ? "For everyone" : "Untuk semua"}</h2>
+      <h2 style={{ fontSize: 20, margin: "22px 0 10px" }}>{t.all}</h2>
       {t.shared.map((s) => <Block key={s.h} s={s} />)}
       <section style={{ background: "#f7eeea", borderRadius: 14, padding: 16, marginTop: 10 }}>
         <h3 style={{ fontSize: 16, margin: "0 0 6px" }}>{t.contact}</h3>
@@ -162,11 +228,11 @@ export function PrivacyNotice({ show = "all" }: { show?: "all" | "clients" }) {
           {c.address && <>{c.address}<br /></>}
           {c.email && <><a href={`mailto:${c.email}`}>{c.email}</a><br /></>}
           {c.phone && <>{c.phone}<br /></>}
-          {!c.email && !c.phone && <span style={{ color: "#8a9399" }}>{lang === "en" ? "Ask at any of our outlets." : "Tanya di mana-mana cawangan kami."}</span>}
+          {!c.email && !c.phone && <span style={{ color: "#8a9399" }}>{t.ask}</span>}
         </div>
       </section>
-      {show === "clients" && <p style={{ color: "#8a9399", fontSize: 13, marginTop: 16 }}>{lang === "en" ? "Staff: see the full notice in the staff app." : "Kakitangan: lihat notis penuh dalam aplikasi kakitangan."}</p>}
-      <p style={{ marginTop: 18 }}><a href="#" onClick={(e) => { e.preventDefault(); history.length > 1 ? history.back() : (location.href = "/"); }}>← {lang === "en" ? "Back" : "Kembali"}</a></p>
+      {show === "clients" && <p style={{ color: "#8a9399", fontSize: 13, marginTop: 16 }}>{t.staffNote}</p>}
+      <p style={{ marginTop: 18 }}><a href="#" onClick={(e) => { e.preventDefault(); history.length > 1 ? history.back() : (location.href = "/"); }}>← {t.back}</a></p>
     </div>
   );
 }

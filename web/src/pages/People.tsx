@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import { ChevronLeft, ChevronRight, Download, MonitorSmartphone, Upload } from "lucide-react";
-import { CURRENCY, api, download, fmtDateTime, fmtMins, fmtTime, isoDate, list } from "../api";
+import { CURRENCY, api, download, fmtDateTime, fmtMins, fmtTime, isoDate, list, LOC } from "../api";
 import { useAuth } from "../auth";
 import { SelectOutlet } from "../components/Layout";
 import { Avatar, Badge, ErrorText, Field, matches, Modal, Page, SearchBox } from "../components/ui";
@@ -81,9 +81,9 @@ export function Roster() {
   };
   const tmpl = () => download(`/shifts/template?outlet=${outlet}&from=${isoDate(range[0])}&to=${isoDate(range[1])}`,
     `Roster_${outlets.find((o: any) => String(o.id) === outlet)?.code || outlet}_${isoDate(range[0])}.csv`).catch(setErr);
-  const title = view === "day" ? range[0].toLocaleDateString("en-MY", { weekday: "long", day: "numeric", month: "long", year: "numeric" })
-    : view === "week" ? `${range[0].toDateString().slice(4, 10)} – ${range[1].toDateString().slice(4, 15)}`
-    : range[0].toLocaleDateString("en-MY", { month: "long", year: "numeric" });
+  const title = view === "day" ? range[0].toLocaleDateString(LOC, { weekday: "long", day: "numeric", month: "long", year: "numeric" })
+    : view === "week" ? `${range[0].toLocaleDateString(LOC, { day: "numeric", month: "short" })} – ${range[1].toLocaleDateString(LOC, { day: "numeric", month: "short", year: "numeric" })}`
+    : range[0].toLocaleDateString(LOC, { month: "long", year: "numeric" });
   const shiftOf = (p: any, d: Date) => shifts.find((x: any) => x.staff === p.id && x.date === isoDate(d));
   const label = (sh: any, short = false) => {
     if (!sh) return "—";
@@ -136,7 +136,7 @@ export function Roster() {
             <table className="t" style={{ minWidth: view === "month" ? 1200 : undefined }}>
               <thead><tr><th style={{ position: "sticky", left: 0, background: "#fff", zIndex: 1 }}>Staff</th>{days.map((d) => (
                 <th key={d.toISOString()} style={{ textAlign: "center", padding: view === "month" ? "6px 2px" : undefined, background: isToday(d) ? "#F6EDE8" : undefined }}>
-                  {view === "month" ? <><div className="small muted">{d.toLocaleDateString("en-MY", { weekday: "narrow" })}</div>{d.getDate()}</> : d.toLocaleDateString("en-MY", { weekday: "short", day: "numeric" })}</th>))}</tr></thead>
+                  {view === "month" ? <><div className="small muted">{d.toLocaleDateString(LOC, { weekday: "narrow" })}</div>{d.getDate()}</> : d.toLocaleDateString(LOC, { weekday: "short", day: "numeric" })}</th>))}</tr></thead>
               <tbody>{people.map((p: any) => (
                 <tr key={p.id}><td style={{ position: "sticky", left: 0, background: "#fff", zIndex: 1, whiteSpace: "nowrap" }}><div className="row"><Avatar name={p.name} size={26} /><b>{p.name}</b></div></td>
                   {days.map((d) => {
@@ -368,8 +368,8 @@ export function Kiosk() {
       <div>
         <img src="/logo-white.png" alt="" style={{ height: 54 }} />
         <div style={{ marginTop: 40, color: "#D8B48A", letterSpacing: ".12em", fontWeight: 600 }}>STAFF CLOCK-IN{name ? ` · ${name.toUpperCase()}` : ""}</div>
-        <div style={{ fontSize: 110, fontWeight: 300, lineHeight: 1 }}>{now.toLocaleTimeString("en-MY", { hour: "2-digit", minute: "2-digit", hour12: false })}</div>
-        <div style={{ color: "#C9CFD3", fontSize: 18 }}>{now.toDateString()}</div>
+        <div style={{ fontSize: 110, fontWeight: 300, lineHeight: 1 }}>{now.toLocaleTimeString(LOC, { hour: "2-digit", minute: "2-digit", hour12: false })}</div>
+        <div style={{ color: "#C9CFD3", fontSize: 18 }}>{now.toLocaleDateString(LOC, { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</div>
         {hq && !me?.outlet && <select value={outlet} onChange={(e) => pick(e.target.value)}
           style={{ marginTop: 24, padding: "8px 12px", borderRadius: 10, border: "none", fontSize: 15, color: "#2B3238", background: "#fff" }}>
           <option value="">Which outlet is this tablet at?</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>}
@@ -422,7 +422,7 @@ export function Approvals() {
         <tbody>{f(leave).map((l: any) => (
           <tr key={l.id}><td className="b">{l.staff_name}</td><td><Badge tone={l.type_name.startsWith("Medical") ? "red" : "blue"}>{l.type_name}</Badge></td><td>{l.starts} → {l.ends}</td><td>{l.days}</td>
             <td className="small">{l.reason}{l.document && <> · <a href={l.document} target="_blank">document</a></>}
-              {l.clashes?.length > 0 && <div style={{ color: "#C8861C", marginTop: 4 }}><b>{l.clashes.length} booking{l.clashes.length > 1 ? "s" : ""} on these days</b> — approving flags {l.clashes.length > 1 ? "them" : "it"} for a stand-in: {l.clashes.map((c: any) => `${c.client} ${new Date(c.start).toLocaleString("en-MY", { weekday: "short", hour: "2-digit", minute: "2-digit" })}`).join(", ")}</div>}</td>
+              {l.clashes?.length > 0 && <div style={{ color: "#C8861C", marginTop: 4 }}><b>{l.clashes.length} booking{l.clashes.length > 1 ? "s" : ""} on these days</b> — approving flags {l.clashes.length > 1 ? "them" : "it"} for a stand-in: {l.clashes.map((c: any) => `${c.client} ${new Date(c.start).toLocaleString(LOC, { weekday: "short", hour: "2-digit", minute: "2-digit" })}`).join(", ")}</div>}</td>
             <td><div className="row"><button className="btn sm" onClick={() => go(`/leave/${l.id}/decide`, { approve: false })}>Reject</button><button className="btn sm" onClick={() => go(`/leave/${l.id}/cancel`, { reason: "Cancelled by manager" })}>Cancel</button><button className="btn sm p" onClick={() => go(`/leave/${l.id}/decide`, { approve: true })}>Approve</button></div></td></tr>
         ))}{!leave.length && <tr><td className="empty">Nothing waiting</td></tr>}</tbody></table></div>}
       {tab === "eh" && <ClaimTable rows={f(open)} actions={(c: any) => (

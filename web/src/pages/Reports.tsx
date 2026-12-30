@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FileSpreadsheet } from "lucide-react";
-import { api, download, isoDate, list, rm } from "../api";
+import { api, download, isoDate, list, rm, LOC } from "../api";
 import { useAuth } from "../auth";
 import { ErrorText, Field, matches, Page } from "../components/ui";
 import { REGIONS } from "./Ops";
@@ -26,10 +26,10 @@ function cell(v: any, type: string) {
   if (v === null || v === undefined || v === "") return "";
   if (type === "money") return rm(v);
   if (type === "pct") return `${Number(v).toFixed(1)}%`;
-  if (type === "int") return Number(v).toLocaleString("en-MY");
-  if (type === "num") return Number(v).toLocaleString("en-MY", { maximumFractionDigits: 2 });
-  if (type === "date") return new Date(v + (String(v).length === 10 ? "T00:00:00" : "")).toLocaleDateString("en-MY", { day: "2-digit", month: "short", year: "numeric" });
-  if (type === "datetime") return new Date(v).toLocaleString("en-MY", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  if (type === "int") return Number(v).toLocaleString(LOC);
+  if (type === "num") return Number(v).toLocaleString(LOC, { maximumFractionDigits: 2 });
+  if (type === "date") return new Date(v + (String(v).length === 10 ? "T00:00:00" : "")).toLocaleDateString(LOC, { day: "2-digit", month: "short", year: "numeric" });
+  if (type === "datetime") return new Date(v).toLocaleString(LOC, { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
   return String(v);
 }
 const NUM = new Set(["money", "int", "num", "pct"]);
@@ -122,7 +122,7 @@ export function Reports() {
               <ErrorText error={err || error} />
             </div>
             <div className="small muted" style={{ margin: "8px 2px" }}>
-              {isFetching ? "Loading…" : data ? `${data.filters} · ${data.count.toLocaleString("en-MY")} lines${data.truncated ? " (first 5,000 shown — export to Excel for all)" : ""}` : ""}
+              {isFetching ? "Loading…" : data ? `${data.filters} · ${data.count.toLocaleString(LOC)} lines${data.truncated ? " (first 5,000 shown — export to Excel for all)" : ""}` : ""}
             </div>
             {data && <div className="card flush" style={{ overflow: "auto", maxHeight: "calc(100vh - 330px)" }}>
               <table className="t">

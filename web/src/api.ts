@@ -74,6 +74,8 @@ export const list = <T = any>(path: string) => api<{ results: T[]; count: number
 
 const SYMBOLS: Record<string, string> = { MYR: "RM", SGD: "S$" };
 /** Platform currency, loaded from /api/config before the app renders (MYR unless HQ chose SGD). */
+/* Date / number locale for the chosen language (EN | 中文). */
+export const LOC = (() => { try { return localStorage.getItem("lang") === "zh" ? "zh-CN" : "en-MY"; } catch { return "en-MY"; } })();
 export const CURRENCY = { code: "MYR", symbol: "RM", locale: "en-MY" };
 export const loadConfig = () =>
   fetch(BASE + "/config").then((r) => r.json()).then((c) => { if (c?.code) Object.assign(CURRENCY, { code: c.code, symbol: c.symbol, locale: c.locale }); }).catch(() => {});
@@ -84,8 +86,8 @@ export const rm = (n: number | string | null | undefined, code?: string) =>
 
 export const initials = (name = "") => name.split(" ").filter(Boolean).map((x) => x[0]).join("").slice(0, 2).toUpperCase();
 
-export const fmtTime = (iso: string) => new Date(iso).toLocaleTimeString("en-MY", { hour: "2-digit", minute: "2-digit", hour12: false });
-export const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("en-MY", { weekday: "short", day: "numeric", month: "short" });
+export const fmtTime = (iso: string) => new Date(iso).toLocaleTimeString(LOC, { hour: "2-digit", minute: "2-digit", hour12: false });
+export const fmtDate = (iso: string) => new Date(iso).toLocaleDateString(LOC, { weekday: "short", day: "numeric", month: "short" });
 export const fmtDateTime = (iso: string) => `${fmtDate(iso)} ${fmtTime(iso)}`;
 export const isoDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 

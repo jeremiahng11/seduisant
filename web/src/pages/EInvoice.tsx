@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, RefreshCw, Send } from "lucide-react";
-import { api, fmtDateTime, isoDate, list, rm } from "../api";
+import { api, fmtDateTime, isoDate, list, rm, LOC } from "../api";
 import { Badge, ErrorText, Field, Kpi, matches, Modal, Page, SearchBox } from "../components/ui";
 
 const STATUS: Record<string, [string, string]> = {
@@ -85,7 +85,7 @@ function Consolidate({ ready, onDone, onError }: { ready: boolean; onDone: (t: s
   const [busy, setBusy] = useState(false);
   const q = mode === "week" ? `week=${wk}` : `year=${y}&month=${m}`;
   const { data: p, refetch } = useQuery({ queryKey: ["einv-cons", q], queryFn: () => api(`/einvoice/consolidate?${q}`) });
-  const period = p ? (p.weekly ? `${p.start} – ${p.end}` : new Date(p.start + "T00:00:00").toLocaleDateString("en-MY", { month: "long", year: "numeric" })) : "";
+  const period = p ? (p.weekly ? `${p.start} – ${p.end}` : new Date(p.start + "T00:00:00").toLocaleDateString(LOC, { month: "long", year: "numeric" })) : "";
   const send = async () => {
     if (!confirm(`Send the consolidated e-Invoice for ${period}: ${p.count} sales (${rm(p.total)}) to LHDN?`)) return;
     setBusy(true); onError(null);
@@ -98,7 +98,7 @@ function Consolidate({ ready, onDone, onError }: { ready: boolean; onDone: (t: s
         <div className="row" style={{ gap: 6 }}>
           <div className="tabs"><button className={mode === "week" ? "on" : ""} onClick={() => setMode("week")}>Weekly</button><button className={mode === "month" ? "on" : ""} onClick={() => setMode("month")}>Monthly</button></div>
           {mode === "week" ? <input className="input" type="date" value={wk} onChange={(e) => setWk(e.target.value)} title="Any day in the week" />
-            : <><select className="input" value={m} onChange={(e) => setM(Number(e.target.value))}>{Array.from({ length: 12 }, (_, i) => <option key={i} value={i + 1}>{new Date(2000, i, 1).toLocaleString("en", { month: "short" })}</option>)}</select>
+            : <><select className="input" value={m} onChange={(e) => setM(Number(e.target.value))}>{Array.from({ length: 12 }, (_, i) => <option key={i} value={i + 1}>{new Date(2000, i, 1).toLocaleString(LOC, { month: "short" })}</option>)}</select>
               <input className="input" style={{ width: 80 }} type="number" value={y} onChange={(e) => setY(Number(e.target.value))} /></>}
         </div></div>
       {p && <>

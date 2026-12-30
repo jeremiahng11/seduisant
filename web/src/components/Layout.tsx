@@ -9,6 +9,7 @@ import {
 import { api, fmtDateTime, list } from "../api";
 import { ROLE_LABEL, useAuth } from "../auth";
 import { Avatar, ErrorText, Field, Modal, PinInput } from "./ui";
+import { LangToggle } from "../i18n";
 
 type Item = [to: string, icon: any, label: string, caps: string[] | null, count?: number];
 
@@ -219,6 +220,7 @@ export default function Layout() {
             <button className="btn sm menu-btn" onClick={() => setMenu(true)} aria-label="Menu"><MenuIcon size={18} /></button>
             <span className="badge s-bronze"><Store size={13} />{me?.outlet_name || (can("bookings.all", "reports.group") ? "All outlets" : "No outlet set")}</span>
             <span className="grow" />
+            <LangToggle />
             <Notifications />
           </div>
           <div className="content"><Outlet /></div>
