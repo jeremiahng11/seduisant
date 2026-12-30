@@ -200,6 +200,13 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         kind = request.query_params.get("kind")
         if kind:
             qs = qs.filter(kind=kind)
+        q = (request.query_params.get("find") or "").strip()     # ?q= is the client-list search
+        if q:
+            from django.db.models import TextField
+            from django.db.models.functions import Cast
+            qs = qs.annotate(_d=Cast("data", TextField())).filter(
+                Q(reference__icontains=q) | Q(description__icontains=q) | Q(staff__icontains=q) | Q(outlet__iexact=q)
+                | Q(status__icontains=q) | Q(_d__icontains=q))
         try:
             page = max(1, int(request.query_params.get("page", 1)))
         except ValueError:
@@ -207,6 +214,34 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         rows = list(qs.order_by("-at", "-id")[(page - 1) * 50: page * 50 + 1])
         return Response({"counts": counts, "labels": dict(LegacyRecord.Kind.choices), "page": page,
                          "has_more": len(rows) > 50, "results": LegacyRecordSerializer(rows[:50], many=True).data})
+
+    @action(detail=True, methods=["get"], url_path=r"history/(?P<rec_id>\d+)")
+    def history_item(self, request, pk=None, rec_id=None):
+        """One previous-system record in full, the records linked to it (same sales order: the sale, its payments,
+        redemptions, treatments) and the package it became in this system."""
+        import re
+        from django.db.models import TextField
+        from django.db.models.functions import Cast
+        c = self.get_object()
+        rec = LegacyRecord.objects.filter(client=c, pk=rec_id).first()
+        if rec is None:
+            raise BusinessError("not_found", "That record isn't on this client.", status_code=404)
+        mine = LegacyRecord.objects.filter(client=c)
+        # order numbers this record points at: its own, plus any value in it that is another record's number
+        cand = {str(v).strip() for v in (rec.data or {}).values()
+                if isinstance(v, str) and 4 <= len(v.strip()) <= 40 and re.search(r"\d", v) and not re.fullmatch(r"[\d.,\s:/-]+", v)}
+        refs = ({rec.reference} if rec.reference else set()) | set(
+            mine.filter(reference__in=cand).values_list("reference", flat=True).distinct())
+        cond = Q(reference__in=refs)
+        if rec.reference:
+            cond |= Q(_d__icontains=f'"{rec.reference}"')
+        related = list(mine.annotate(_d=Cast("data", TextField())).filter(cond).exclude(pk=rec.pk)
+                       .order_by("at", "id")[:100]) if refs else []
+        pkgs = PackageBalance.objects.filter(client=c, reference__in=refs).select_related("service", "package") if refs else []
+        return Response({"record": LegacyRecordSerializer(rec).data, "labels": dict(LegacyRecord.Kind.choices),
+                         "references": sorted(refs), "related": LegacyRecordSerializer(related, many=True).data,
+                         "packages": PackageBalanceSerializer(pkgs, many=True).data,
+                         "client": {"id": c.pk, "name": c.user.name, "code": c.code}})
 
     @action(detail=True, methods=["post"], url_path="change-phone",
             permission_classes=[HasCap.of("bookings.outlet", "bookings.all")])

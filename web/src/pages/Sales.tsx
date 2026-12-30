@@ -686,6 +686,14 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<any>(null);
   const { data: staff = [] } = useQuery({ queryKey: ["staff", me?.outlet], queryFn: () => list(`/staff?limit=300${me?.outlet ? `&outlet=${me.outlet}` : ""}`) });
+  // her consultant is credited by default — even one from another outlet, or one named only in the old system
+  const consultantName = client.consultant_name || client.legacy_consultant || "";
+  useEffect(() => {
+    if (credit || client.consultant || !consultantName || !staff.length) return;
+    const n = consultantName.trim().toLowerCase();
+    const hit = staff.find((x: any) => (x.name || "").trim().toLowerCase() === n);
+    if (hit) setCredit(String(hit.id));
+  }, [staff.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const go = async () => {
     setErr(null); setBusy(true);
     try {
@@ -708,7 +716,9 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
         <Field label="How did she pay?"><div className="row wrap" style={{ gap: 6 }}>{METHODS.map(([k, l]) => <button key={k} type="button" className={method === k ? "btn p" : "btn"} onClick={() => setMethod(k)}>{l}</button>)}</div></Field>
         <Field label="Terminal / receipt ref (optional)"><input className="input" value={ref} onChange={(e) => setRef(e.target.value)} /></Field>
         <Field label="Credit commission to (optional)"><select className="input" value={credit} onChange={(e) => setCredit(e.target.value)}>
-          <option value="">Nobody</option>{staff.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+          <option value="">Nobody</option>
+          {client.consultant && !staff.some((x: any) => String(x.id) === String(client.consultant)) && <option value={client.consultant}>{client.consultant_name || "Her consultant"}</option>}
+          {staff.map((x: any) => <option key={x.id} value={x.id}>{x.name}{String(x.id) === String(client.consultant) || (!client.consultant && (x.name || "").trim().toLowerCase() === consultantName.trim().toLowerCase()) ? " — her consultant" : ""}</option>)}</select></Field>
         {balance && Number(client.outstanding) > 0 && <label className="row small"><input type="checkbox" checked={also} onChange={(e) => setAlso(e.target.checked)} />
           Also take it off her previous-system balance ({rm(client.outstanding)}) — tick if that balance includes this package</label>}
         <ErrorText error={err} />
@@ -756,40 +766,99 @@ function ClientBills({ clientId }: { clientId: number }) {
 }
 
 /* ---------------- History carried over from the previous system ---------------- */
-function ClientHistory({ clientId }: { clientId: number }) {
+function ClientHistory({ clientId, full }: { clientId: number; full?: boolean }) {
   const [kind, setKind] = useState("");
   const [page, setPage] = useState(1);
-  const { data } = useQuery({ queryKey: ["client-history", clientId, kind, page],
-    queryFn: () => api(`/clients/${clientId}/history?page=${page}${kind ? `&kind=${kind}` : ""}`) });
+  const [find, setFind] = useState("");
+  const [open, setOpen] = useState<number | null>(null);
+  const { data } = useQuery({ queryKey: ["client-history", clientId, kind, page, find],
+    queryFn: () => api(`/clients/${clientId}/history?page=${page}${kind ? `&kind=${kind}` : ""}${find ? `&find=${encodeURIComponent(find)}` : ""}`) });
   if (!data) return null;
   const counts: Record<string, number> = data.counts || {};
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
-  if (!total) return null;
+  if (!total) return full ? <div className="small muted">Nothing from the previous system for this client.</div> : null;
   const pick = (k: string) => { setKind(k); setPage(1); };
   return (
     <>
-      <h3 className="b" style={{ fontFamily: "Inter" }}>History from the previous system</h3>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+        <h3 className="b" style={{ fontFamily: "Inter" }}>History from the previous system</h3>
+        {!full && <a className="btn sm ghost" href={`/clients/${clientId}/history`} target="_blank" rel="noreferrer">Open full view</a>}</div>
       <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
         <button className={`btn sm ${kind === "" ? "primary" : "ghost"}`} onClick={() => pick("")}>All ({total})</button>
         {Object.entries(counts).map(([k, n]) => (
           <button key={k} className={`btn sm ${kind === k ? "primary" : "ghost"}`} onClick={() => pick(k)}>{data.labels[k] || k} ({n})</button>))}
       </div>
+      <div style={{ marginBottom: 8 }}><SearchBox value={find} onChange={(v: string) => { setFind(v); setPage(1); }} placeholder="Find by order no., treatment, staff, outlet…" /></div>
       <div className="card flush"><table className="t">
-        <thead><tr><th>Date</th>{!kind && <th>Type</th>}<th>Details</th><th className="num">Qty</th><th className="num">Amount</th></tr></thead>
+        <thead><tr><th>Date</th>{!kind && <th>Type</th>}<th>Details</th>{full && <th>Staff</th>}<th className="num">Qty</th><th className="num">Amount</th></tr></thead>
         <tbody>{data.results.map((r: any) => (
-          <tr key={r.id} title={Object.entries(r.data || {}).map(([a, b]) => `${a}: ${b}`).join("\n")}>
+          <tr key={r.id} style={{ cursor: "pointer" }} onClick={() => setOpen(r.id)} title="Click for full details and linked records">
             <td className="small" style={{ whiteSpace: "nowrap" }}>{r.at ? fmtDateTime(r.at) : "—"}</td>
             {!kind && <td className="small">{data.labels[r.kind] || r.kind}</td>}
-            <td className="small"><div>{r.description}</div><div className="muted">{[r.reference, r.outlet, r.staff, r.status].filter(Boolean).join(" · ")}</div></td>
+            <td className="small"><div>{r.description}</div><div className="muted">{[r.reference, r.outlet, !full && r.staff, r.status].filter(Boolean).join(" · ")}</div></td>
+            {full && <td className="small">{r.staff}</td>}
             <td className="num">{r.qty != null && Number(r.qty) !== 0 ? Number(r.qty) : ""}</td>
             <td className="num">{r.amount != null ? rm(r.amount) : ""}</td></tr>))}
+          {!data.results.length && <tr><td className="empty" colSpan={6}>Nothing matches "{find}"</td></tr>}
         </tbody></table></div>
       <div className="row" style={{ gap: 8, marginTop: 8 }}>
         {page > 1 && <button className="btn sm ghost" onClick={() => setPage(page - 1)}>Newer</button>}
         {data.has_more && <button className="btn sm ghost" onClick={() => setPage(page + 1)}>Older</button>}
-        <span className="small muted">Read-only. Hover a row for every detail.</span>
+        <span className="small muted">Read-only. Click a row for every detail and the records linked to it.</span>
       </div>
+      {open && <HistoryDetail clientId={clientId} recId={open} onOpen={setOpen} onClose={() => setOpen(null)} />}
     </>
+  );
+}
+
+/* One previous-system record in full, with the sale / payments / redemptions on the same order and the package it became. */
+function HistoryDetail({ clientId, recId, onOpen, onClose }: { clientId: number; recId: number; onOpen: (id: number) => void; onClose: () => void }) {
+  const { data, error } = useQuery({ queryKey: ["client-history-item", clientId, recId], queryFn: () => api(`/clients/${clientId}/history/${recId}`) });
+  const r = data?.record;
+  const label = (k: string) => data?.labels?.[k] || k;
+  return (
+    <Modal title={r ? `${label(r.kind)}${r.reference ? ` · ${r.reference}` : ""}` : "Previous-system record"} onClose={onClose}>
+      <ErrorText error={error} />
+      {!r ? <div className="small muted">Loading…</div> : <div className="col" style={{ gap: 12, maxHeight: "70vh", overflowY: "auto" }}>
+        <div className="small muted">{data.client.name} · {data.client.code}</div>
+        <table className="t small"><tbody>
+          {([["Date", r.at ? fmtDateTime(r.at) : ""], ["Type", label(r.kind)], ["Reference", r.reference], ["Outlet", r.outlet], ["Details", r.description],
+            ["Staff", r.staff], ["Status", r.status], ["Quantity", r.qty != null && Number(r.qty) !== 0 ? String(Number(r.qty)) : ""],
+            ["Amount", r.amount != null ? rm(r.amount) : ""]] as [string, string][]).filter(([, v]) => v)
+            .concat(Object.entries(r.data || {}).map(([k, v]) => [k, String(v)] as [string, string]))
+            .map(([k, v]) => <tr key={k}><td className="muted" style={{ width: "40%" }}>{k}</td><td>{v}</td></tr>)}
+        </tbody></table>
+        {data.packages.length > 0 && <div>
+          <h3 className="b" style={{ fontFamily: "Inter", fontSize: 15 }}>In this system now</h3>
+          {data.packages.map((p: any) => (
+            <div key={p.id} className="card" style={{ padding: 10, marginTop: 6 }}>
+              <div className="row"><b className="grow">{p.service_name}</b><span><b>{p.sessions_left}</b> of {p.sessions_total} left{p.sessions_locked > 0 && <span style={{ color: "#A4452C" }}> · {p.sessions_locked} locked</span>}</span></div>
+              <div className="small muted">{p.expires ? `Expires ${p.expires}` : "No expiry"}{p.note && ` · ${p.note}`}</div>
+              <PackageMoney bal={p} compact /></div>))}
+        </div>}
+        <div>
+          <h3 className="b" style={{ fontFamily: "Inter", fontSize: 15 }}>Linked records{data.references.length ? ` (${data.references.join(", ")})` : ""}</h3>
+          {!data.related.length ? <div className="small muted">No other records on this order.</div> :
+            <table className="t small"><tbody>{data.related.map((x: any) => (
+              <tr key={x.id} style={{ cursor: "pointer" }} onClick={() => onOpen(x.id)}>
+                <td style={{ whiteSpace: "nowrap" }}>{x.at ? fmtDateTime(x.at) : "—"}</td><td>{label(x.kind)}</td>
+                <td><div>{x.description}</div><div className="muted">{[x.reference, x.outlet, x.staff, x.status].filter(Boolean).join(" · ")}</div></td>
+                <td className="num">{x.amount != null ? rm(x.amount) : x.qty != null && Number(x.qty) ? `× ${Number(x.qty)}` : ""}</td></tr>))}
+            </tbody></table>}
+        </div>
+      </div>}
+    </Modal>
+  );
+}
+
+/* Full-page view of a client's previous-system history. */
+export function ClientHistoryPage() {
+  const id = Number(window.location.pathname.split("/")[2]);
+  const { data: c } = useQuery({ queryKey: ["client", id], queryFn: () => api(`/clients/${id}`) });
+  return (
+    <Page title={c ? `${c.name} — previous-system history` : "Previous-system history"} sub={c ? `${c.code}${c.phone ? ` · ${c.phone}` : ""}` : ""}>
+      <ClientHistory clientId={id} full />
+    </Page>
   );
 }
 

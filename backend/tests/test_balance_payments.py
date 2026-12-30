@@ -79,3 +79,25 @@ def test_package_total_and_paid(api, frontdesk, tess, svc):
     assert api(frontdesk).post(url, {"price": "900"}, format="json").status_code == 400
     assert api(frontdesk).post(url, {"price": "3200"}, format="json").data["money"]["paid"] == "2212.00"
     assert m()["price_source"] == "set"
+
+
+def test_history_detail_links_the_order(api, frontdesk, tess, svc):
+    from django.utils import timezone
+    from people.models import LegacyRecord
+    c = tess.client
+    sale = LegacyRecord.objects.create(client=c, kind="SALE", reference="SO-88", at=timezone.now(), amount=D("3000"),
+                                       description="Sale", data={"Payment to Date": "1,512.00"})
+    pay = LegacyRecord.objects.create(client=c, kind="PAYMENT", reference="OR-1", at=timezone.now(), amount=D("1512"),
+                                      data={"Invoice #": "SO-88", "Payment Mode": "Card"})
+    red = LegacyRecord.objects.create(client=c, kind="REDEMPTION", reference="RD-5", at=timezone.now(),
+                                      data={"SO #": "SO-88"})
+    LegacyRecord.objects.create(client=c, kind="PAYMENT", reference="OR-2", at=timezone.now(), data={"Invoice #": "SO-99"})
+    bal = PackageBalance.objects.create(client=c, service=svc["FC-024"], sessions_total=10, sessions_left=6,
+                                        client_owing=D("1488"), source="migration", reference="SO-88")
+    d = api(frontdesk).get(f"/api/clients/{c.pk}/history/{sale.pk}").data
+    assert {r["id"] for r in d["related"]} == {pay.pk, red.pk} and d["packages"][0]["id"] == bal.pk
+    # from the payment, the sale it paid for and the package are found too
+    d = api(frontdesk).get(f"/api/clients/{c.pk}/history/{pay.pk}").data
+    assert sale.pk in {r["id"] for r in d["related"]} and d["packages"][0]["id"] == bal.pk
+    h = api(frontdesk).get(f"/api/clients/{c.pk}/history", {"find": "SO-88"}).data
+    assert {r["id"] for r in h["results"]} == {sale.pk, pay.pk, red.pk}
