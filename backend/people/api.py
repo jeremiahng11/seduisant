@@ -64,6 +64,19 @@ class ClientSerializer(serializers.ModelSerializer):
     name = serializers.CharField(source="user.name")
     phone = serializers.SerializerMethodField()
     previous_phones = serializers.SerializerMethodField()
+    consultant_match = serializers.SerializerMethodField()
+
+    def get_consultant_match(self, c):
+        """No consultant linked yet: the staff member her old-system consultant name points at (if clear)."""
+        if c.consultant_id or not c.legacy_consultant:
+            return None
+        m = self.context.setdefault("_matcher", None)
+        if m is None:
+            from people.consultants import Matcher
+            m = self.context["_matcher"] = Matcher()
+        sp = m.match(c.legacy_consultant, getattr(c.home_outlet, "code", ""))
+        return {"id": sp.pk, "name": sp.user.name} if sp else None
+
     consultant_name = serializers.CharField(source="consultant.user.name", default=None, read_only=True)
     relationship = serializers.SerializerMethodField()
     has_app_login = serializers.SerializerMethodField()
@@ -72,7 +85,7 @@ class ClientSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Client
-        fields = ["id", "code", "name", "phone", "previous_phones", "has_app_login", "has_password", "tier", "home_outlet", "consultant", "consultant_name",
+        fields = ["id", "code", "name", "phone", "previous_phones", "has_app_login", "has_password", "tier", "home_outlet", "consultant", "consultant_name", "consultant_match",
                   "wallet_balance", "points", "skin_notes", "marketing_consent", "relationship", "membership_no",
                   "date_of_birth", "source", "first_visit", "legacy_consultant", "outstanding", "products_owed",
                   "legacy_code", "gender", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid"]
@@ -361,12 +374,38 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         audit.log("member.password_reset", actor=request.user, entity="Client", entity_id=c.pk, after={"client": c.code})
         return Response({"phone": u.phone, "temporary_password": temp})
 
+    @action(detail=False, methods=["get", "post"], url_path="legacy-consultants",
+            permission_classes=[HasCap.of("clients.assign")])
+    def legacy_consultants(self, request):
+        """GET: consultant names from the previous system on clients with no consultant yet, how many clients each,
+        and the staff member each seems to be. POST {links: [{name, staff_id}]}: assign those clients."""
+        from people import consultants
+        if request.method == "GET":
+            m = consultants.Matcher()
+            rows = []
+            for r in consultants.unlinked_names():
+                sp = m.match(r["legacy_consultant"])
+                rows.append({"name": r["legacy_consultant"], "clients": r["n"],
+                             "suggested": {"id": sp.pk, "name": sp.user.name} if sp else None})
+            return Response(rows)
+        done, total = [], 0
+        with transaction.atomic():
+            for it in request.data.get("links") or []:
+                sp = StaffProfile.objects.select_related("user").filter(pk=it.get("staff_id"), user__is_active=True).first()
+                if sp and (it.get("name") or "").strip():
+                    n = consultants.link(it["name"], sp, request.user)
+                    total += n
+                    done.append({"name": it["name"], "staff": sp.user.name, "clients": n})
+        return Response({"linked": total, "rows": done})
+
     @action(detail=False, methods=["get"], url_path="owing", permission_classes=[HasCap.of("sales.pos", "reports.group")])
     def owing(self, request):
         """Clients who still owe money from the previous system — a general balance and / or packages not fully
         paid — for the Sales & Invoices page. Same client visibility as the client list. ?q= to search."""
         from django.db.models import Prefetch, Sum
         from people import package_money
+        from people.consultants import Matcher
+        matcher = Matcher()
         qs = self.get_queryset().filter(Q(outstanding__gt=0) | Q(packages__client_owing__gt=0)).distinct()
         q = (request.query_params.get("q") or "").strip()
         if q:
@@ -386,6 +425,9 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
             rows.append({"id": c.pk, "name": c.user.name, "code": c.code, "phone": "" if (c.user.phone or "").startswith("~") else c.user.phone,
                          "outlet": getattr(c.home_outlet, "name", ""), "consultant": c.consultant_id,
                          "consultant_name": c.consultant.user.name if c.consultant else c.legacy_consultant,
+                         "consultant_match": (lambda sp: {"id": sp.pk, "name": sp.user.name} if sp else None)(
+                             None if c.consultant_id or not c.legacy_consultant else
+                             matcher.match(c.legacy_consultant, getattr(c.home_outlet, "code", ""))),
                          "outstanding": str(c.outstanding),
                          "packages": [{"id": b.pk, "service_name": b.service.name,
                                        "package_name": b.package.name if b.package else (b.note or ""),
@@ -407,7 +449,8 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
                                                      also_general=str(d.get("also_general")).lower() in ("1", "true"),
                                                      credit_staff=staff, ref=d.get("ref", ""),
                                                      details={k: d.get(k) for k in ("payment_type", "card_type", "bank", "bank_name",
-                                                                                     "approval_code", "remarks", "ref") if d.get(k)})
+                                                                                     "approval_code", "remarks", "ref") if d.get(k)},
+                                                     items=d.get("payments") or None)
         c.refresh_from_db()
         return Response({"invoice": inv.code, "invoice_id": inv.pk, "unlocked": unlocked,
                          "outstanding": str(c.outstanding),

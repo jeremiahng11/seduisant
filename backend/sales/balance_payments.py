@@ -17,12 +17,15 @@ METHODS = ("CARD", "CASH", "DUITNOW", "EWALLET", "FPX", "WALLET")
 
 
 @transaction.atomic
-def record(client, amount, method, by, *, balance_id=None, also_general=False, credit_staff=None, ref="", details=None):
+def record(client, amount, method, by, *, balance_id=None, also_general=False, credit_staff=None, ref="", details=None,
+           items=None):
+    """`items` pays it several ways at once (part cash, part card): [{payment_type, amount, card_type, bank, ...}]."""
     from sales import payment_types
     client = Client.objects.select_for_update().get(pk=client.pk)
-    amount, pay_fields = payment_types.fields({**(details or {}), "method": method, "amount": amount,
-                                               "ref": (details or {}).get("ref", ref)})
-    method = pay_fields["method"]
+    parsed = [payment_types.fields(it) for it in items] if items else \
+        [payment_types.fields({**(details or {}), "method": method, "amount": amount, "ref": (details or {}).get("ref", ref)})]
+    amount = sum((a for a, _ in parsed), Decimal("0"))
+    method = parsed[0][1]["method"] if len(parsed) == 1 else "MIXED"
     bal = None
     if balance_id:
         bal = PackageBalance.objects.select_for_update(of=("self",)).select_related("package", "service").filter(
@@ -51,7 +54,8 @@ def record(client, amount, method, by, *, balance_id=None, also_general=False, c
                                       service=bal.service if bal and not bal.package_id else None, balance=bal)
     if credit_staff is not None:
         LineCredit.objects.create(line=line, staff=credit_staff, share=Decimal("100"))
-    Payment.objects.create(invoice=inv, amount=amount, **pay_fields)
+    for a, f in parsed:
+        Payment.objects.create(invoice=inv, amount=a, **f)
     before = {"outstanding": str(client.outstanding)}
     unlocked = 0
     if bal:
