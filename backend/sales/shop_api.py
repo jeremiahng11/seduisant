@@ -67,6 +67,14 @@ def shop_checkout(request):
         raise BusinessError("not_payable", "This order can't be paid online. Please contact the outlet.")
     audit.log("shop.order", actor=request.user, outlet=outlet.pk, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "total": str(inv.total), "items": len(lines)})
+    if not conf.get("ONLINE_PAYMENTS"):
+        # pay at the outlet: the order waits there; it is handed over once staff mark it paid
+        from core.notify import notify
+        from core.models import Role, User
+        for u in User.objects.filter(outlet=outlet, is_active=True, role__in=[Role.OUTLET_MANAGER, Role.FRONT_DESK]):
+            notify(u, "shop_order", "New app order to collect", f"{client.user.name} · {inv.code}", invoice=inv.pk)
+        return Response({"invoice": InvoiceSerializer(inv, context={"request": request}).data, "paid": False,
+                         "pay_at_outlet": True})
     co = provider().checkout(inv, request.data.get("method", "FPX"))
     if co.get("completed"):
         inv = services.mark_paid(inv, co.get("method", "FPX"), inv.total, co["ref"], by=request.user)

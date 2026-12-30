@@ -26,6 +26,8 @@ class Invoice(models.Model):
     currency = models.CharField(max_length=3, default="MYR")
     total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
     refunded = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
+    paid_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"),
+                                      help_text="Paid so far (package instalments); equals total once paid")
     created_by = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
     paid_at = models.DateTimeField(null=True, blank=True, db_index=True)

@@ -205,6 +205,8 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
 
     if amount == 0:
         status, due = S.CONFIRMED, None
+    elif not conf.get("ONLINE_PAYMENTS"):
+        status, due = S.CONFIRMED, None          # paid at the outlet; stays unpaid until staff mark it paid
     elif is_staff:
         release = start - timedelta(days=int(conf.get("STAFF_BOOKING_RELEASE_DAYS")))
         due = max(release, min(timezone.now() + timedelta(hours=2), start))
@@ -235,6 +237,10 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
                    f"{', '.join(svc.name for svc, _ in services)} · {timezone.localtime(start):%a %d %b, %H:%M} · "
                    f"{therapist.user.name} · {outlet.name}", appointment=appt.pk,
                    date=timezone.localtime(start).date().isoformat())
+    if status == S.CONFIRMED and amount > 0:
+        notify(client.user, "booking_confirmed", "Booking confirmed",
+               f"{outlet.name} · {start:%a %d %b, %I:%M %p}–{end:%I:%M %p} · pay {currency.fmt(amount)} at the outlet",
+               appointment=appt.pk)
     if is_staff and status == S.AWAITING_PAYMENT:
         notify(client.user, "payment_request", "Please pay to confirm your booking",
                f"{outlet.name} · {start:%a %d %b, %I:%M %p} · {currency.fmt(amount)}", appointment=appt.pk)
@@ -249,7 +255,9 @@ def pay_booking(appt, by, method="FPX", provider_ref=""):
     """Client pays (or staff records payment). Creates the invoice and confirms the slot."""
     from sales import services as sales
     appt = Appointment.objects.select_for_update().get(pk=appt.pk)
-    if appt.status != S.AWAITING_PAYMENT:
+    unpaid_confirmed = appt.status in (S.CONFIRMED, S.CHECKED_IN, S.AWAITING_CLIENT, S.COMPLETED) and appt.paid_at is None \
+        and appt.amount_due > 0
+    if appt.status != S.AWAITING_PAYMENT and not unpaid_confirmed:
         raise BusinessError("not_awaiting_payment", "This booking is not waiting for payment")
     if appt.payment_due_at and appt.payment_due_at < timezone.now() and appt.source == Appointment.Source.APP:
         raise BusinessError("hold_expired", "Your slot hold expired. Please choose the time again.", 410)
@@ -259,6 +267,11 @@ def pay_booking(appt, by, method="FPX", provider_ref=""):
     inv = sales.create_invoice(outlet=appt.outlet, client=appt.client, channel="APP" if by.role == Role.CLIENT else "POS",
                                lines=lines, by=by, appointment=appt)
     sales.mark_paid(inv, method, inv.total, provider_ref, by=by)
+    if unpaid_confirmed:
+        appt.paid_at = timezone.now()
+        appt.save(update_fields=["paid_at"])
+        audit.log("booking.paid", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk)
+        return appt
     appt.status, appt.paid_at = S.CONFIRMED, timezone.now()
     appt.save(update_fields=["status", "paid_at"])
     audit.log("booking.paid", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk)

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Bell, BellOff, Check, Fingerprint, Share, Trash2, ChevronLeft, Clock, Download, FileText, Gift, Info, MapPin, Repeat, ShieldCheck, Sparkles, Store } from "lucide-react";
-import { api, download, fmtDate, fmtTime, initials, isoDate, list, rm } from "./api";
+import { api, download, fmtDate, fmtTime, initials, isoDate, list, PAYMENTS, rm } from "./api";
 import { useMe } from "./main";
 import { disablePush, enablePush, pushState, type PushState } from "./push";
 import { addPasskey, passkeySupported, platformAuthenticator, signInWithPasskey } from "./passkey";
@@ -138,6 +138,8 @@ export function Home() {
   const { data: invs = [] } = useQuery({ queryKey: ["my-invoices"], queryFn: () => list("/invoices?status=UNPAID&limit=20"), refetchInterval: 60000 });
   const toConfirm = appts.filter((a: any) => a.status === "AWAITING_CLIENT");
   const upcoming = appts.filter((a: any) => ["CONFIRMED", "CHECKED_IN"].includes(a.status)).sort((a: any, b: any) => a.start.localeCompare(b.start));
+  const unpaidAppts = appts.filter((a: any) => !a.paid_at && Number(a.amount_due) > 0 && ["CONFIRMED", "CHECKED_IN", "AWAITING_PAYMENT"].includes(a.status));
+  const owed = invs.reduce((s: number, i: any) => s + Number(i.balance ?? i.total), 0) + unpaidAppts.reduce((s: number, a: any) => s + Number(a.amount_due), 0) + Number(prof?.outstanding || 0);
   const [push, setPush] = useState<PushState | null>(null);
   const [nudgeOff, setNudgeOff] = useState(() => { try { return localStorage.getItem("push-nudge") === "no"; } catch { return false; } });
   useEffect(() => { pushState().then(setPush); }, []);
@@ -155,13 +157,13 @@ export function Home() {
           <div className="row"><ShieldCheck color="#7A5C9E" /><div className="grow"><b>Please confirm your treatment</b><div className="small muted">{a.items.map((i: any) => i.service_name).join(", ")} with {a.performer_name || a.therapist_name}</div></div><ArrowRight size={18} /></div>
         </Link>
       ))}
-      {invs.length > 0 && (
+      {owed > 0 && (
         <Link to="/invoices" className="card row" style={{ textDecoration: "none", color: "inherit", border: "2px solid #D8B48A" }}>
-          <FileText color="#8D571F" /><div className="grow"><b>{invs.length === 1 ? "You have an invoice to pay" : `You have ${invs.length} invoices to pay`}</b>
-            <div className="small muted">{rm(invs.reduce((s: number, i: any) => s + Number(i.total), 0))}{invs[0].due_date && ` · due ${fmtDate(invs[0].due_date)}`}</div></div><ArrowRight size={18} />
+          <FileText color="#8D571F" /><div className="grow"><b>Outstanding: {rm(owed)}</b>
+            <div className="small muted">{PAYMENTS.online ? "Tap to see what's due and pay" : "Pay at the outlet on your next visit · tap for details"}</div></div><ArrowRight size={18} />
         </Link>
       )}
-      {toPay.map((a: any) => (
+      {PAYMENTS.online && toPay.map((a: any) => (
         <div key={a.id} className="card dark">
           <div className="row"><span className="badge a">Payment needed</span><span className="grow" /><span className="small" style={{ color: "#B9C1C6" }}>{a.source === "STAFF" ? "Booked for you by the outlet" : "Hold expires soon"}</span></div>
           <div className="b" style={{ marginTop: 10, fontSize: 17 }}>{a.items.map((i: any) => i.service_name).join(" + ")}</div>
@@ -180,7 +182,8 @@ export function Home() {
       {upcoming.slice(0, 3).map((a: any) => (
         <Link key={a.id} to={`/bookings/${a.id}`} className="card row" style={{ textDecoration: "none", color: "inherit" }}>
           <div className="tile" style={{ width: 54, height: 54 }}><Sparkles color="#8D571F" /></div>
-          <div className="grow"><b>{a.items.map((i: any) => i.service_name).join(", ")}</b><div className="small muted">{fmtDate(a.start)} · {fmtTime(a.start)} · {a.performer_name || a.therapist_name}</div></div><Badge s={a.status} />
+          <div className="grow"><b>{a.items.map((i: any) => i.service_name).join(", ")}</b><div className="small muted">{fmtDate(a.start)} · {fmtTime(a.start)}–{fmtTime(a.end)} · {a.performer_name || a.therapist_name} · {a.outlet_name}</div>
+            {!a.paid_at && Number(a.amount_due) > 0 && <div className="small" style={{ color: "#A4452C" }}>Pay {rm(a.amount_due)} at the outlet</div>}</div><Badge s={a.status} />
         </Link>
       ))}
       {!upcoming.length && <div className="card muted small">No upcoming treatments. <Link to="/book">Book one →</Link></div>}
@@ -301,12 +304,14 @@ export function Bookings() {
   const [tab, setTab] = useState("upcoming");
   const { data = [] } = useQuery({ queryKey: ["my-appts"], queryFn: () => list("/appointments?limit=100") });
   const groups: Record<string, string[]> = { pay: ["AWAITING_PAYMENT"], upcoming: ["CONFIRMED", "CHECKED_IN", "AWAITING_CLIENT"], past: ["COMPLETED", "FLAGGED", "CANCELLED", "RELEASED", "NO_SHOW"] };
-  const rows = data.filter((a: any) => groups[tab].includes(a.status));
+  const unpaid = (a: any) => !a.paid_at && Number(a.amount_due) > 0 && !["CANCELLED", "RELEASED", "NO_SHOW"].includes(a.status);
+  const rows = data.filter((a: any) => tab === "pay" ? (a.status === "AWAITING_PAYMENT" || unpaid(a)) : groups[tab].includes(a.status))
+    .sort((a: any, b: any) => tab === "past" ? b.start.localeCompare(a.start) : a.start.localeCompare(b.start));
   return (
     <div className="col">
       <div className="h1">My bookings</div>
       <div className="row" style={{ background: "#F1E9E4", borderRadius: 14, padding: 4, gap: 4 }}>
-        {[["pay", `To pay (${data.filter((a: any) => a.status === "AWAITING_PAYMENT").length})`], ["upcoming", "Upcoming"], ["past", "Past"]].map(([k, l]) => (
+        {[["upcoming", "Upcoming"], ["pay", `To pay (${data.filter((a: any) => a.status === "AWAITING_PAYMENT" || unpaid(a)).length})`], ["past", "Past"]].map(([k, l]) => (
           <button key={k} className="grow b small" style={{ padding: 9, borderRadius: 11, border: "none", background: tab === k ? "#fff" : "transparent" }} onClick={() => setTab(k)}>{l}</button>
         ))}
       </div>
@@ -314,7 +319,8 @@ export function Bookings() {
         <Link key={a.id} to={a.status === "AWAITING_CLIENT" ? `/confirm/${a.id}` : `/bookings/${a.id}`} className="card" style={{ textDecoration: "none", color: "inherit" }}>
           <div className="row"><Badge s={a.status} /><span className="grow" /><span className="small muted">{a.source === "STAFF" ? "Booked by outlet" : a.code}</span></div>
           <div className="b" style={{ marginTop: 8 }}>{a.items.map((i: any) => i.service_name).join(" + ")}</div>
-          <div className="small muted">{fmtDate(a.start)} · {fmtTime(a.start)} · {a.performer_name || a.therapist_name} · {a.outlet_name}</div>
+          <div className="small muted">{fmtDate(a.start)} · {fmtTime(a.start)}–{fmtTime(a.end)} · {a.performer_name || a.therapist_name} · {a.outlet_name}</div>
+          {unpaid(a) && <div className="small" style={{ color: "#A4452C" }}>{rm(a.amount_due)} to pay at the outlet</div>}
         </Link>
       ))}
       {!rows.length && <div className="card muted small">Nothing here.</div>}
@@ -350,7 +356,9 @@ export function BookingDetail() {
         <div className="small muted">{fmtDate(a.start)} · {fmtTime(a.start)}–{fmtTime(a.end)}</div>
         <div className="row" style={{ marginTop: 10 }}><span className="av" style={{ width: 30, height: 30, fontSize: 11 }}>{initials(a.performer_name || a.therapist_name)}</span><span className="small">{a.performer_name || a.therapist_name}</span><MapPin size={15} color="#8A9399" /><span className="small">{a.outlet_name}</span></div>
       </div>
-      {a.status === "AWAITING_PAYMENT" && <>
+      {!a.paid_at && Number(a.amount_due) > 0 && !PAYMENTS.online && !["CANCELLED", "RELEASED", "NO_SHOW"].includes(a.status) &&
+        <div className="note"><Info size={16} color="#8D571F" /><span>Please pay {rm(a.amount_due)} at the outlet. Your booking is confirmed.</span></div>}
+      {a.status === "AWAITING_PAYMENT" && PAYMENTS.online && <>
         <div className="note"><Clock size={16} color="#C8861C" /><span>Pay {rm(a.amount_due)}{a.payment_due_at ? ` by ${fmtDate(a.payment_due_at)} ${fmtTime(a.payment_due_at)}` : ""} to keep this slot. It's confirmed only once paid.</span></div>
         <button className="cta" onClick={pay}>Pay {rm(a.amount_due)}</button>
       </>}
@@ -444,7 +452,7 @@ export function Me() {
         <div className="grow"><b>My packages</b><div className="small muted">Sessions you've bought, products waiting, wallet</div></div><ArrowRight size={18} />
       </Link>
       <Link to="/invoices" className="card row" style={{ textDecoration: "none", color: "inherit" }}>
-        <div className="grow"><b>Invoices</b><div className="small muted">View, download and pay invoices from the outlet</div></div><ArrowRight size={18} />
+        <div className="grow"><b>Bills & purchases</b><div className="small muted">What you owe, what you've paid for, invoices to download</div></div><ArrowRight size={18} />
       </Link>
       <Link to="/payments" className="card row" style={{ textDecoration: "none", color: "inherit" }}>
         <div className="grow"><b>Payment history</b><div className="small muted">Payments and refunds, with receipt numbers</div></div><ArrowRight size={18} />
@@ -485,7 +493,8 @@ export function Invoices() {
   const { data = [], isLoading } = useQuery({ queryKey: ["my-invoices-all"], queryFn: () => list("/invoices?limit=100") });
   const [busy, setBusy] = useState<number | null>(null);
   const [err, setErr] = useState<any>(null);
-  const [done, setDone] = useState<string>("");
+  const [done, setDone] = useState<string>(() => new URLSearchParams(location.search).get("ordered")
+    ? "Order placed. Pay at the outlet when you collect it — we'll keep it ready for you." : "");
   const pay = async (i: any) => {
     setErr(null); setBusy(i.id);
     try {
@@ -503,27 +512,52 @@ export function Invoices() {
     qc.invalidateQueries({ queryKey: ["my-invoices"] }); qc.invalidateQueries({ queryKey: ["my-invoices-all"] });
     if (r.status === "OPEN" || r.status === "CHECKING") setTimeout(() => qc.invalidateQueries({ queryKey: ["my-invoices-all"] }), 5000);
   });
-  const label: Record<string, [string, string]> = { UNPAID: ["To pay", "a"], PAID: ["Paid", "g"], VOID: ["Cancelled", "r"] };
+  const { data: prof } = useQuery({ queryKey: ["my-profile"], queryFn: () => api("/me/client") });
+  const [tab, setTab] = useState("due");
+  const isRefunded = (i: any) => !!i.refund_status;
+  const due = data.filter((i: any) => i.status === "UNPAID");
+  const tabs: [string, string, any[]][] = [
+    ["due", `To pay (${due.length})`, due],
+    ["paid", "Paid", data.filter((i: any) => i.status === "PAID" && !isRefunded(i))],
+    ["refunded", "Refunded", data.filter(isRefunded)],
+    ["all", "All", data],
+  ];
+  const rows = tabs.find((t) => t[0] === tab)?.[2] || [];
+  const owed = due.reduce((s: number, i: any) => s + Number(i.balance ?? i.total), 0) + Number(prof?.outstanding || 0);
+  const label = (i: any): [string, string] => i.refund_status === "REFUNDED" ? ["Refunded", "r"] : i.refund_status === "PARTLY_REFUNDED" ? ["Partly refunded", "a"]
+    : i.status === "UNPAID" && Number(i.paid_amount) > 0 ? ["Partly paid", "a"] : ({ UNPAID: ["To pay", "a"], PAID: ["Paid", "g"], VOID: ["Cancelled", "r"] } as any)[i.status] || [i.status, "n"];
   return (
     <div className="col">
-      <Back title="Invoices" />
+      <Back title="Bills & purchases" />
       {done && <div className="note">{done}</div>}
+      <div className="card row"><div className="grow"><div className="small muted">Outstanding</div><b style={{ fontSize: 22 }}>{rm(owed)}</b></div>
+        {!PAYMENTS.online && owed > 0 && <span className="small muted" style={{ maxWidth: 160, textAlign: "right" }}>Pay at the outlet on your next visit</span>}</div>
+      {Number(prof?.outstanding || 0) > 0 && <div className="card small">Balance from before the app: <b>{rm(prof.outstanding)}</b></div>}
+      <div className="row" style={{ background: "#F1E9E4", borderRadius: 14, padding: 4, gap: 4 }}>
+        {tabs.map(([k, l]) => <button key={k} className="grow b small" style={{ padding: 9, borderRadius: 11, border: "none", background: tab === k ? "#fff" : "transparent" }} onClick={() => setTab(k)}>{l}</button>)}
+      </div>
       <Err e={err} />
       {isLoading && <div className="small muted">Loading…</div>}
-      {!isLoading && !data.length && <div className="card small muted">No invoices yet.</div>}
-      {data.map((i: any) => (
+      {!isLoading && !rows.length && <div className="card small muted">Nothing here.</div>}
+      {rows.map((i: any) => (
         <div key={i.id} className="card col" style={{ gap: 8 }}>
-          <div className="row"><b className="grow">{i.code}</b><span className={`badge ${label[i.status]?.[1] || "n"}`}>{label[i.status]?.[0] || i.status}</span></div>
+          <div className="row"><b className="grow">{i.code}</b><span className={`badge ${label(i)[1]}`}>{label(i)[0]}</span></div>
           <div className="small muted">{i.outlet_name} · {fmtDate(i.created_at)}{i.status === "UNPAID" && i.due_date ? ` · due ${fmtDate(i.due_date)}` : ""}{i.status === "PAID" && i.paid_at ? ` · paid ${fmtDate(i.paid_at)}` : ""}</div>
-          {i.lines.map((l: any) => <div key={l.id} className="row small"><span className="grow">{l.qty}× {l.name}</span><span>{rm(Number(l.unit_price) * l.qty)}</span></div>)}
+          {i.lines.map((l: any) => <div key={l.id} className="row small"><span className="grow">{l.qty}× {l.name}{l.description && l.combo ? ` (${l.description})` : ""}</span><span>{rm(Number(l.unit_price) * l.qty)}</span></div>)}
           {i.notes && <div className="small muted">{i.notes}</div>}
           <div className="row"><b className="grow">Total</b><b>{rm(i.total)}</b></div>
+          {i.status === "UNPAID" && Number(i.paid_amount) > 0 && <div className="row small"><span className="grow">Paid so far</span><span>{rm(i.paid_amount)}</span></div>}
+          {i.status === "UNPAID" && <div className="row small b"><span className="grow">Balance to pay</span><span>{rm(i.balance ?? i.total)}</span></div>}
+          {Number(i.refunded) > 0 && <div className="row small" style={{ color: "#3E8E6A" }}><span className="grow">Refunded</span><span>{rm(i.refunded)}</span></div>}
           <div className="row" style={{ gap: 8 }}>
             <button className="pill" onClick={() => download(`/invoices/${i.id}/pdf`, `Seduisant_${i.code}.pdf`).catch(setErr)}><Download size={14} />PDF</button>
-            {i.status === "UNPAID" && <button className="cta" style={{ flex: 1, padding: 12 }} disabled={busy === i.id} onClick={() => pay(i)}>{busy === i.id ? "Processing…" : `Pay ${rm(i.total)}`}</button>}
+            {i.status === "UNPAID" && (PAYMENTS.online
+              ? <button className="cta" style={{ flex: 1, padding: 12 }} disabled={busy === i.id} onClick={() => pay(i)}>{busy === i.id ? "Processing…" : `Pay ${rm(i.balance ?? i.total)}`}</button>
+              : <span className="small muted grow" style={{ textAlign: "right" }}>Pay at the outlet{i.instalments_allowed ? " (instalments OK for packages)" : ""}</span>)}
           </div>
         </div>
       ))}
+      <Link to="/payments" className="card row" style={{ textDecoration: "none", color: "inherit" }}><div className="grow"><b>Payment history</b><div className="small muted">Every payment and refund</div></div><ArrowRight size={18} /></Link>
     </div>
   );
 }
@@ -571,7 +605,7 @@ export function Shop() {
       const r: any = await startPayment("/shop/checkout", { outlet, items: cart.items.map(({ item_type, item_id, qty, combo_id }) => ({ item_type, item_id, qty, combo_id })) });
       if (r?.redirected) { update({ outlet, items: [] }); return; }
       update({ outlet, items: [] }); qc.invalidateQueries();
-      nav(`/invoices?done=1`);
+      nav(r?.pay_at_outlet ? `/invoices?ordered=1` : `/invoices?done=1`);
     } catch (e) { setErr(e); } finally { setBusy(false); }
   };
   const outletName = outlets.find((o: any) => o.id === outlet)?.name;
@@ -585,9 +619,10 @@ export function Shop() {
       </div>
       <div className="card small"><MapPin size={15} color="#8D571F" /> <b>{outletName}</b><div className="muted" style={{ marginTop: 6 }}>
         Your products wait at this outlet for you to collect on your next visit.</div></div>
-      <div className="card small muted">You'll pay in ringgit on Stripe's secure page: card, FPX online banking or e-wallet.</div>
+      <div className="card small muted">{PAYMENTS.online ? "You'll pay in ringgit on Stripe's secure page: card, FPX online banking or e-wallet."
+        : "You pay at the outlet when you collect your order (card, cash or DuitNow QR)."}</div>
       <Err e={err} />
-      <button className="cta" disabled={busy || !count} onClick={pay}>{busy ? "Opening payment…" : `Pay ${rm(total)}`}</button>
+      <button className="cta" disabled={busy || !count} onClick={pay}>{busy ? (PAYMENTS.online ? "Opening payment…" : "Placing order…") : PAYMENTS.online ? `Pay ${rm(total)}` : `Place order · pay ${rm(total)} at the outlet`}</button>
     </div>
   );
 
