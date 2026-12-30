@@ -200,7 +200,7 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
 const TIMES = Array.from({ length: (CLOSE - OPEN) * 12 + 1 }, (_, i) => `${String(OPEN + Math.floor(i / 12)).padStart(2, "0")}:${String((i % 12) * 5).padStart(2, "0")}`);
 const addMin = (t: string, m: number) => { const [h, mm] = t.split(":").map(Number); const x = Math.min(h * 60 + mm + m, CLOSE * 60); return `${String(Math.floor(x / 60)).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`; };
 
-function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string; staff: any[]; prefill?: any; onClose: () => void }) {
+export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string; staff: any[]; prefill?: any; onClose: () => void }) {
   const run = useProtected();
   const [q, setQ] = useState("");
   const [client, setClient] = useState<any>(null);

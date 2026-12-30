@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
-import { NavLink, Outlet } from "react-router-dom";
-import { CalendarDays, Camera, CheckCircle2, Clock as ClockIcon, LayoutGrid, LogOut, Plane, QrCode, Receipt, XCircle } from "lucide-react";
-import { api, fmtTime } from "../api";
+import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { CalendarDays, CalendarPlus, Camera, CheckCircle2, ChevronRight, Clock as ClockIcon, FileText, LayoutGrid, LogOut, Menu, Plane, QrCode, Receipt, ScanLine, ShoppingBag, XCircle } from "lucide-react";
+import { api, fmtTime, list } from "../api";
+import { NewBooking } from "./Appointments";
+import { NewSale } from "./Sales";
 import { useAuth } from "../auth";
 import { ErrorText } from "../components/ui";
 import { QrScanner } from "../components/QrScanner";
@@ -9,9 +12,11 @@ import { MyClockCode } from "./Mine";
 
 /* Staff app (/staff): a phone-first home for staff — clock in / out, my day, leave, payslips. Installable on its own. */
 export function StaffShell() {
-  const { me, logout } = useAuth() as any;
-  const tabs: [string, any, string][] = [["/staff", ClockIcon, "Clock"], ["/staff/day", CalendarDays, "My day"], ["/staff/leave", Plane, "Leave"],
-    ["/staff/payslips", Receipt, "Payslips"], ["/", LayoutGrid, "Console"]];
+  const { me, logout, can } = useAuth() as any;
+  const tabs: [string, any, string][] = [["/staff", ClockIcon, "Clock"], ["/staff/today", CalendarDays, "Today"],
+    ...(can("bookings.all", "bookings.outlet", "bookings.own") ? [["/staff/book", CalendarPlus, "Book"]] as [string, any, string][] : []),
+    ...(can("sales.pos", "invoices.create") ? [["/staff/sell", ShoppingBag, "Sell"]] as [string, any, string][] : []),
+    ["/staff/more", Menu, "More"]];
   return (
     <div style={{ minHeight: "100vh", background: "var(--cream, #FAF7F4)", paddingBottom: 76 }}>
       <div className="row" style={{ background: "#2B3238", color: "#fff", padding: "12px 16px", position: "sticky", top: 0, zIndex: 5 }}>
@@ -26,6 +31,59 @@ export function StaffShell() {
             color: isActive && to !== "/" ? "#8D571F" : "#6B747A", textDecoration: "none", fontWeight: isActive && to !== "/" ? 700 : 500 })}>
             <Icon size={20} /><div>{label}</div></NavLink>))}
       </nav>
+    </div>
+  );
+}
+
+/* Book an appointment from the phone (any time range, treatment can be decided later). */
+export function StaffBook() {
+  const { me, can } = useAuth();
+  const nav = useNavigate();
+  const [k, setK] = useState(0);
+  const { data: staff = [] } = useQuery({ queryKey: ["staff", me?.outlet, "beauticians"], enabled: !!me?.outlet,
+    queryFn: () => list(`/staff?outlet=${me?.outlet}&is_beautician=true&limit=100`) });
+  if (!me?.outlet) return <div className="card muted">Your account isn't attached to an outlet. Ask HQ to set it in Users &amp; Roles, or book in the console.</div>;
+  return (
+    <div className="col">
+      <div className="card col"><b>Book an appointment</b><span className="small muted">Choose the client, time and beautician. The treatment can be left to decide later.</span>
+        <button className="btn p" style={{ justifyContent: "center" }} onClick={() => setK(k + 1)}><CalendarPlus size={16} /> New booking</button>
+        {can("bookings.all", "bookings.outlet") && <Link className="btn" style={{ justifyContent: "center" }} to="/appointments">Open the full calendar</Link>}</div>
+      {k > 0 && <NewBooking key={k} outlet={String(me.outlet)} staff={staff} onClose={() => { setK(0); nav("/staff/today"); }} />}
+    </div>
+  );
+}
+
+/* New sale (pay now) or new invoice (pay later) from the phone. */
+export function StaffSell() {
+  const [mode, setMode] = useState<"" | "sale" | "invoice">("");
+  return (
+    <div className="col">
+      <button className="card row" style={{ cursor: "pointer", textAlign: "left", border: "1px solid #E6DCD5" }} onClick={() => setMode("sale")}>
+        <ShoppingBag color="#8D571F" /><div className="grow"><b>New sale</b><div className="small muted">Client pays now — walk-in allowed</div></div><ChevronRight size={18} /></button>
+      <button className="card row" style={{ cursor: "pointer", textAlign: "left", border: "1px solid #E6DCD5" }} onClick={() => setMode("invoice")}>
+        <FileText color="#8D571F" /><div className="grow"><b>New invoice</b><div className="small muted">For a client, with a due date — send to her app, pay later</div></div><ChevronRight size={18} /></button>
+      <Link className="card row" style={{ textDecoration: "none", color: "inherit" }} to="/pos"><Receipt color="#8D571F" /><div className="grow"><b>Sales &amp; invoices</b><div className="small muted">Find a bill, take payment, refunds</div></div><ChevronRight size={18} /></Link>
+      {mode && <NewSale mode={mode} onClose={() => setMode("")} />}
+    </div>
+  );
+}
+
+/* More: leave, payslips, scanning staff (managers), the full console. */
+export function StaffMore() {
+  const { can } = useAuth();
+  const rows: [string, any, string, string, boolean][] = [
+    ["/staff/day", CalendarDays, "My day", "My appointments, sales and commission", true],
+    ["/staff/leave", Plane, "Leave", "Apply for leave or MC, see your balance", true],
+    ["/staff/payslips", Receipt, "Payslips", "Your published payslips", true],
+    ["/scan", ScanLine, "Scan staff clock-in", "Scan a staff member's code to clock her in / out", can("attendance.outlet", "attendance.all")],
+    ["/attendance", ClockIcon, "Attendance", "Who's in, late or left early; remarks", can("attendance.outlet", "attendance.all")],
+    ["/", LayoutGrid, "Full console", "Everything else (calendar, clients, reports…)", true],
+  ];
+  return (
+    <div className="col" style={{ gap: 8 }}>
+      {rows.filter((r) => r[4]).map(([to, Icon, label, sub]) => (
+        <Link key={to} to={to} className="card row" style={{ textDecoration: "none", color: "inherit" }}>
+          <Icon color="#8D571F" size={20} /><div className="grow"><b>{label}</b><div className="small muted">{sub}</div></div><ChevronRight size={18} /></Link>))}
     </div>
   );
 }
