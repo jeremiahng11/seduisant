@@ -18,8 +18,14 @@ export function Pos() {
   const [q, setQ] = useState("");
   const [qLive, setQLive] = useState("");
   useEffect(() => { const t = setTimeout(() => setQLive(q.trim()), 350); return () => clearTimeout(t); }, [q]);
-  const { data = [], isFetching } = useQuery({ queryKey: ["invoices", filter, qLive],
+  const old = filter === "OLD";
+  const { data: invData = [], isFetching: invBusy } = useQuery({ queryKey: ["invoices", filter, qLive], enabled: !old,
     queryFn: () => list(`/invoices?limit=200${filter ? `&status=${filter}` : ""}${qLive ? `&q=${encodeURIComponent(qLive)}` : ""}`) });
+  const { data: owing, isFetching: owBusy } = useQuery({ queryKey: ["owing", qLive], enabled: can("sales.pos", "reports.group"),
+    queryFn: () => api(`/clients/owing${qLive ? `?q=${encodeURIComponent(qLive)}` : ""}`).catch(() => null) });
+  const data = old ? [] : invData;
+  const isFetching = old ? owBusy : invBusy;
+  const [balPay, setBalPay] = useState<any>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: ["invoices"] });
   const act = async (fn: () => Promise<any>) => { setErr(null); try { await fn(); refresh(); } catch (e) { setErr(e); } };
   const send = (i: any) => act(async () => { await api(`/invoices/${i.id}/send`, { body: {} }); alert(`Sent to ${i.client_name}'s app. She'll get a notification and can view, download and pay it under Me → Invoices.`); });
@@ -33,15 +39,32 @@ export function Pos() {
       sub="Add any treatment, product or package. Prices are in RM and checked against each item's approved range. Download the PDF or send it to the client's app to pay."
       actions={<>{can("invoices.create", "sales.pos") && <button className="btn" onClick={() => setSale("invoice")}><FileText size={15} />New invoice</button>}
         {can("sales.pos") && <button className="btn p" onClick={() => setSale("sale")}><Plus size={15} />New sale</button>}</>}>
-      <div className="tabs" style={{ marginBottom: 12 }}>{[["", "All"], ["UNPAID", "Awaiting payment"], ["PAID", "Paid"], ["NEEDS_APPROVAL", "Needs approval"], ["VOID", "Cancelled"]].map(([k, l]) =>
+      <div className="tabs" style={{ marginBottom: 12 }}>{[["", "All"], ["UNPAID", "Awaiting payment"], ["OLD", `Owed from old system${owing?.count ? ` (${owing.count})` : ""}`], ["PAID", "Paid"], ["NEEDS_APPROVAL", "Needs approval"], ["VOID", "Cancelled"]].filter(([k]) => k !== "OLD" || owing).map(([k, l]) =>
         <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{l}</button>)}</div>
       <div className="row" style={{ marginBottom: 12, gap: 8 }}>
         <input className="input" style={{ maxWidth: 420 }} placeholder="Search invoice no., client name, code, mobile or payment ref" value={q} onChange={(e) => setQ(e.target.value)} />
         {q && <button className="btn sm" onClick={() => setQ("")}>Clear</button>}
-        <span className="small muted">{isFetching ? "Searching…" : qLive ? `${data.length} found` : ""}</span>
+        <span className="small muted">{isFetching ? "Searching…" : qLive ? `${old ? owing?.count ?? 0 : data.length} found` : ""}</span>
       </div>
       <ErrorText error={err} />
-      <div className="card flush"><table className="t">
+      {!old && filter !== "PAID" && filter !== "VOID" && owing?.count > 0 && <div className="note small row" style={{ marginBottom: 12, gap: 8 }}>
+        <span className="grow">{owing.count} client{owing.count === 1 ? "" : "s"} still owe from the previous system: {rm(owing.general)} balance{Number(owing.packages) > 0 ? ` + ${rm(owing.packages)} on packages` : ""}.</span>
+        <button className="btn sm" onClick={() => setFilter("OLD")}>Show them</button></div>}
+      {old && <div className="card flush" style={{ marginBottom: 12 }}><table className="t">
+        <thead><tr><th>Client</th><th>Outlet</th><th>Consultant</th><th className="num">Old balance</th><th>Packages not fully paid</th></tr></thead>
+        <tbody>{(owing?.rows || []).map((c: any) => (
+          <tr key={c.id}><td><b>{c.name}</b><div className="small muted">{c.code}{c.phone && ` · ${c.phone}`}</div></td>
+            <td className="small">{c.outlet}</td><td className="small">{c.consultant_name || "—"}</td>
+            <td className="num">{Number(c.outstanding) > 0 ? <><b style={{ color: "#A4452C" }}>{rm(c.outstanding)}</b>
+              {can("sales.pos") && <div><button className="btn sm p" style={{ marginTop: 4 }} onClick={() => setBalPay({ client: c, balance: null })}>Record payment</button></div>}</> : "—"}</td>
+            <td>{c.packages.length ? c.packages.map((b: any) => (
+              <div key={b.id} className="row small" style={{ gap: 8, marginBottom: 4 }}>
+                <span className="grow">{b.package_name || b.service_name}{b.package_name && b.package_name !== b.service_name ? ` · ${b.service_name}` : ""} — owes <b style={{ color: "#A4452C" }}>{rm(b.client_owing)}</b>{b.sessions_locked > 0 && <span className="muted"> · {b.sessions_locked} locked</span>}</span>
+                {can("sales.pos") && <button className="btn sm" onClick={() => setBalPay({ client: c, balance: b })}>Record payment</button>}</div>))
+              : <span className="small muted">—</span>}</td></tr>
+        ))}{!(owing?.rows || []).length && <tr><td className="empty" colSpan={5}>{qLive ? `Nobody matches "${qLive}"` : "Nobody owes anything from the previous system"}</td></tr>}</tbody></table></div>}
+      {balPay && <BalancePayment client={balPay.client} balance={balPay.balance} onClose={(done) => { setBalPay(null); if (done) { qc.invalidateQueries({ queryKey: ["owing"] }); refresh(); } }} />}
+      {!old && <div className="card flush"><table className="t">
         <thead><tr><th>Invoice</th><th>Client</th><th>Outlet</th><th>Items</th><th className="num">Total</th><th>Status</th><th /></tr></thead>
         <tbody>{data.map((i: any) => (
           <tr key={i.id}><td className="b">{i.code}<div className="small muted">{fmtDateTime(i.created_at)}{i.due_date && ` · due ${i.due_date}`}</div></td>
@@ -61,7 +84,7 @@ export function Pos() {
               {["UNPAID", "NEEDS_APPROVAL", "DRAFT"].includes(i.status) && can("pricing.approve", "refund.direct") && <button className="btn sm" onClick={() => voidInv(i)}>Cancel</button>}
               {i.status === "PAID" && Number(i.refunded) < Number(i.total) && can("refund.direct", "refund.with_pin") && <button className="btn sm" onClick={() => setRefund(i)}>Refund</button>}
             </div></td></tr>
-        ))}{!data.length && <tr><td className="empty" colSpan={7}>{qLive ? `Nothing matches "${qLive}"` : "Nothing here yet"}</td></tr>}</tbody></table></div>
+        ))}{!data.length && <tr><td className="empty" colSpan={7}>{qLive ? `Nothing matches "${qLive}"` : "Nothing here yet"}</td></tr>}</tbody></table></div>}
       {sale && <NewSale mode={sale} onClose={() => { setSale(""); refresh(); }} />}
       {einv && <IssueEInvoice inv={einv} onClose={() => { setEinv(null); refresh(); }} />}
       {paying && <PayModal inv={paying} onClose={() => { setPaying(null); refresh(); }} />}
