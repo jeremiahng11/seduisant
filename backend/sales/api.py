@@ -178,6 +178,15 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
                     raise BusinessError("bad_time", "Choose the booking date, start and end time")
                 book_for_invoice(inv, th, start, end, request.user, pin=b.get("pin"), notes=b.get("notes", ""))
                 inv.refresh_from_db()
+            elif d.get("appointment"):
+                # the invoice for a booking made before she chose her treatment
+                from bookings.models import Appointment
+                from bookings.services import attach_invoice
+                appt = Appointment.objects.filter(pk=d["appointment"]).first()
+                if appt is None:
+                    raise BusinessError("not_found", "That booking doesn't exist", 404)
+                attach_invoice(appt, inv, request.user)
+                inv.refresh_from_db()
         return Response(InvoiceSerializer(inv, context={"request": request}).data, status=201)
 
     @action(detail=True, methods=["post"], url_path="einvoice", permission_classes=[HasCap.of("einvoice.issue")])

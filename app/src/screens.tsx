@@ -166,7 +166,7 @@ export function Home() {
       {PAYMENTS.online && toPay.map((a: any) => (
         <div key={a.id} className="card dark">
           <div className="row"><span className="badge a">Payment needed</span><span className="grow" /><span className="small" style={{ color: "#B9C1C6" }}>{a.source === "STAFF" ? "Booked for you by the outlet" : "Hold expires soon"}</span></div>
-          <div className="b" style={{ marginTop: 10, fontSize: 17 }}>{a.items.map((i: any) => i.service_name).join(" + ")}</div>
+          <div className="b" style={{ marginTop: 10, fontSize: 17 }}>{a.items.map((i: any) => i.service_name).join(" + ") || "Treatment to be decided at the outlet"}</div>
           <div className="small" style={{ color: "#C9CFD3" }}>{fmtDate(a.start)} · {fmtTime(a.start)} · {a.therapist_name} · {a.outlet_name}</div>
           <div className="row" style={{ marginTop: 12 }}><div className="small grow" style={{ color: "#E9C99F" }}>{a.payment_due_at && `Pay by ${fmtDate(a.payment_due_at)} to keep this slot`}</div>
             <Link to={`/bookings/${a.id}`} className="pill" style={{ background: "#D8B48A", borderColor: "#D8B48A", color: "#2B3238", textDecoration: "none" }}>Pay {rm(a.amount_due)}</Link></div>
@@ -182,7 +182,7 @@ export function Home() {
       {upcoming.slice(0, 3).map((a: any) => (
         <Link key={a.id} to={`/bookings/${a.id}`} className="card row" style={{ textDecoration: "none", color: "inherit" }}>
           <div className="tile" style={{ width: 54, height: 54 }}><Sparkles color="#8D571F" /></div>
-          <div className="grow"><b>{a.items.map((i: any) => i.service_name).join(", ")}</b><div className="small muted">{fmtDate(a.start)} · {fmtTime(a.start)}–{fmtTime(a.end)} · {a.performer_name || a.therapist_name} · {a.outlet_name}</div>
+          <div className="grow"><b>{a.items.map((i: any) => i.service_name).join(", ") || "Treatment to be decided"}</b><div className="small muted">{fmtDate(a.start)} · {fmtTime(a.start)}–{fmtTime(a.end)} · {a.performer_name || a.therapist_name} · {a.outlet_name}</div>
             {!a.paid_at && Number(a.amount_due) > 0 && <div className="small" style={{ color: "#A4452C" }}>Pay {rm(a.amount_due)} at the outlet</div>}</div><Badge s={a.status} />
         </Link>
       ))}
@@ -321,7 +321,7 @@ export function Bookings() {
       {rows.map((a: any) => (
         <Link key={a.id} to={a.status === "AWAITING_CLIENT" ? `/confirm/${a.id}` : `/bookings/${a.id}`} className="card" style={{ textDecoration: "none", color: "inherit" }}>
           <div className="row"><Badge s={a.status} /><span className="grow" /><span className="small muted">{a.source === "STAFF" ? "Booked by outlet" : a.code}</span></div>
-          <div className="b" style={{ marginTop: 8 }}>{a.items.map((i: any) => i.service_name).join(" + ")}</div>
+          <div className="b" style={{ marginTop: 8 }}>{a.items.map((i: any) => i.service_name).join(" + ") || "Treatment to be decided at the outlet"}</div>
           <div className="small muted">{fmtDate(a.start)} · {fmtTime(a.start)}–{fmtTime(a.end)} · {a.performer_name || a.therapist_name} · {a.outlet_name}</div>
           {unpaid(a) && <div className="small" style={{ color: "#A4452C" }}>{rm(a.amount_due)} to pay at the outlet</div>}
         </Link>
@@ -355,7 +355,7 @@ export function BookingDetail() {
       {payMsg && a.status !== "CONFIRMED" && <div className="note"><Info size={16} color="#8D571F" /><span>{payMsg}</span></div>}
       {done && a.status === "CONFIRMED" && <div className="card" style={{ textAlign: "center" }}><div style={{ width: 70, height: 70, borderRadius: "50%", background: "#E3F2EA", margin: "0 auto", display: "flex", alignItems: "center", justifyContent: "center" }}><Check size={38} color="#3E8E6A" /></div><div className="h2" style={{ marginTop: 10 }}>You're confirmed!</div></div>}
       <div className="card"><div className="row"><Badge s={a.status} /><span className="grow" /><span className="small muted">{a.code}</span></div>
-        <div className="b" style={{ marginTop: 8, fontSize: 17 }}>{a.items.map((i: any) => i.service_name).join(" + ")}</div>
+        <div className="b" style={{ marginTop: 8, fontSize: 17 }}>{a.items.map((i: any) => i.service_name).join(" + ") || "Treatment to be decided at the outlet"}</div>
         <div className="small muted">{fmtDate(a.start)} · {fmtTime(a.start)}–{fmtTime(a.end)}</div>
         <div className="row" style={{ marginTop: 10 }}><span className="av" style={{ width: 30, height: 30, fontSize: 11 }}>{initials(a.performer_name || a.therapist_name)}</span><span className="small">{a.performer_name || a.therapist_name}</span><MapPin size={15} color="#8A9399" /><span className="small">{a.outlet_name}</span></div>
       </div>
