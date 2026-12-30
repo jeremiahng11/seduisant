@@ -121,6 +121,8 @@ api = [
     path("availability", bookings.availability),
     path("attendance/kiosk", wf.kiosk),
     path("attendance/clock", wf.clock),
+    path("attendance/my-qr", wf.my_qr),
+    path("attendance/scan", wf.scan),
     path("commission/calculator", comp.calculator),
     path("imports", sales.data_import),
     path("imports/staff-template", sales.staff_template),

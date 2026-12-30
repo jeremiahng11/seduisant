@@ -2,7 +2,7 @@ import { createContext, ReactNode, useContext, useEffect, useRef, useState } fro
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Boxes,
+  Boxes, ScanLine,
   BadgeCheck, Bell, Briefcase, CalendarDays, CalendarRange, ChartColumn, Clock, Fingerprint, History, KeyRound,
   ArrowLeftRight, CalendarClock, LayoutDashboard, LogOut, Percent, Upload, Plane, Receipt, ReceiptText, Settings2, ShieldCheck,
   Sparkles, Store, Tag, UserCog, Users, UsersRound, Wallet, FileCheck2 } from "lucide-react";
@@ -27,6 +27,7 @@ function useNav(): { label: string; items: Item[] }[] {
     ["/pricing", Tag, "Services & Pricing", ["catalog.manage", "pricing.approve"]],
     ["/roster", CalendarRange, "Duty Roster", ["staff.manage", "staff.outlet", "roster.view"]],
     ["/attendance", Fingerprint, "Attendance", ["attendance.all", "attendance.outlet"]],
+    ["/scan", ScanLine, "Scan Staff Clock-in", ["attendance.outlet", "attendance.all"]],
     ["/approvals", Plane, "Staff Leave & Hours", ["hr.approve_all", "hr.approve_outlet"]],
     ["/hr", Briefcase, "HR Settings", ["hr.manage"]],
     ["/commission", Percent, "Commission Rules", ["commission.rules"]],

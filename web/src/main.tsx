@@ -14,6 +14,7 @@ import { Audit, Outlets, Pins, Reviews, Users } from "./pages/Ops";
 import { Reports, REPORT_CAPS } from "./pages/Reports";
 import { Stock } from "./pages/Stock";
 import { Board } from "./pages/Board";
+import { Scan } from "./pages/Scan";
 import { Clients, Pos, Pricing } from "./pages/Sales";
 import Access from "./pages/Access";
 import { Approvals, Attendance, HrSettings, Kiosk, Roster } from "./pages/People";
@@ -42,6 +43,7 @@ function Home() {
   return me?.role === "STAFF" ? <Navigate to="/me/day" replace /> : <Dashboard />;
 }
 
+if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
 loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <QueryClientProvider client={qc}>
@@ -68,6 +70,7 @@ loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).re
               <Route path="outlets" element={<Need caps={["outlets.manage", "outlet.settings"]}><Outlets /></Need>} />
               <Route path="users" element={<Need caps={["users.manage"]}><Users /></Need>} />
               <Route path="access" element={<Need caps={["users.manage"]}><Access /></Need>} />
+              <Route path="scan" element={<Need caps={["attendance.outlet", "attendance.all"]}><Scan /></Need>} />
               <Route path="board" element={<Need caps={["bookings.all", "bookings.outlet", "bookings.own", "roster.view"]}><Board /></Need>} />
               <Route path="stock" element={<Need caps={["stock.manage", "reports.outlet", "reports.group", "catalog.manage"]}><Stock /></Need>} />
               <Route path="reports" element={<Need caps={REPORT_CAPS}><Reports /></Need>} />

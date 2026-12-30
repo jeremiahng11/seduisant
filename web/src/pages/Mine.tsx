@@ -1,5 +1,6 @@
 import { ComingUp } from "./Extra";
 import { useEffect, useRef, useState } from "react";
+import QRCode from "qrcode";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, CheckCircle2, MapPin, QrCode, XCircle } from "lucide-react";
 import { api, download, fmtDateTime, fmtTime, isoDate, list, rm } from "../api";
@@ -45,6 +46,41 @@ export function MyDay() {
 }
 
 /* ---------------- Clock in / out ---------------- */
+/* Her own clock-in code: the outlet manager scans it. New code every 30 seconds, each works once. */
+function MyClockCode() {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [left, setLeft] = useState(30);
+  const [info, setInfo] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  useEffect(() => {
+    let timer: any, stop = false;
+    const load = async () => {
+      try {
+        const r: any = await api("/attendance/my-qr");
+        if (stop) return;
+        setInfo(r); setErr(null); setLeft(r.valid_for);
+        if (canvas.current) QRCode.toCanvas(canvas.current, r.token, { width: 260, margin: 1, color: { dark: "#2B3238" } });
+        timer = setTimeout(load, Math.max(5, r.valid_for - 2) * 1000);
+      } catch (e) { if (!stop) { setErr(e); timer = setTimeout(load, 15000); } }
+    };
+    load();
+    const tick = setInterval(() => setLeft((l) => Math.max(0, l - 1)), 1000);
+    const vis = () => { if (document.visibilityState === "visible") { clearTimeout(timer); load(); } };
+    document.addEventListener("visibilitychange", vis);
+    return () => { stop = true; clearTimeout(timer); clearInterval(tick); document.removeEventListener("visibilitychange", vis); };
+  }, []);
+  const next: Record<string, string> = { IN: "clock you in", OUT: "clock you out", BREAK_END: "end your break" };
+  return (
+    <div className="card col" style={{ alignItems: "center", textAlign: "center" }}>
+      <h3 style={{ margin: 0 }}>My clock-in code</h3>
+      <span className="small muted">Show this to your outlet manager to scan{info?.next ? ` — it will ${next[info.next] || "record your clock"}` : ""}.</span>
+      {err ? <div className="error small">{err.message || "Couldn't load your code"}</div>
+        : <div style={{ background: "#fff", padding: 12, borderRadius: 16, border: "1px solid #E6DCD5" }}><canvas ref={canvas} /></div>}
+      {!err && <span className="small"><b>New code in {left}s</b> · each code works once, for 30 seconds. Screenshots stop working.</span>}
+    </div>
+  );
+}
+
 export function Clock() {
   const video = useRef<HTMLVideoElement>(null);
   const [qr, setQr] = useState("");
@@ -81,7 +117,9 @@ export function Clock() {
     try { setResult(await api("/attendance/clock", { form: f })); } catch (e: any) { if (e.data?.checks) setResult(e.data); else setErr(e); }
   };
   return (
-    <Page title="Clock in / out" sub="Works only inside your outlet, on the outlet Wi-Fi, with the live QR from the front desk and your registered phone.">
+    <Page title="Clock in / out" sub="Show your code to your outlet manager to scan — or scan the front-desk QR yourself (inside the outlet, on the outlet Wi-Fi, with your registered phone).">
+      <MyClockCode />
+      <h3 style={{ margin: "18px 0 8px" }}>Or scan the front-desk QR yourself</h3>
       <div className="grid g2">
         <div className="card col">
           <div className="row"><MapPin size={18} color="#8D571F" />{pos ? <span>Location ready (±{Math.round(pos.coords.accuracy)} m)</span> : <span className="muted">Getting your location…</span>}</div>
