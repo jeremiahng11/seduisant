@@ -194,11 +194,17 @@ def attendance_rules(request):
 def clock(request):
     sp = request.user.staff_profile
     d = request.data
-    outlet = Outlet.objects.get(pk=d.get("outlet") or str(d.get("qr", "")).split(".")[0])
-    ev = services.clock(sp, outlet, d.get("kind", "IN"), lat=d.get("lat"), lng=d.get("lng"), accuracy=d.get("accuracy"),
+    outlet = Outlet.objects.filter(pk=d.get("outlet") or str(d.get("qr", "")).split(".")[0]).first()
+    if outlet is None:
+        raise BusinessError("bad_qr", "That isn't an outlet clock-in code. Scan the QR on the front-desk tablet.")
+    kind = str(d.get("kind") or "AUTO").upper()
+    if kind == "AUTO":                       # first scan clocks in, the next clocks out (or back from break)
+        kind = services.next_kind(sp)
+    ev = services.clock(sp, outlet, kind, lat=d.get("lat"), lng=d.get("lng"), accuracy=d.get("accuracy"),
                         ip=client_ip(request), qr=d.get("qr"), device_id=request.headers.get("X-Device-Id"),
                         selfie=request.FILES.get("selfie"), mock_location=str(d.get("mock_location")) == "true")
-    return Response({"result": ev.result, "at": ev.at, "checks": ev.checks}, status=200 if ev.result == "ACCEPTED" else 403)
+    return Response({"result": ev.result, "at": ev.at, "checks": ev.checks, "kind": ev.kind, "outlet": outlet.name},
+                    status=200 if ev.result == "ACCEPTED" else 403)
 
 
 class ClockEventSerializer(serializers.ModelSerializer):

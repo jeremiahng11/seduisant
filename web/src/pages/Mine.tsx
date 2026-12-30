@@ -47,7 +47,7 @@ export function MyDay() {
 
 /* ---------------- Clock in / out ---------------- */
 /* Her own clock-in code: the outlet manager scans it. New code every 30 seconds, each works once. */
-function MyClockCode() {
+export function MyClockCode() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [left, setLeft] = useState(30);
   const [info, setInfo] = useState<any>(null);

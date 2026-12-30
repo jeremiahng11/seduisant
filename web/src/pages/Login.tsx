@@ -7,7 +7,7 @@ import { ErrorText, Field } from "../components/ui";
 
 type Method = "sms" | "totp" | "password";
 
-export default function Login() {
+export default function Login({ home }: { home?: string }) {
   const { setMe } = useAuth();
   const nav = useNavigate();
   const [phone, setPhone] = useState("");
@@ -29,7 +29,7 @@ export default function Login() {
     localStorage.setItem("access", r.access);
     localStorage.setItem("refresh", r.refresh);
     setMe(r.user);
-    nav(r.user.role === "STAFF" ? "/me/day" : "/");
+    nav(home || (r.user.role === "STAFF" ? "/me/day" : "/"));
   };
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,7 +86,9 @@ export default function Login() {
         </div>
       </div>
       <div className="form">
-        <form className="card" style={{ width: 420, padding: 32, display: "flex", flexDirection: "column", gap: 16 }} onSubmit={submit}>
+        <form className="card" style={{ width: "100%", maxWidth: 420, boxSizing: "border-box", padding: 32, display: "flex", flexDirection: "column", gap: 16 }} onSubmit={submit}>
+          {home === "/staff" && <div className="staff-head">
+            <img src="/logo-white.png" alt="Séduisant" style={{ height: 30 }} /><div style={{ color: "#D8B48A", fontSize: 13, marginTop: 6, letterSpacing: ".08em" }}>STAFF APP · CLOCK IN / OUT</div></div>}
           {step === "newpw" ? (
             <>
               <div>

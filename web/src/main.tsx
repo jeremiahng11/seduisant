@@ -1,3 +1,4 @@
+import { StaffClock, StaffShell } from "./pages/StaffApp";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
@@ -25,10 +26,10 @@ import { Clock, ExtraHours, MyClients, MyCommission, MyDay, MyLeave, MyPayslips 
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 15000, retry: 1, refetchOnWindowFocus: false } } });
 
-function Guard({ children }: { children: React.ReactNode }) {
+function Guard({ children, login = "/login" }: { children: React.ReactNode; login?: string }) {
   const { me, loading } = useAuth();
   if (loading) return <div className="empty">Loading…</div>;
-  if (!me) return <Navigate to="/login" replace />;
+  if (!me) return <Navigate to={login} replace />;
   return <>{children}</>;
 }
 
@@ -44,6 +45,8 @@ function Home() {
   return me?.role === "STAFF" ? <Navigate to="/me/day" replace /> : <Dashboard />;
 }
 
+// the staff app (/staff) installs as its own app, opening straight on Clock in / out
+if (location.pathname.startsWith("/staff")) document.querySelector('link[rel="manifest"]')?.setAttribute("href", "/staff.webmanifest");
 if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
 loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
@@ -52,6 +55,13 @@ loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).re
         <BrowserRouter>
           <Routes>
             <Route path="/login" element={<Login />} />
+            <Route path="/staff/login" element={<Login home="/staff" />} />
+            <Route path="/staff" element={<Guard login="/staff/login"><StaffShell /></Guard>}>
+              <Route index element={<StaffClock />} />
+              <Route path="day" element={<MyDay />} />
+              <Route path="leave" element={<MyLeave />} />
+              <Route path="payslips" element={<MyPayslips />} />
+            </Route>
             <Route path="/kiosk" element={<Guard><Kiosk /></Guard>} />
             <Route element={<Guard><Layout /></Guard>}>
               <Route index element={<Home />} />
