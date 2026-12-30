@@ -59,7 +59,7 @@ export function Pos() {
               {can("sales.pos") && <div><button className="btn sm p" style={{ marginTop: 4 }} onClick={() => setBalPay({ client: c, balance: null })}>Record payment</button></div>}</> : "—"}</td>
             <td>{c.packages.length ? c.packages.map((b: any) => (
               <div key={b.id} className="row small" style={{ gap: 8, marginBottom: 4 }}>
-                <span className="grow">{b.package_name || b.service_name}{b.package_name && b.package_name !== b.service_name ? ` · ${b.service_name}` : ""} — owes <b style={{ color: "#A4452C" }}>{rm(b.client_owing)}</b>{b.sessions_locked > 0 && <span className="muted"> · {b.sessions_locked} locked</span>}</span>
+                <span className="grow">{b.package_name || b.service_name}{b.package_name && b.package_name !== b.service_name ? ` · ${b.service_name}` : ""} — owes <b style={{ color: "#A4452C" }}>{rm(b.client_owing)}</b>{b.money?.total_price != null && <span className="muted"> of {rm(b.money.total_price)} (paid {rm(b.money.paid)})</span>}{b.sessions_locked > 0 && <span className="muted"> · {b.sessions_locked} locked</span>}</span>
                 {can("sales.pos") && <button className="btn sm" onClick={() => setBalPay({ client: c, balance: b })}>Record payment</button>}</div>))
               : <span className="small muted">—</span>}</td></tr>
         ))}{!(owing?.rows || []).length && <tr><td className="empty" colSpan={5}>{qLive ? `Nobody matches "${qLive}"` : "Nobody owes anything from the previous system"}</td></tr>}</tbody></table></div>}
@@ -640,11 +640,44 @@ function Promos() {
   );
 }
 
+/* A package's total price, what she has paid and what she still owes, with each payment taken here. */
+const METHOD_NAME: Record<string, string> = { CARD: "Card", CASH: "Cash", DUITNOW: "DuitNow", EWALLET: "E-wallet", WALLET: "Wallet", STRIPE: "Online" };
+function PackageMoney({ bal, clientId, onChanged, compact }: { bal: any; clientId?: number; onChanged?: () => void; compact?: boolean }) {
+  const { can } = useAuth();
+  const m = bal.money;
+  if (!m) return null;
+  const owing = Number(bal.client_owing), total = m.total_price != null ? Number(m.total_price) : null;
+  const setPrice = async () => {
+    const v = prompt(`Total price of this package (what she agreed to pay in full).\nShe still owes ${rm(owing)}, so the total can't be less than that.`,
+      m.total_price ?? m.old_order?.total ?? "");
+    if (v === null) return;
+    try { await api(`/clients/${clientId}/packages/${bal.id}/price`, { body: { price: v.trim() } }); onChanged?.(); }
+    catch (e: any) { alert(e?.message || "Couldn't save the total"); }
+  };
+  const edit = clientId && can("sales.pos") && m.price_source !== "invoice";
+  return (
+    <div className="small" style={{ marginTop: 4 }}>
+      {total != null ? <>
+        <div className="row wrap" style={{ gap: 12 }}>
+          <span>Total <b>{rm(total)}</b></span><span>Paid <b style={{ color: "#3B7A57" }}>{rm(m.paid)}</b></span>
+          {owing > 0 ? <span>Owes <b style={{ color: "#A4452C" }}>{rm(owing)}</b></span> : <span style={{ color: "#3B7A57" }}>Fully paid</span>}
+          {edit && <button className="btn ghost sm" onClick={setPrice}>Edit total</button>}</div>
+        {!compact && <div className="bar" style={{ height: 6, marginTop: 4 }}><div style={{ width: `${total ? Math.min(100, (Number(m.paid) / total) * 100) : 0}%`, background: "#3B7A57" }} /></div>}
+      </> : <div className="row wrap" style={{ gap: 8 }}>
+        <span className="muted">Total price not recorded{Number(m.paid_here) > 0 ? ` · ${rm(m.paid_here)} paid in this system so far` : ""}</span>
+        {edit && <button className="btn ghost sm" onClick={setPrice}>Set total price</button>}</div>}
+      {m.old_order && m.price_source !== "old_order" && <div className="muted">Previous-system order {m.old_order.reference}: {rm(m.old_order.total)}{m.old_order.paid != null ? `, ${rm(m.old_order.paid)} paid` : ""} (may include other items)</div>}
+      {!compact && m.payments.length > 0 && <div className="muted" style={{ marginTop: 2 }}>Paid here: {m.payments.map((x: any) =>
+        `${x.at ? new Date(x.at).toLocaleDateString("en-MY", { day: "numeric", month: "short", year: "numeric" }) : ""} ${rm(x.amount)}${x.method ? ` (${METHOD_NAME[x.method] || x.method})` : ""} · ${x.invoice}`).join("  ·  ")}</div>}
+    </div>
+  );
+}
+
 /* Money towards what she owes from the previous system: the general balance or one package. */
 function BalancePayment({ client, balance, onClose }: { client: any; balance: any; onClose: (done: boolean) => void }) {
   const { me } = useAuth();
   const owed = Number(balance ? balance.client_owing : client.outstanding);
-  const [amount, setAmount] = useState(owed.toFixed(2));
+  const [amount, setAmount] = useState("");
   const [method, setMethod] = useState("CARD");
   const [ref, setRef] = useState("");
   const [also, setAlso] = useState(!!balance && Number(client.outstanding) > 0);
@@ -668,8 +701,10 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
         <button className="btn p" onClick={() => onClose(true)}>Done</button></div> : <div className="col">
         <div className="muted small">{client.name} owes {balance ? "on this package" : "from the previous system"}</div>
         <div style={{ fontSize: 26, fontWeight: 600 }}>{rm(owed)}</div>
+        {balance && <PackageMoney bal={balance} compact />}
         {balance?.sessions_locked > 0 && <span className="small">{balance.sessions_locked} locked session(s) unlock in proportion to what she pays.</span>}
-        <Field label="Amount received"><input className="input" type="number" step="0.01" min={0.01} max={owed} value={amount} onChange={(e) => setAmount(e.target.value)} style={{ width: 160 }} /></Field>
+        <Field label="Amount she is paying now"><div className="row" style={{ gap: 8 }}><input className="input" type="number" step="0.01" min={0.01} max={owed} placeholder="e.g. 500" autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} style={{ width: 160 }} />
+          <button type="button" className="btn ghost sm" onClick={() => setAmount(owed.toFixed(2))}>Pays all {rm(owed)}</button></div></Field>
         <Field label="How did she pay?"><div className="row wrap" style={{ gap: 6 }}>{METHODS.map(([k, l]) => <button key={k} type="button" className={method === k ? "btn p" : "btn"} onClick={() => setMethod(k)}>{l}</button>)}</div></Field>
         <Field label="Terminal / receipt ref (optional)"><input className="input" value={ref} onChange={(e) => setRef(e.target.value)} /></Field>
         <Field label="Credit commission to (optional)"><select className="input" value={credit} onChange={(e) => setCredit(e.target.value)}>
@@ -678,7 +713,7 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
           Also take it off her previous-system balance ({rm(client.outstanding)}) — tick if that balance includes this package</label>}
         <ErrorText error={err} />
         <button className="btn p" disabled={busy || !(Number(amount) > 0) || Number(amount) > owed} onClick={go}>
-          {Number(amount) < owed ? `Record ${rm(amount)} (balance ${rm(owed - Number(amount))})` : `Record ${rm(amount)} — paid in full`}</button>
+          {!(Number(amount) > 0) ? "Enter the amount she is paying" : Number(amount) > owed ? `More than she owes (${rm(owed)})` : Number(amount) < owed ? `Record ${rm(amount)} (balance ${rm(owed - Number(amount))})` : `Record ${rm(amount)} — paid in full`}</button>
       </div>}
     </Modal>
   );
@@ -867,7 +902,8 @@ export function Clients() {
               <div className="bar" style={{ height: 8, marginTop: 8 }}><div style={{ width: `${p.sessions_total ? (p.sessions_left / p.sessions_total) * 100 : 0}%` }} /></div>
               <div className="small muted" style={{ marginTop: 6 }}>{p.expires ? `Expires ${p.expires}` : "No expiry"}{p.reference && ` · ${p.reference}`}{p.note && ` · ${p.note}`}{Number(p.value) > 0 && ` · worth ${rm(p.value)}`}</div>
               {Number(p.client_owing) > 0 && <div className="row small" style={{ color: "#A4452C", gap: 8, marginTop: 4 }}><span className="grow">Client still owes {rm(p.client_owing)} on this package{p.sessions_locked > 0 ? " — locked sessions unlock as she pays." : "."}</span>
-                {can("sales.pos") && <button className="btn sm p" onClick={() => setBalPay({ balance: p })}>Record payment</button>}</div>}</div>
+                {can("sales.pos") && <button className="btn sm p" onClick={() => setBalPay({ balance: p })}>Record payment</button>}</div>}
+              <PackageMoney bal={p} clientId={selId!} onChanged={() => qc.invalidateQueries({ queryKey: ["pkgs", selId] })} /></div>
           ))}
           {sel.skin_notes && <div className="note small">{sel.skin_notes}</div>}
           <ClientHistory clientId={selId} />

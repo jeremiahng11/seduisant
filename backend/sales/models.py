@@ -70,6 +70,8 @@ class InvoiceLine(models.Model):
     discount_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0"))
     promo_campaign = models.ForeignKey("catalog.PromoCampaign", null=True, blank=True, on_delete=models.PROTECT,
                                        related_name="+")
+    balance = models.ForeignKey("people.PackageBalance", null=True, blank=True, on_delete=models.SET_NULL,
+                                related_name="payment_lines", help_text="Payment towards this package's unpaid balance")
     combo = models.ForeignKey("catalog.ProductCombo", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
                               help_text="Sold as a combo: qty = number of combos, unit_price = combo price")
     price_status = models.CharField(max_length=15, choices=PriceStatus.choices, default=PriceStatus.OK)
