@@ -176,7 +176,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const setHits = (!kind || kind === "SET") && iq.trim().length >= 2 ? sets.filter((x: any) => matches({ n: x.name, p: x.products.map((p: any) => `${p.name} ${p.sku}`).join(" ") }, iq.trim()))
     .map((x: any) => ({ ...x, t: "SET", sku: `${x.products.length} products`, max_price: x.price, normal_price: x.price, min_price: x.price })) : [];
   const items = [...setHits, ...services, ...packages, ...products];
-  const KIND_LABEL: Record<string, string> = { SERVICE: "Treatment", PRODUCT: "Product", PACKAGE: "Package", SET: "Set promo" };
+  const KIND_LABEL: Record<string, string> = { SERVICE: "Treatment", PRODUCT: "Product", PACKAGE: "Package", SET: "Combo" };
   const needsClient = (isInv || lines.some((l) => l.it.t === "PACKAGE")) && !client;
   const addCustom = () => setLines([...lines, { it: { t: "CUSTOM", name: "Other charge", min_price: 0, max_price: 1e9, normal_price: 0 }, price: "", qty: 1, promo: "", staff: "", reason: "", description: "" }]);
   const discMode = me?.pricing_rule !== "RANGE";
@@ -250,7 +250,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
             <div className="row" style={{ gap: 6 }}>
               <input className="input grow" placeholder="Type a name or code, e.g. facial, FC-034" value={iq} onChange={(e) => setIq(e.target.value)} />
               <select className="input" style={{ width: 130 }} value={kind} onChange={(e) => setKind(e.target.value as any)}>
-                <option value="">Everything</option><option value="SERVICE">Treatments</option><option value="PRODUCT">Products</option><option value="PACKAGE">Packages</option><option value="SET">Set promos</option></select>
+                <option value="">Everything</option><option value="SERVICE">Treatments</option><option value="PRODUCT">Products</option><option value="PACKAGE">Packages</option><option value="SET">Combos</option></select>
             </div>
             {iq.trim().length >= 2 && (
               <div className="card flush" style={{ maxHeight: 260, overflowY: "auto", marginTop: 6 }}>
@@ -267,9 +267,9 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
           {lines.map((l, i) => {
             if (l.it.t === "SET") return (
               <div key={i} className="card col" style={{ gap: 8 }}>
-                <div className="row"><b className="grow">{l.it.name} <span className="badge s-bronze">Set promo</span></b><button className="btn sm" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={14} /></button></div>
-                <div className="small muted">{l.it.products.map((p: any) => `${p.qty > 1 ? `${p.qty}× ` : ""}${p.name}`).join(" + ")} · set price {rm(l.it.price)} (worth {rm(l.it.worth)}) — fixed, no extra discount.</div>
-                <div className="row"><Field label="How many sets"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 90 }} /></Field>
+                <div className="row"><b className="grow">{l.it.name} <span className="badge s-bronze">Combo</span></b><button className="btn sm" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={14} /></button></div>
+                <div className="small muted">{l.it.products.map((p: any) => `${p.qty > 1 ? `${p.qty}× ` : ""}${p.name}`).join(" + ")} · combo price {rm(l.it.price)} (worth {rm(l.it.worth)}) — fixed, no extra discount.</div>
+                <div className="row"><Field label="How many combos"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 90 }} /></Field>
                   <Field label={`Client pays (${CURRENCY.symbol})`}><input className="input" readOnly value={(Number(l.it.price) * l.qty).toFixed(2)} style={{ width: 110 }} /></Field></div>
                 <CreditSplit l={l} staff={staff} amount={Number(l.it.price) * l.qty} client={client} onChange={(c) => upd(i, "credits", c)} />
               </div>);
@@ -422,15 +422,14 @@ export function Pricing() {
         {can("catalog.manage") && <><button className={tab === "services" ? "on" : ""} onClick={() => setTab("services")}>Services</button>
           <button className={tab === "products" ? "on" : ""} onClick={() => setTab("products")}>Products</button>
           <button className={tab === "packages" ? "on" : ""} onClick={() => setTab("packages")}>Packages</button>
-          <button className={tab === "combos" ? "on" : ""} onClick={() => setTab("combos")}>Combo prices</button>
-          <button className={tab === "sets" ? "on" : ""} onClick={() => setTab("sets")}>Set promos</button></>}
+          <button className={tab === "combos" ? "on" : ""} onClick={() => setTab("combos")}>Combos</button></>}
         {can("catalog.manage", "promo.manage") && <button className={tab === "vouchers" ? "on" : ""} onClick={() => setTab("vouchers")}>Vouchers</button>}
+        {can("promo.manage") && <button className={tab === "promos" ? "on" : ""} onClick={() => setTab("promos")}>Promo prices</button>}
         {can("pricing.approve") && <button className={tab === "approvals" ? "on" : ""} onClick={() => setTab("approvals")}>Below-minimum approvals</button>}
-        {can("promo.manage") && <button className={tab === "promos" ? "on" : ""} onClick={() => setTab("promos")}>Promotions</button>}
       </div>
       {["services", "products", "packages"].includes(tab) && <PriceTable kind={tab} />}
-      {tab === "combos" && <Combos />}
-      {tab === "sets" && <ProductSets />}
+      {["combos", "promos", "vouchers"].includes(tab) && <OffersGuide />}
+      {tab === "combos" && <><ProductSets /><Combos /></>}
       {tab === "vouchers" && <Vouchers />}
       {tab === "approvals" && <Approvals />}
       {tab === "promos" && <Promos />}
@@ -460,9 +459,12 @@ function Combos() {
   const patch = async (c: any, body: any) => { setErr(null); try { await api(`/product-combos/${c.id}`, { method: "PATCH", body }); refresh(); } catch (e) { setErr(e); } };
   const remove = async (c: any) => { if (!confirm(`Remove ${c.title} for ${c.product_name}?`)) return; await api(`/product-combos/${c.id}`, { method: "DELETE" }); refresh(); };
   const each = f.product && f.price ? Number(f.price) / (Number(f.buy_qty) + Number(f.free_qty || 0)) : null;
+  if (!combos.length) return null;
   return (
-    <div className="col">
-      <div className="card col">
+    <div className="col" style={{ marginTop: 18 }}>
+      <h3 className="b" style={{ fontFamily: "Inter" }}>Earlier buy-X-free-Y combos</h3>
+      <span className="small muted">Made before combos could hold several products. They still sell (staff pick them under "Sell as" on the product); add new ones above.</span>
+      <div className="card col" style={{ display: "none" }}>
         <h3>New combo price</h3>
         {!f.product ? <>
           <input className="input" placeholder="Search a product, e.g. DH mask" value={pq} onChange={(e) => setPq(e.target.value)} />
@@ -768,9 +770,9 @@ function Promos() {
   return (
     <div className="col">
       <ErrorText error={err} />
-      {can("promo.manage") && !form && <button className="btn p" style={{ alignSelf: "flex-start" }} onClick={() => setForm(blank)}><Plus size={15} /> New promotion</button>}
+      {can("promo.manage") && !form && <button className="btn p" style={{ alignSelf: "flex-start" }} onClick={() => setForm(blank)}><Plus size={15} /> New promo price</button>}
       {form && <div className="card col" style={{ gap: 10 }}>
-        <b>{form.id ? "Edit promotion" : "New promotion"}</b>
+        <b>{form.id ? "Edit promo price" : "New promo price"}</b>
         <div className="row wrap" style={{ gap: 10, alignItems: "flex-end" }}>
           <Field label="Name"><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. CNY special" style={{ width: 260 }} /></Field>
           <Field label="Starts"><input className="input" type="date" value={form.starts} onChange={(e) => setForm({ ...form, starts: e.target.value })} /></Field>
@@ -788,7 +790,7 @@ function Promos() {
               onPick={(it) => !form.items.some((x: any) => x.kind === it.t && x.id === it.id) && setForm({ ...form, items: [...form.items, { kind: it.t, id: it.id, name: it.name, max_price: it.max_price, promo_price: "" }] })} />
           </div></Field>
         <div className="row" style={{ gap: 8 }}>
-          <button className="btn p" disabled={!form.name.trim() || !form.items.length || form.items.some((i: any) => !(Number(i.promo_price) > 0))} onClick={save}>Save promotion</button>
+          <button className="btn p" disabled={!form.name.trim() || !form.items.length || form.items.some((i: any) => !(Number(i.promo_price) > 0))} onClick={save}>Save promo price</button>
           <button className="btn ghost" onClick={() => setForm(null)}>Cancel</button></div>
         <span className="small muted">After saving, it must be authorised before staff can use it (editing it later needs authorising again). On an invoice staff pick the promotion on the item and the promo price is filled in.</span>
       </div>}
@@ -805,6 +807,17 @@ function Promos() {
               : <button className="btn sm ghost" onClick={() => run(() => api(`/promos/${p.id}`, { method: "PATCH", body: { is_active: true } }))}>Switch on</button>}</div>}
         </div>
       ))}</div></div>
+  );
+}
+
+/* What each kind of offer is for, shown above Combos, Promo prices and Vouchers. */
+function OffersGuide() {
+  return (
+    <div className="grid g3" style={{ marginBottom: 14 }}>
+      <div className="card small"><b>Combos</b><div className="muted">A fixed price for a bundle of products, sold as one item. One product (DH Mask: buy 3 free 2 = 5 boxes for RM 444) or several (A + B = RM 298, A + B + C + D = RM 488).</div></div>
+      <div className="card small"><b>Promo prices</b><div className="muted">A special price on single treatments, packages or products for a period, e.g. CNY: Facial RM 88 from 1–15 Feb. Needs authorising before staff can use it.</div></div>
+      <div className="card small"><b>Vouchers</b><div className="muted">Ringgit off one item when the client has a voucher, e.g. Birthday voucher RM 80, Treatment voucher up to RM 200. Never more than the discount limit.</div></div>
+    </div>
   );
 }
 
@@ -851,7 +864,7 @@ function Vouchers() {
   );
 }
 
-/* Set promos: several different products at one price, e.g. A + B = RM 298, A + B + C + D = RM 488. */
+/* Combos: one or more products at one price, e.g. DH Mask ×5 = RM 444, A + B = RM 298, A + B + C + D = RM 488. */
 function ProductSets() {
   const qc = useQueryClient();
   const { data = [] } = useQuery({ queryKey: ["product-sets"], queryFn: () => api("/product-sets") });
@@ -868,10 +881,10 @@ function ProductSets() {
   return (
     <div className="col">
       <ErrorText error={err} />
-      {!form && <button className="btn p" style={{ alignSelf: "flex-start" }} onClick={() => setForm({ name: "", price: "", starts: "", ends: "", outlets: [], show_in_app: false, items: [] })}><Plus size={15} /> New set promo</button>}
+      {!form && <button className="btn p" style={{ alignSelf: "flex-start" }} onClick={() => setForm({ name: "", price: "", starts: "", ends: "", outlets: [], show_in_app: false, items: [] })}><Plus size={15} /> New combo</button>}
       {form && <div className="card col" style={{ gap: 10 }}>
-        <b>{form.id ? "Edit set promo" : "New set promo"}</b>
-        <Field label="Products in the set">
+        <b>{form.id ? "Edit combo" : "New combo"}</b>
+        <Field label="Products in the combo (one product with a quantity, e.g. 5 × DH Mask, or several products)">
           <div className="col" style={{ gap: 6 }}>
             {form.items.map((i: any, k: number) => (
               <div key={k} className="row" style={{ gap: 8 }}><span className="grow">{i.name} <span className="small muted">{rm(i.max_price)} each</span></span>
@@ -881,8 +894,8 @@ function ProductSets() {
             <ItemPicker kinds={["PRODUCT"]} placeholder="Add a product…" onPick={(it) => !form.items.some((x: any) => x.product === it.id) && setForm({ ...form, items: [...form.items, { product: it.id, name: it.name, max_price: it.max_price, qty: 1 }] })} />
           </div></Field>
         <div className="row wrap" style={{ gap: 10, alignItems: "flex-end" }}>
-          <Field label="Set price (RM)"><input className="input" type="number" step="0.01" min={0.01} value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} style={{ width: 130 }} /></Field>
-          <Field label="Name"><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={form.items.map((i: any) => i.name).join(" + ").slice(0, 60) || "e.g. Glow set"} style={{ width: 280 }} /></Field>
+          <Field label="Combo price (RM)"><input className="input" type="number" step="0.01" min={0.01} value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} style={{ width: 130 }} /></Field>
+          <Field label="Name"><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={form.items.map((i: any) => i.name).join(" + ").slice(0, 60) || "e.g. Buy 3 free 2, Glow set"} style={{ width: 280 }} /></Field>
           <Field label="Starts (optional)"><input className="input" type="date" value={form.starts || ""} onChange={(e) => setForm({ ...form, starts: e.target.value })} /></Field>
           <Field label="Ends (optional)"><input className="input" type="date" value={form.ends || ""} onChange={(e) => setForm({ ...form, ends: e.target.value })} /></Field>
         </div>
@@ -890,12 +903,12 @@ function ProductSets() {
         <Field label="Outlets"><OutletPick value={form.outlets} onChange={(v) => setForm({ ...form, outlets: v })} /></Field>
         <label className="row small"><input type="checkbox" checked={form.show_in_app} onChange={(e) => setForm({ ...form, show_in_app: e.target.checked })} /> Show in the client app</label>
         <div className="row" style={{ gap: 8 }}>
-          <button className="btn p" disabled={form.items.reduce((a: number, i: any) => a + (Number(i.qty) || 1), 0) < 2 || !(Number(form.price) > 0)} onClick={() => save()}>Save set</button>
+          <button className="btn p" disabled={form.items.reduce((a: number, i: any) => a + (Number(i.qty) || 1), 0) < 2 || !(Number(form.price) > 0)} onClick={() => save()}>Save combo</button>
           <button className="btn ghost" onClick={() => setForm(null)}>Cancel</button></div>
-        <span className="small muted">On the invoice the set shows as one item at the set price; each product is still taken out of stock and counted in product reports.</span>
+        <span className="small muted">On the invoice the combo shows as one item at the combo price; each product is still taken out of stock and counted in product reports.</span>
       </div>}
-      {data.length > 4 && <SearchBox value={find} onChange={setFind} placeholder="Search sets by name or product" />}
-      {!data.length && !form && <div className="card muted">No set promos yet.</div>}
+      {data.length > 4 && <SearchBox value={find} onChange={setFind} placeholder="Search combos by name or product" />}
+      {!data.length && !form && <div className="card muted">No combos yet.</div>}
       <div className="grid g2">{data.filter((s: any) => matches({ n: s.name, p: s.products.map((x: any) => x.name).join(" ") }, find)).map((st: any) => (
         <div key={st.id} className="card col" style={{ opacity: st.is_active ? 1 : 0.55 }}>
           <div className="row"><b className="grow">{st.name}</b><b>{rm(st.price)}</b></div>

@@ -124,7 +124,7 @@ def _set_lines(inv, spec, outlet, channel, group):
     from catalog.models import ProductSet
     st = ProductSet.objects.prefetch_related("items__product", "outlets").filter(pk=spec.get("item_id")).first()
     if st is None or not st.is_live(outlet.pk):
-        raise BusinessError("set_not_live", f"That set isn't available at {outlet.name}")
+        raise BusinessError("set_not_live", f"That combo isn't available at {outlet.name}")
     if channel == Invoice.Channel.APP and not st.show_in_app:
         raise BusinessError("set_not_live", f"{st.name} isn't available in the app")
     n = int(spec.get("qty", 1))
@@ -159,7 +159,7 @@ def _set_lines(inv, spec, outlet, channel, group):
             invoice=inv, item_type=InvoiceLine.ItemType.PRODUCT, product=p, qty=units, unit_price=unit,
             min_price=p.min_price, max_price=p.max_price, list_price=p.max_price,
             discount_percent=max(disc.pct_off(p.max_price, unit), Decimal("0")), product_set=st, set_group=group,
-            description=f"{st.name} (set)"[:200], price_status=InvoiceLine.PriceStatus.OK))
+            description=f"{st.name} (combo)"[:200], price_status=InvoiceLine.PriceStatus.OK))
     return out
 
 
