@@ -172,6 +172,48 @@ def _assert_free(staff, start, end, exclude_id=None):
 # =====================================================================
 # Create, pay, cancel, reschedule
 # =====================================================================
+def _invoice_services(inv):
+    """The treatments an invoice books: each treatment line, and the first session of each package."""
+    from sales.models import InvoiceLine
+    out = []
+    for l in inv.lines.select_related("service", "package__service"):
+        if l.item_type == InvoiceLine.ItemType.SERVICE:
+            out += [(l.service, l.unit_price)] * max(l.qty, 1)
+        elif l.item_type == InvoiceLine.ItemType.PACKAGE:
+            out.append((l.package.service, Decimal("0")))
+    return out
+
+
+def _check_range(start, end):
+    if end <= start:
+        raise BusinessError("bad_time", "The end time must be after the start time")
+    if start.minute % 5 or end.minute % 5 or start.second or end.second:
+        raise BusinessError("bad_time", "Times go in 5-minute steps (e.g. 2:05, 2:10)")
+    if (end - start) > timedelta(hours=10):
+        raise BusinessError("bad_time", "A booking can't be longer than 10 hours")
+
+
+@transaction.atomic
+def attach_invoice(appt, inv, by):
+    """A booking made before she chose her treatment: the invoice staff create later is linked to it, and its
+    treatments become the booking's treatments (for service points and the beautician's day)."""
+    appt = Appointment.objects.select_for_update().get(pk=appt.pk)
+    if inv.client_id != appt.client_id:
+        raise BusinessError("wrong_client", "The invoice is for a different client than the booking")
+    if appt.status in (S.CANCELLED, S.RELEASED, S.NO_SHOW):
+        raise BusinessError("cannot_change", "That booking was cancelled")
+    if not (by.has_cap("bookings.all") or (by.has_cap("bookings.outlet") and by.outlet_id == appt.outlet_id)
+            or by.has_cap("bookings.own") or by.has_cap("sales.pos")):
+        raise BusinessError("forbidden", "You cannot change this booking", 403)
+    added = []
+    if not appt.items.exists():
+        for svc, price in _invoice_services(inv):
+            AppointmentItem.objects.create(appointment=appt, service=svc, price=price, service_points=svc.points())
+            added.append(svc.name)
+    type(inv).objects.filter(pk=inv.pk).update(appointment=appt)
+    audit.log("booking.invoice_attached", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
+              after={"invoice": inv.code, "treatments_added": added})
+    return appt
 @transaction.atomic
 def book_for_invoice(inv, therapist, start, end, by, pin=None, notes=""):
     """Staff book a slot together with an invoice: the treatments (and package sessions) on the invoice, at a time
@@ -195,12 +237,7 @@ def book_for_invoice(inv, therapist, start, end, by, pin=None, notes=""):
     same_day = start.date() == timezone.localdate()
     if same_day:
         pins.authorise(by, outlet.pk, pin, "bookings.all", "same_day_booking")
-    services_ = []
-    for l in inv.lines.select_related("service", "package__service"):
-        if l.item_type == InvoiceLine.ItemType.SERVICE:
-            services_ += [(l.service, l.unit_price)] * max(l.qty, 1)
-        elif l.item_type == InvoiceLine.ItemType.PACKAGE:
-            services_.append((l.package.service, Decimal("0")))       # first session of the package
+    services_ = _invoice_services(inv)
     if not services_:
         raise BusinessError("nothing_to_book", "Add a treatment or package to the invoice to book a slot")
     StaffProfile.objects.select_for_update().get(pk=therapist.pk)
@@ -224,10 +261,20 @@ def book_for_invoice(inv, therapist, start, end, by, pin=None, notes=""):
     return appt
 
 @transaction.atomic
-def create_booking(*, client, outlet, therapist, start, items, by, pin=None, standin_requested=False, notes=""):
-    """items: [{"service_id", "package_balance_id"?}]. Client bookings can never be same-day."""
+def create_booking(*, client, outlet, therapist, start, items, by, pin=None, standin_requested=False, notes="", end=None):
+    """items: [{"service_id", "package_balance_id"?}]. Client bookings can never be same-day.
+    Staff may give the end time themselves (5-minute steps), and may book with no treatment yet when the client
+    hasn't decided: the treatment is added later with the invoice."""
     is_staff = by.role != Role.CLIENT
     start = timezone.localtime(start)
+    if end is not None:
+        if not is_staff:
+            raise BusinessError("forbidden", "The end time is set by the treatments", 403)
+        end = timezone.localtime(end)
+        _check_range(start, end)
+    if not items and (not is_staff or end is None):
+        raise BusinessError("items_required", "Choose a treatment" if not is_staff else
+                            "Choose the end time for a booking without a treatment")
     today = timezone.localdate()
     if start <= timezone.now():
         raise BusinessError("in_past", "That time has already passed")
@@ -261,10 +308,13 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
         total_min += svc.duration_min
         if not bal:
             amount += svc.normal_price
-    end = start + timedelta(minutes=total_min)
+    end = end or start + timedelta(minutes=total_min)
     _assert_free(therapist, start, end)
+    undecided = not services
 
-    if amount == 0:
+    if undecided:
+        status, due = S.CONFIRMED, None          # nothing to pay yet: the invoice comes with the treatment
+    elif amount == 0:
         status, due = S.CONFIRMED, None
     elif not conf.get("ONLINE_PAYMENTS"):
         status, due = S.CONFIRMED, None          # paid at the outlet; stays unpaid until staff mark it paid
@@ -277,8 +327,8 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
     appt = Appointment.objects.create(
         code=_code(), client=client, outlet=outlet, therapist=therapist, start=start, end=end, status=status,
         source=Appointment.Source.STAFF if is_staff else Appointment.Source.APP, created_by=by, same_day=same_day,
-        amount_due=amount, payment_due_at=due, paid_at=timezone.now() if amount == 0 else None,
-        standin_requested=standin_requested, notes=notes[:500])
+        amount_due=amount, payment_due_at=due, paid_at=timezone.now() if amount == 0 and not undecided else None,
+        standin_requested=standin_requested, notes=(notes or ("Treatment to be decided" if undecided else ""))[:500])
     for svc, bal in services:
         AppointmentItem.objects.create(appointment=appt, service=svc, package_balance=bal,
                                        price=Decimal("0") if bal else svc.normal_price, service_points=svc.points())
@@ -289,15 +339,20 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
                      "beautician": therapist.user.name, "outlet": outlet.name, "start": start,
                      "booked_by": f"{by.name} ({by.get_role_display()})", "source": appt.source,
                      "status": status, "same_day": same_day, "amount": amount,
-                     "packages_used": sum(1 for _, bal in services if bal)},
+                     "packages_used": sum(1 for _, bal in services if bal), "end": end,
+                     "treatment_to_decide": undecided},
               pin_used=same_day and not by.has_cap("bookings.all"))
     if is_staff:   # HQ admins see every booking staff make for clients
         hq = User.objects.filter(role=Role.HQ_ADMIN, is_active=True).exclude(pk=by.pk)
         for admin in hq:
             notify(admin, "booking_by_staff", f"{by.name} booked for {client.user.name}",
-                   f"{', '.join(svc.name for svc, _ in services)} · {timezone.localtime(start):%a %d %b, %H:%M} · "
+                   f"{', '.join(svc.name for svc, _ in services) or 'Treatment to be decided'} · {timezone.localtime(start):%a %d %b, %H:%M} · "
                    f"{therapist.user.name} · {outlet.name}", appointment=appt.pk,
                    date=timezone.localtime(start).date().isoformat())
+    if undecided:
+        notify(client.user, "booking_confirmed", "Booking confirmed",
+               f"{outlet.name} · {start:%a %d %b, %I:%M %p}–{end:%I:%M %p} with {therapist.user.name}. "
+               "We'll go through your treatment with you at the outlet.", appointment=appt.pk)
     if status == S.CONFIRMED and amount > 0:
         notify(client.user, "booking_confirmed", "Booking confirmed",
                f"{outlet.name} · {start:%a %d %b, %I:%M %p}–{end:%I:%M %p} · pay {currency.fmt(amount)} at the outlet",

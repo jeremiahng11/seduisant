@@ -68,3 +68,35 @@ def test_find_booking(outlet_pay, api, frontdesk, cindy, tess, jb, svc):
         res = api(frontdesk).get("/api/appointments", {"q": q}).data
         rows = res["results"] if isinstance(res, dict) else res
         assert appt in [x["id"] for x in rows], q
+
+
+def test_booking_without_treatment_then_invoice(outlet_pay, api, frontdesk, cindy, tess, jb, svc):
+    body = {"client": tess.client.pk, "outlet": jb.pk, "therapist": cindy.staff_profile.pk,
+            "start": _at(5, 11, 0), "end": _at(5, 12, 30), "items": []}
+    r = api(frontdesk).post("/api/appointments", body, format="json")
+    assert r.status_code == 201, r.data
+    a = Appointment.objects.get(pk=r.data["id"])
+    assert a.status == "CONFIRMED" and a.paid_at is None and not a.items.exists()
+    assert timezone.localtime(a.end).strftime("%H:%M") == "12:30"
+    # no end time → refused; clients can't book without a treatment
+    assert api(frontdesk).post("/api/appointments", {**body, "end": None, "start": _at(5, 15, 0)}, format="json").status_code == 400
+    # the slot is taken for that beautician
+    assert api(frontdesk).post("/api/appointments", {**body, "start": _at(5, 12, 0), "end": _at(5, 13, 0)}, format="json").status_code == 409
+    # later: the invoice with the treatment is linked to the booking and fills it in
+    s = svc["FC-024"]
+    r = api(frontdesk).post("/api/invoices", {"outlet": jb.pk, "client": tess.client.pk, "appointment": a.pk,
+                                              "lines": [{"item_type": "SERVICE", "item_id": s.pk, "qty": 1}]}, format="json")
+    assert r.status_code == 201, r.data
+    assert r.data["appointment"] == a.pk and list(a.items.values_list("service_id", flat=True)) == [s.pk]
+
+
+def test_staff_chooses_time_range_with_treatment(outlet_pay, api, frontdesk, cindy, tess, jb, svc):
+    s = svc["FC-024"]
+    r = api(frontdesk).post("/api/appointments", {"client": tess.client.pk, "outlet": jb.pk, "therapist": cindy.staff_profile.pk,
+                                                  "start": _at(4, 10, 5), "end": _at(4, 10, 50),
+                                                  "items": [{"service_id": s.pk}]}, format="json")
+    assert r.status_code == 201, r.data
+    a = Appointment.objects.get(pk=r.data["id"])
+    assert timezone.localtime(a.end).strftime("%H:%M") == "10:50"
+    assert api(frontdesk).post("/api/appointments", {"client": tess.client.pk, "outlet": jb.pk, "therapist": cindy.staff_profile.pk,
+                                                     "start": _at(4, 14, 3), "end": _at(4, 15, 0), "items": []}, format="json").status_code == 400

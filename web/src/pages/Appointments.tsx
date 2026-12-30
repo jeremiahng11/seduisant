@@ -6,6 +6,7 @@ import { api, fmtDateTime, fmtTime, isoDate, list, rm, STATUS } from "../api";
 import { useAuth } from "../auth";
 import { SelectOutlet, useProtected } from "../components/Layout";
 import { Avatar, Drawer, ErrorText, Field, Page, SearchBox, Status } from "../components/ui";
+import { NewSale } from "./Sales";
 
 const H = 64; // px per hour
 const OPEN = 9, CLOSE = 21;
@@ -43,6 +44,18 @@ export default function Appointments() {
   const refresh = () => qc.invalidateQueries({ queryKey: ["appts"] });
   const visible = appts.filter((a: any) => !["CANCELLED", "RELEASED"].includes(a.status));
   const colW = Math.max(180, Math.floor(1000 / Math.max(staff.length, 1)));
+  // drag on a beautician's column to pick a time range (15-minute steps); a single click books an hour
+  const [sel, setSel] = useState<{ staff: number; a: number; b: number } | null>(null);
+  const [prefill, setPrefill] = useState<any>(null);
+  const minsAt = (e: any) => { const r = e.currentTarget.getBoundingClientRect(); return Math.max(0, Math.min((CLOSE - OPEN) * 60 - 15, Math.floor(((e.clientY - r.top) / H) * 4) * 15)); };
+  const finishSel = () => {
+    if (!sel) return;
+    const a = Math.min(sel.a, sel.b), b = Math.max(sel.a, sel.b) + 15;
+    const end = b - a <= 15 ? a + 60 : b;
+    const at = (m: number) => `${String(OPEN + Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    setPrefill({ staff: sel.staff, date: day, from: at(a), to: at(Math.min(end, (CLOSE - OPEN) * 60)) });
+    setSel(null);
+  };
   const [find, setFind] = useState("");
   const [findLive, setFindLive] = useState("");
   useEffect(() => { const t = setTimeout(() => setFindLive(find.trim()), 350); return () => clearTimeout(t); }, [find]);
@@ -74,7 +87,7 @@ export default function Appointments() {
             <button className="btn sm" onClick={() => shift(1)} aria-label="Next day"><ChevronRight size={15} /></button>
             <button className="btn sm" onClick={() => setDay(isoDate(new Date()))}>Today</button>
           </div>
-          <div className="row wrap small">{Object.entries(COLORS).map(([k]) => <Status key={k} s={k} />)}</div>
+          <div className="row wrap small">{Object.entries(COLORS).map(([k]) => <Status key={k} s={k} />)}<span className="muted">Tip: click or drag on a beautician's column to book that time.</span></div>
         </div>
         <div className="cal">
           <div className="cal-head" style={{ paddingLeft: 56 }}>
@@ -89,16 +102,21 @@ export default function Appointments() {
               <div key={i} className="hour" style={{ top: i * H }}><span>{String(OPEN + i).padStart(2, "0")}:00</span></div>
             ))}
             {staff.map((s: any) => (
-              <div key={s.id} className="cal-col" style={{ width: colW }}>
+              <div key={s.id} className="cal-col" style={{ width: colW, cursor: "cell", userSelect: "none" }} title="Click or drag to book"
+                onMouseDown={(e) => { if (e.button === 0) { const m = minsAt(e); setSel({ staff: s.id, a: m, b: m }); } }}
+                onMouseMove={(e) => { if (sel && sel.staff === s.id) { const m = minsAt(e); if (m !== sel.b) setSel({ ...sel, b: m }); } }}
+                onMouseUp={finishSel} onMouseLeave={() => sel && sel.staff === s.id && finishSel()}>
+                {sel && sel.staff === s.id && <div style={{ position: "absolute", left: 4, right: 4, top: Math.min(sel.a, sel.b) / 60 * H,
+                  height: (Math.abs(sel.b - sel.a) + 15) / 60 * H, background: "rgba(139,90,43,.18)", border: "1px dashed #8B5A2B", borderRadius: 6, pointerEvents: "none" }} />}
                 {visible.filter((a: any) => (a.performer || a.therapist) === s.id).map((a: any) => {
                   const st = new Date(a.start), en = new Date(a.end);
                   const top = (st.getHours() + st.getMinutes() / 60 - OPEN) * H;
                   const h = Math.max(28, ((en.getTime() - st.getTime()) / 3600000) * H - 4);
                   const [bg, fg] = COLORS[a.status] || ["#F0EEEC", "#8A9399"];
                   return (
-                    <button key={a.id} className="ev" style={{ top: top + 2, height: h, background: bg }} onClick={() => setOpen(a)}>
+                    <button key={a.id} className="ev" style={{ top: top + 2, height: h, background: bg }} onMouseDown={(e) => e.stopPropagation()} onClick={() => setOpen(a)}>
                       <div className="n">{a.client_name}</div>
-                      <div className="small" style={{ color: "#5A6770" }}>{a.items.map((i: any) => i.service_name).join(" + ")}</div>
+                      <div className="small" style={{ color: "#5A6770" }}>{a.items.length ? a.items.map((i: any) => i.service_name).join(" + ") : <i>Treatment to be decided</i>}</div>
                       <div className="small b" style={{ color: fg }}>{a.performer ? `Stand-in for ${a.therapist_name}` : STATUS[a.status]?.[0]}</div>
                     </button>
                   );
@@ -110,7 +128,7 @@ export default function Appointments() {
         </div>
       </div>
       {open && <Detail a={open} onClose={() => { setOpen(null); refresh(); }} staff={staff} />}
-      {params.get("new") && outlet && <NewBooking outlet={outlet} onClose={() => { setParams({}); refresh(); }} />}
+      {(params.get("new") || prefill) && outlet && <NewBooking outlet={outlet} staff={staff} prefill={prefill} onClose={() => { setParams({}); setPrefill(null); refresh(); }} />}
       <OldBookings outletCode={outlets.find((o: any) => String(o.id) === outlet)?.code} />
     </Page>
   );
@@ -122,6 +140,7 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
   const [reason, setReason] = useState("");
   const [standin, setStandin] = useState("");
   const [newStart, setNewStart] = useState("");
+  const [invFor, setInvFor] = useState(false);
   const act = async (label: string, fn: (pin?: string) => Promise<any>) => {
     setErr(null);
     try { const r = await run(label, fn); if (r) onClose(); } catch (e) { setErr(e); }
@@ -133,6 +152,9 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
         <div className="row"><Avatar name={a.client_name} size={40} /><div className="grow"><div className="b">{a.client_name}</div>
           <div className="small muted">{fmtDateTime(a.start)} – {fmtTime(a.end)} · {a.outlet_name}</div></div><Status s={a.status} /></div>
       </div>
+      {!a.items.length && <div className="note small row" style={{ gap: 8 }}><span className="grow"><b>Treatment to be decided.</b> Add it with the invoice when she chooses.</span>
+        {!["CANCELLED", "RELEASED", "NO_SHOW"].includes(a.status) && <button className="btn sm p" onClick={() => setInvFor(true)}>Add treatment &amp; invoice</button>}</div>}
+      {invFor && <NewSale mode="invoice" forBooking={{ id: a.id, code: a.code, outlet: a.outlet, client: { id: a.client, name: a.client_name, code: a.client_code || "" } }} onClose={() => { setInvFor(false); onClose(); }} />}
       <table className="t"><tbody>
         {a.items.map((i: any) => (
           <tr key={i.id}><td>{i.service_name}</td><td className="small">{i.package_balance ? `Package · ${i.sessions_left} left` : rm(i.price)}</td>
@@ -175,30 +197,47 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
   );
 }
 
-function NewBooking({ outlet, onClose }: { outlet: string; onClose: () => void }) {
+const TIMES = Array.from({ length: (CLOSE - OPEN) * 12 + 1 }, (_, i) => `${String(OPEN + Math.floor(i / 12)).padStart(2, "0")}:${String((i % 12) * 5).padStart(2, "0")}`);
+const addMin = (t: string, m: number) => { const [h, mm] = t.split(":").map(Number); const x = Math.min(h * 60 + mm + m, CLOSE * 60); return `${String(Math.floor(x / 60)).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`; };
+
+function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string; staff: any[]; prefill?: any; onClose: () => void }) {
   const run = useProtected();
   const [q, setQ] = useState("");
   const [client, setClient] = useState<any>(null);
+  const [mode, setMode] = useState<"time" | "slot">("time");
   const [service, setService] = useState("");
   const [balance, setBalance] = useState("");
-  const [day, setDay] = useState(() => { const d = new Date(); d.setDate(d.getDate() + 1); return isoDate(d); });
+  const [day, setDay] = useState(() => prefill?.date || (() => { const d = new Date(); d.setDate(d.getDate() + 1); return isoDate(d); })());
+  const [from, setFrom] = useState(prefill?.from || "10:00");
+  const [to, setTo] = useState(prefill?.to || "11:00");
   const [slot, setSlot] = useState<any>(null);
-  const [therapist, setTherapist] = useState("");
+  const [therapist, setTherapist] = useState(prefill?.staff ? String(prefill.staff) : "");
+  const [notes, setNotes] = useState("");
   const [err, setErr] = useState<any>(null);
   const { data: clients = [] } = useQuery({ queryKey: ["clients", q], enabled: q.length > 1, queryFn: () => list(`/clients?q=${encodeURIComponent(q)}&limit=8`) });
-  const { data: services = [] } = useQuery({ queryKey: ["services", outlet], queryFn: () => list(`/services?outlet=${outlet}&limit=200`) });
+  const { data: services = [] } = useQuery({ queryKey: ["services", outlet], queryFn: () => list(`/services?outlet=${outlet}&limit=500`) });
   const { data: pkgs = [] } = useQuery({ queryKey: ["pkgs", client?.id], enabled: !!client, queryFn: () => api(`/clients/${client.id}/packages`) });
   const { data: av } = useQuery({
-    queryKey: ["avail", outlet, service, day], enabled: !!service && !!day,
+    queryKey: ["avail", outlet, service, day], enabled: mode === "slot" && !!service && !!day,
     queryFn: () => api(`/availability?outlet=${outlet}&service=${service}&date=${day}`),
   });
   const sameDay = day === isoDate(new Date());
   const usable = useMemo(() => pkgs.filter((p: any) => String(p.service) === service && p.sessions_left > 0), [pkgs, service]);
   const svc = services.find((s: any) => String(s.id) === service);
+  const pickService = (v: string) => {
+    setService(v); setSlot(null); setBalance("");
+    const d = services.find((s: any) => String(s.id) === v)?.duration_min;
+    if (d && mode === "time" && !prefill?.to) setTo(addMin(from, d));
+  };
+  const iso = (t: string) => new Date(`${day}T${t}:00`).toISOString();
+  const badRange = mode === "time" && to <= from;
+  const ready = !!client && !!therapist && (mode === "time" ? !badRange : !!slot && !!service);
   const submit = async () => {
     setErr(null);
-    const body = { client: client.id, outlet: Number(outlet), therapist: Number(therapist), start: slot.start,
-      items: [{ service_id: Number(service), ...(balance ? { package_balance_id: Number(balance) } : {}) }] };
+    const items = service ? [{ service_id: Number(service), ...(balance ? { package_balance_id: Number(balance) } : {}) }] : [];
+    const body = mode === "time"
+      ? { client: client.id, outlet: Number(outlet), therapist: Number(therapist), start: iso(from), end: iso(to), items, notes }
+      : { client: client.id, outlet: Number(outlet), therapist: Number(therapist), start: slot.start, items, notes };
     try {
       const r = sameDay ? await run("Same-day booking", (pin) => api("/appointments", { body: { ...body, pin } })) : await api("/appointments", { body });
       if (r) onClose();
@@ -216,9 +255,11 @@ function NewBooking({ outlet, onClose }: { outlet: string; onClose: () => void }
       ) : (
         <div className="card row" style={{ background: "var(--blush)", border: "none" }}><Avatar name={client.name} size={38} /><div className="grow"><b>{client.name}</b><div className="small muted">{client.code} · {client.tier}</div></div><button className="btn sm" onClick={() => setClient(null)}>Change</button></div>
       )}
-      <Field label="Treatment">
-        <select className="input" value={service} onChange={(e) => { setService(e.target.value); setSlot(null); setBalance(""); }}>
-          <option value="">Choose…</option>
+      <div className="tabs"><button className={mode === "time" ? "on" : ""} onClick={() => setMode("time")}>Choose the time</button>
+        <button className={mode === "slot" ? "on" : ""} onClick={() => setMode("slot")}>Find a free slot</button></div>
+      <Field label={mode === "time" ? "Treatment (optional)" : "Treatment"}>
+        <select className="input" value={service} onChange={(e) => pickService(e.target.value)}>
+          <option value="">{mode === "time" ? "Decide later — add it with the invoice" : "Choose…"}</option>
           {services.map((s: any) => <option key={s.id} value={s.id}>{s.name} · {s.duration_min} min{s.normal_price ? ` · ${rm(s.normal_price)}` : ""}</option>)}
         </select>
       </Field>
@@ -231,26 +272,34 @@ function NewBooking({ outlet, onClose }: { outlet: string; onClose: () => void }
         </Field>
       )}
       <Field label="Date"><input type="date" className="input" value={day} min={isoDate(new Date())} onChange={(e) => { setDay(e.target.value); setSlot(null); }} /></Field>
-      {sameDay && <div className="note warn small">Same-day booking — you'll need today's outlet PIN.</div>}
-      {service && (
+      {mode === "time" ? <>
+        <div className="grid g2">
+          <Field label="From"><select className="input" value={from} onChange={(e) => { const d = Number(svc?.duration_min) || 60; setFrom(e.target.value); if (to <= e.target.value) setTo(addMin(e.target.value, d)); }}>{TIMES.slice(0, -1).map((t) => <option key={t}>{t}</option>)}</select></Field>
+          <Field label="To"><select className="input" value={to} onChange={(e) => setTo(e.target.value)}>{TIMES.filter((t) => t > from).map((t) => <option key={t}>{t}</option>)}</select></Field>
+        </div>
+        <Field label="Beautician"><select className="input" value={therapist} onChange={(e) => setTherapist(e.target.value)}>
+          <option value="">Choose…</option>{staff.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
+      </> : service && (
         <div className="row wrap" style={{ gap: 6 }}>
           {(av?.slots || []).map((s: any) => (
             <button key={s.start} className={`btn sm ${slot?.start === s.start ? "d" : ""}`} onClick={() => { setSlot(s); setTherapist(String(s.staff[0])); }}>{s.time}</button>
           ))}
-          {av && !av.slots.length && <div className="muted small">No free slots that day</div>}
+          {av && !av.slots.length && <div className="muted small">No free slots on the roster that day. Use <a href="#" onClick={(e) => { e.preventDefault(); setMode("time"); }}>Choose the time</a> to book any time.</div>}
         </div>
       )}
-      {slot && (
+      {mode === "slot" && slot && (
         <Field label="Beautician">
           <select className="input" value={therapist} onChange={(e) => setTherapist(e.target.value)}>
             {slot.staff.map((id: number) => <option key={id} value={id}>{av.staff[id]}</option>)}
           </select>
         </Field>
       )}
-      {slot && !balance && <div className="note small">The booking is held as <b>Awaiting payment</b>. The client gets a payment request in her app now and a reminder 3 days before. It is confirmed only once paid.</div>}
+      <Field label="Notes (optional)"><input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. wants to try a facial, consult first" /></Field>
+      {sameDay && <div className="note warn small">Same-day booking — you'll need today's outlet PIN.</div>}
+      {mode === "time" && !service && <div className="note small">Booked as <b>treatment to be decided</b>. The time is held for her; add the treatment later with <b>Add treatment &amp; invoice</b> on the booking.</div>}
       <ErrorText error={err} />
-      <button className="btn p" style={{ justifyContent: "center", marginTop: "auto" }} disabled={!client || !slot || !therapist} onClick={submit}>
-        {balance ? "Book with package session" : "Hold slot & send payment request"}
+      <button className="btn p" style={{ justifyContent: "center", marginTop: "auto" }} disabled={!ready} onClick={submit}>
+        {!service ? `Book ${from}–${to}` : balance ? "Book with package session" : mode === "time" ? `Book ${from}–${to} · pay at the outlet` : "Book · pay at the outlet"}
       </button>
     </Drawer>
   );

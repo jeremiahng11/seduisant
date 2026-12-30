@@ -36,6 +36,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
     items = ItemSerializer(many=True, read_only=True)
     confirmation = ConfirmationSerializer(read_only=True)
     client_name = serializers.CharField(source="client.user.name", read_only=True)
+    client_code = serializers.CharField(source="client.code", read_only=True)
     therapist_name = serializers.CharField(source="therapist.user.name", read_only=True)
     performer_name = serializers.CharField(source="performer.user.name", default=None, read_only=True)
     outlet_name = serializers.CharField(source="outlet.name", read_only=True)
@@ -43,7 +44,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Appointment
-        fields = ["id", "code", "client", "client_name", "outlet", "outlet_name", "therapist", "therapist_name",
+        fields = ["id", "code", "client", "client_name", "client_code", "outlet", "outlet_name", "therapist", "therapist_name",
                   "performer", "performer_name", "room", "start", "end", "status", "status_label", "source", "same_day",
                   "amount_due", "payment_due_at", "paid_at", "standin_requested", "notes", "items", "confirmation",
                   "cancel_reason"]
@@ -93,8 +94,8 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
             raise BusinessError("bad_start", "Invalid start time")
         appt = services.create_booking(
             client=client, outlet=Outlet.objects.get(pk=d["outlet"]), therapist=StaffProfile.objects.get(pk=d["therapist"]),
-            start=start, items=d["items"], by=u, pin=d.get("pin"), standin_requested=bool(d.get("standin_requested")),
-            notes=d.get("notes", ""))
+            start=start, items=d.get("items") or [], by=u, pin=d.get("pin"), standin_requested=bool(d.get("standin_requested")),
+            notes=d.get("notes", ""), end=parse_datetime(d["end"]) if d.get("end") else None)
         return Response(self.get_serializer(appt).data, status=201)
 
     @action(detail=False, methods=["get"])

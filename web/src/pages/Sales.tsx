@@ -97,7 +97,8 @@ export function Pos() {
 const HOURS = Array.from({ length: 16 }, (_, i) => String(i + 7).padStart(2, "0"));
 const MINS = Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, "0"));
 
-function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale" | "invoice" }) {
+export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () => void; mode?: "sale" | "invoice";
+  forBooking?: { id: number; code: string; outlet: number; client: any } }) {
   const isInv = mode === "invoice";
   const { can } = useAuth();
   const [due, setDue] = useState(() => { const d = new Date(); d.setDate(d.getDate() + 7); return isoDate(d); });
@@ -107,11 +108,11 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
   const [lines, setLines] = useState<any[]>([]);
   const [err, setErr] = useState<any>(null);
   const [inv, setInv] = useState<any>(null);
-  const [client, setClient] = useState<any>(null);
+  const [client, setClient] = useState<any>(forBooking?.client || null);
   const [q, setQ] = useState("");
   const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets"), enabled: !me?.outlet });
   const [pickOutlet, setPickOutlet] = useState<any>("");
-  const outlet = me?.outlet || pickOutlet || outlets[0]?.id;
+  const outlet = forBooking?.outlet || me?.outlet || pickOutlet || outlets[0]?.id;
   const { data: found = [] } = useQuery({ queryKey: ["clients", q], enabled: q.length > 1, queryFn: () => list(`/clients?q=${encodeURIComponent(q)}&limit=6`) });
   // every treatment, product and package (searched as you type; not limited to a first page)
   const [iq, setIq] = useState("");
@@ -148,6 +149,7 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
     try {
       const booking = bk.on && client ? { therapist: Number(bk.therapist), start: isoAt(bk.date, bk.sh, bk.sm), end: isoAt(bk.date, bk.eh, bk.em) } : undefined;
       const go = (pin?: string) => api("/invoices", { body: { outlet, client: client?.id, due_date: isInv ? due : undefined, notes,
+        appointment: forBooking?.id,
         booking: booking ? { ...booking, pin } : undefined, lines: lines.map((l) => (l.it.t === "CUSTOM"
         ? { item_type: "CUSTOM", description: l.description, unit_price: l.price, qty: l.qty }
         : l.combo ? { item_type: l.it.t, item_id: l.it.id, qty: l.qty, combo_id: Number(l.combo),
@@ -177,7 +179,7 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
         <>
           {!me?.outlet && <Field label="Outlet"><select className="input" value={outlet || ""} onChange={(e) => setPickOutlet(e.target.value)}>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>}
           {client ? (
-            <div className="card row" style={{ background: "var(--blush)", border: "none" }}><b className="grow">{client.name} <span className="small muted">{client.code}</span></b><button className="btn sm" onClick={() => setClient(null)}>Change</button></div>
+            <div className="card row" style={{ background: "var(--blush)", border: "none" }}><b className="grow">{client.name} <span className="small muted">{client.code}</span></b>{!forBooking && <button className="btn sm" onClick={() => setClient(null)}>Change</button>}</div>
           ) : (
             <Field label={isInv ? "Client (required for an invoice)" : "Client (leave empty for walk-in)"}>
               <input className="input" placeholder="Name, phone or client code" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -247,7 +249,8 @@ function NewSale({ onClose, mode = "sale" }: { onClose: () => void; mode?: "sale
             );
           })}
           {isInv && <div className="row"><Field label="Due date"><input className="input" type="date" value={due} onChange={(e) => setDue(e.target.value)} /></Field></div>}
-          {client && bookable.length > 0 && <div className="card col" style={{ gap: 8, background: "#FBF6F3" }}>
+          {forBooking && <div className="note small">For booking <b>{forBooking.code}</b>: the treatments on this invoice become the booking's treatments.</div>}
+          {!forBooking && client && bookable.length > 0 && <div className="card col" style={{ gap: 8, background: "#FBF6F3" }}>
             <label className="row b"><input type="checkbox" checked={bk.on} onChange={(e) => setBk({ ...bk, on: e.target.checked })} /> Book a slot for these treatments</label>
             {bk.on && <>
               <div className="row wrap" style={{ alignItems: "flex-end" }}>
