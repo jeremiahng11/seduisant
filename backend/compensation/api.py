@@ -211,7 +211,7 @@ class PayslipViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
         p = self.get_object()
         audit.log("payslip.pdf_download", entity="Payslip", entity_id=p.pk, after={"staff": p.staff.user.name,
                                                                                  "month": f"{p.year}-{p.month:02d}"})
-        resp = HttpResponse(render(p), content_type="application/pdf")
+        resp = HttpResponse(render(p, _pdf_lang(request)), content_type="application/pdf")
         resp["Content-Disposition"] = f'attachment; filename="Payslip_{p.year}-{p.month:02d}_{p.staff.user.staff_code or p.pk}.pdf"'
         return resp
 
@@ -370,3 +370,9 @@ def payroll_files(request, kind=None):
     resp["Content-Disposition"] = f'attachment; filename="{f["name"]}"'
     resp["Cache-Control"] = "no-store"
     return resp
+
+
+def _pdf_lang(request):
+    """?lang=en|zh, else the viewer's own language (EN | 中文 switch)."""
+    lang = str(request.query_params.get("lang") or getattr(request.user, "language", "en") or "en").lower()
+    return lang if lang in ("en", "zh") else "en"

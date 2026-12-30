@@ -1,3 +1,5 @@
+import { api } from "./api";
+
 /* EN | 中文 (Simplified). The screens are written in English; in Chinese mode every piece of text on the page is
    swapped for its Chinese version from zh.json as it appears (including text from the server), so new screens only
    need their strings added there. Typed-in values, client names, codes and amounts are never touched.
@@ -6,7 +8,21 @@ let DICT: Record<string, string> = {};             // loaded only in Chinese mod
 const KEY = "lang";
 export type Lang = "en" | "zh";
 export const lang = (): Lang => { try { return localStorage.getItem(KEY) === "zh" ? "zh" : "en"; } catch { return "en"; } };
-export function setLang(l: Lang) { try { localStorage.setItem(KEY, l); } catch { /* ignore */ } location.reload(); }
+export async function setLang(l: Lang) {
+  try { localStorage.setItem(KEY, l); } catch { /* ignore */ }
+  try { if (localStorage.getItem("access")) await api("/me/language", { body: { language: l } }); } catch { /* ignore */ }
+  location.reload();
+}
+
+/* After sign-in: a device with no choice yet takes the person's saved language; a choice made on the sign-in page is
+   saved to the account (it decides the language of notifications and PDFs). */
+export function syncLang(me: any) {
+  if (!me?.language) return;
+  let local: string | null = null;
+  try { local = localStorage.getItem(KEY); } catch { /* ignore */ }
+  if (!local) { if (me.language === "zh") { try { localStorage.setItem(KEY, "zh"); } catch { /* ignore */ } location.reload(); } return; }
+  if (local !== me.language) api("/me/language", { body: { language: local } }).catch(() => {});
+}
 
 /* Text made of a fixed phrase plus a number or name: "3 sessions left" → "剩余 3 次疗程". */
 const PATTERNS: [RegExp, string][] = [

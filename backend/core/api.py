@@ -10,7 +10,7 @@ from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -355,7 +355,7 @@ class MeSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["id", "name", "phone", "role", "outlet", "outlet_name", "caps", "staff_id", "client_id", "is_beautician",
-                  "mfa_enabled", "must_change_password", "client_access", "pricing_rule"]
+                  "mfa_enabled", "must_change_password", "client_access", "pricing_rule", "language"]
 
     client_access = serializers.SerializerMethodField()
     pricing_rule = serializers.SerializerMethodField()
@@ -379,6 +379,19 @@ class MeSerializer(serializers.ModelSerializer):
 @api_view(["GET"])
 def me(request):
     return Response(MeSerializer(request.user).data)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def my_language(request):
+    """EN | 中文: the language for notifications and PDFs (the screens keep their own choice per device)."""
+    from core.i18n import LANGS
+    lang = str(request.data.get("language", "")).lower()
+    if lang not in LANGS:
+        raise BusinessError("bad_language", "Language must be en or zh")
+    request.user.language = lang
+    request.user.save(update_fields=["language"])
+    return Response({"language": lang})
 
 
 # ---------------- Outlets ----------------
@@ -715,6 +728,15 @@ class NotificationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Notification
         exclude = ["user"]
+
+    def to_representation(self, n):
+        d = super().to_representation(n)
+        req = self.context.get("request")
+        lang = getattr(getattr(req, "user", None), "language", "en")
+        if lang == "zh":
+            from core.i18n import tr
+            d["title"], d["body"] = tr(d.get("title") or ""), tr(d.get("body") or "")
+        return d
 
 
 class NotificationViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):

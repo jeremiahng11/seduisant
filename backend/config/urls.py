@@ -89,6 +89,7 @@ api = [
     path("auth/password", core.change_password),
     path("auth/refresh", TokenRefreshView.as_view()),
     path("me", core.me),
+    path("me/language", core.my_language),
     path("me/client", people.my_profile),
     path("legacy-bookings", people.legacy_bookings),
     path("team-leave", wf.team_leave),

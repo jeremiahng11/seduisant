@@ -1,5 +1,6 @@
 import { createContext, ReactNode, useContext, useEffect, useState } from "react";
 import { api } from "./api";
+import { syncLang } from "./i18n";
 
 export type Me = {
   id: number; name: string; phone: string; role: string; outlet: number | null; outlet_name: string | null;
@@ -15,7 +16,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(!!localStorage.getItem("access"));
   useEffect(() => {
     if (!localStorage.getItem("access")) return;
-    api<Me>("/me").then(setMe).catch(() => setMe(null)).finally(() => setLoading(false));
+    api<Me>("/me").then((m) => { setMe(m); syncLang(m); }).catch(() => setMe(null)).finally(() => setLoading(false));
   }, []);
   const can = (...c: string[]) => !!me && c.some((x) => me.caps.includes(x));
   const logout = () => {

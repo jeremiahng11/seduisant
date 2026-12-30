@@ -228,7 +228,7 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
         inv = self.get_object()
         audit.log("invoice.pdf_download", entity="Invoice", entity_id=inv.pk, outlet=inv.outlet_id,
                   after={"code": inv.code})
-        resp = HttpResponse(render(inv), content_type="application/pdf")
+        resp = HttpResponse(render(inv, _pdf_lang(request)), content_type="application/pdf")
         resp["Content-Disposition"] = f'attachment; filename="Seduisant_{inv.code}.pdf"'
         return resp
 
@@ -473,3 +473,9 @@ def staff_template(request):
     resp = HttpResponse(build(names), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     resp["Content-Disposition"] = 'attachment; filename="Seduisant_Staff_Template.xlsx"'
     return resp
+
+
+def _pdf_lang(request):
+    """?lang=en|zh, else the viewer's own language (EN | 中文 switch)."""
+    lang = str(request.query_params.get("lang") or getattr(request.user, "language", "en") or "en").lower()
+    return lang if lang in ("en", "zh") else "en"
