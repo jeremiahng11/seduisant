@@ -229,6 +229,7 @@ SEDUISANT = {
     "ATTENDANCE_EARLY_GRACE_MIN": 0,            # clocking out more than this before the end counts as leaving early
     "ATTENDANCE_DEFAULT_START": "10:00",
     "ATTENDANCE_DEFAULT_END": "19:00",
+    "CLOCK_SELFIE_REQUIRED": False,             # staff scanning the front-desk QR must also take a selfie
     "OTP_DEV_ECHO": env_bool("OTP_DEV_ECHO", DEBUG),
     # Staff console second factor: "required" (authenticator app for every staff login), "optional" or "off".
     "STAFF_MFA": env("STAFF_MFA", "required"),

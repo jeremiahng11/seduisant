@@ -81,11 +81,12 @@ def attendance(c):
         rows.append({"date": day, "staff": d.get("name", ""), "outlet": d["outlet"],
                      "shift": f"{s.start:%H:%M}–{s.end:%H:%M}" if s and s.start and s.end else (s.get_kind_display() if s else ""),
                      "in": local(first).strftime("%H:%M") if first else "", "out": local(last).strftime("%H:%M") if last else "",
-                     "breaks": round(brk / 60) if brk else 0, "hours": worked, "late": late or 0, "early": early,
+                     "breaks": round(brk / 60) if brk else 0, "hours": a.get("worked_h") or worked, "late": late or 0, "early": early,
+                     "clocks": " · ".join(f"{local(e.at):%H:%M} {e.kind.lower().replace('_', ' ')}" for e in evs),
                      "excused": excused, "remark": rm_.remark if rm_ else "", "status": status})
     return Table([Col("date", "Date", "date"), Col("staff", "Staff"), Col("outlet", "Outlet"), Col("shift", "Rostered"),
                   Col("in", "First in"), Col("out", "Last out"), Col("breaks", "Break mins", "int", True),
-                  Col("hours", "Hours worked", "num", True), Col("late", "Late (mins)", "int", True),
+                  Col("hours", "Hours worked", "num", True), Col("clocks", "All clocks"), Col("late", "Late (mins)", "int", True),
                   Col("early", "Left early (mins)", "int", True), Col("excused", "Excused"), Col("remark", "Manager's remark"),
                   Col("status", "Status")], rows)
 

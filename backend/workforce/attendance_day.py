@@ -16,7 +16,8 @@ def _t(v, fallback):
 
 
 def rules():
-    return {"late_grace": int(conf.get("ATTENDANCE_LATE_GRACE_MIN")), "early_grace": int(conf.get("ATTENDANCE_EARLY_GRACE_MIN")),
+    return {"selfie_required": str(conf.get("CLOCK_SELFIE_REQUIRED")).lower() in ("1", "true"),
+            "late_grace": int(conf.get("ATTENDANCE_LATE_GRACE_MIN")), "early_grace": int(conf.get("ATTENDANCE_EARLY_GRACE_MIN")),
             "default_start": str(conf.get("ATTENDANCE_DEFAULT_START")), "default_end": str(conf.get("ATTENDANCE_DEFAULT_END"))}
 
 
@@ -80,7 +81,14 @@ def days(staff_ids, d_from, d_to):
         full_leave = lr is not None and not (lr.half_day or lr.half)
         late_ok = bool(late) and (full_leave or half == "AM" or (m is not None and m.excuse_late))
         early_ok = bool(early) and (full_leave or half == "PM" or (m is not None and m.excuse_early))
-        d.update(first_in=first, last_out=last, planned_start=p_start, planned_end=p_end, late_min=late, early_min=early,
+        worked, since = 0.0, None             # time actually clocked in: each in → out (breaks and gaps left out)
+        for e in evs:
+            if e.kind in ("IN", "BREAK_END"):
+                since = since or e.at
+            elif e.kind in ("OUT", "BREAK_START") and since:
+                worked += (e.at - since).total_seconds()
+                since = None
+        d.update(worked_h=round(worked / 3600, 2) if worked else None, first_in=first, last_out=last, planned_start=p_start, planned_end=p_end, late_min=late, early_min=early,
                  late_excused=late_ok, early_excused=early_ok, clocked_in_now=bool(ins) and (not outs or max(ins) > max(outs)),
                  leave_name=(lr.leave_type.name + (" (half day)" if (lr.half_day or lr.half) else "")) if lr else "")
     return out
@@ -94,7 +102,10 @@ def as_json(d, name="", outlet=""):
         flags.append("Late" + (" (excused)" if d["late_excused"] else ""))
     if d["early_min"]:
         flags.append("Left early" + (" (excused)" if d["early_excused"] else ""))
-    return {"staff": d["staff"], "name": name, "outlet": outlet, "date": d["date"].isoformat(),
+    label = {"IN": "in", "OUT": "out", "BREAK_START": "break", "BREAK_END": "back"}
+    return {"clocks": [{"kind": e.kind, "label": label.get(e.kind, e.kind), "at": fmt(e.at)} for e in d["events"]],
+            "hours": d.get("worked_h"),
+            "staff": d["staff"], "name": name, "outlet": outlet, "date": d["date"].isoformat(),
             "first_in": fmt(d["first_in"]), "last_out": fmt(d["last_out"]), "clocked_in_now": d["clocked_in_now"],
             "planned": f"{d['planned_start']:%H:%M}–{d['planned_end']:%H:%M}",
             "rostered": d["shift"] is not None and d["shift"].kind in ("WORK", "STAND_IN"),

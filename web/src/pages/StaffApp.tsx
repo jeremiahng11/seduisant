@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, CalendarPlus, Camera, CheckCircle2, ChevronRight, Clock as ClockIcon, FileText, LayoutGrid, LogOut, Menu, Plane, QrCode, Receipt, ScanLine, ShoppingBag, XCircle } from "lucide-react";
+import { Users, CalendarDays, CalendarPlus, Camera, CheckCircle2, ChevronRight, Clock as ClockIcon, FileText, LayoutGrid, LogOut, Menu, Plane, QrCode, Receipt, ScanLine, ShoppingBag, XCircle } from "lucide-react";
 import { api, fmtTime, list } from "../api";
 import { NewBooking } from "./Appointments";
 import { NewSale } from "./Sales";
@@ -68,10 +68,37 @@ export function StaffSell() {
   );
 }
 
+/* Who's in: everyone at my outlet (HQ: any outlet) — clocked in, on a break, clocked out, or not in yet. */
+export function StaffTeam() {
+  const { can } = useAuth();
+  const hq = can("attendance.all", "bookings.all");
+  const [outlet, setOutlet] = useState("");
+  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets"), enabled: hq });
+  const { data } = useQuery({ queryKey: ["whos-in", outlet], refetchInterval: 30000, queryFn: () => api(`/attendance/whos-in${outlet ? `?outlet=${outlet}` : ""}`) });
+  const dot: Record<string, string> = { IN: "#3E8E6A", BREAK: "#C8861C", OUT: "#8A9399", NOT_IN: "#D5D9DC" };
+  const word: Record<string, string> = { IN: "In since", BREAK: "On break since", OUT: "Clocked out at", NOT_IN: "Not in yet" };
+  return (
+    <div className="col" style={{ gap: 10 }}>
+      <div className="row"><b className="grow" style={{ fontSize: 18 }}>Who's in{data ? ` · ${data.in} now` : ""}</b>
+        {hq && <select className="input" style={{ width: 170 }} value={outlet} onChange={(e) => setOutlet(e.target.value)}>
+          <option value="">All outlets</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>}</div>
+      {(data?.rows || []).map((r: any) => (
+        <div key={r.staff} className="card row" style={{ gap: 10, padding: 12 }}>
+          <div style={{ width: 12, height: 12, borderRadius: 6, background: dot[r.state] }} />
+          <div className="grow"><b>{r.name}</b><div className="small muted">{[r.position, hq ? r.outlet : "", r.shift && `shift ${r.shift}`].filter(Boolean).join(" · ")}</div></div>
+          <div className="small" style={{ textAlign: "right" }}>{r.leave ? <span className="badge s-blue">{r.leave}</span> : <>{word[r.state]}{r.since ? ` ${fmtTime(r.since)}` : ""}</>}
+            {r.late_min > 0 && <div style={{ color: "#A4452C" }}>late {r.late_min} min</div>}</div>
+        </div>))}
+      {data && !data.rows.length && <div className="card muted">No staff</div>}
+    </div>
+  );
+}
+
 /* More: leave, payslips, scanning staff (managers), the full console. */
 export function StaffMore() {
   const { can } = useAuth();
   const rows: [string, any, string, string, boolean][] = [
+    ["/staff/team", Users, "Who's in", "Who has clocked in or out today", true],
     ["/staff/day", CalendarDays, "My day", "My appointments, sales and commission", true],
     ["/staff/leave", Plane, "Leave", "Apply for leave or MC, see your balance", true],
     ["/staff/payslips", Receipt, "Payslips", "Your published payslips", true],
@@ -105,10 +132,11 @@ export function StaffClock() {
   useEffect(() => {
     navigator.geolocation?.getCurrentPosition(setPos, (e) => setErr(new Error("Turn on location to clock in: " + e.message)), { enableHighAccuracy: true, timeout: 15000 });
   }, []);
-  const submit = async (kind = "AUTO") => {
+  const needSelfie = !!mine?.rules?.selfie_required;
+  const submit = async (kind = "AUTO", code = qr) => {
     setErr(null); setResult(null); setBusy(true);
     const f = new FormData();
-    f.append("kind", kind); f.append("qr", qr);
+    f.append("kind", kind); f.append("qr", code);
     if (pos) { f.append("lat", String(pos.coords.latitude)); f.append("lng", String(pos.coords.longitude)); f.append("accuracy", String(pos.coords.accuracy)); }
     if (selfie) f.append("selfie", selfie);
     try { setResult(await api("/attendance/clock", { form: f })); setQr(""); setSelfie(null); qc.invalidateQueries({ queryKey: ["my-attendance"] }); }
@@ -125,6 +153,8 @@ export function StaffClock() {
           {mine.today_summary?.late_min > 0 && <div className="small" style={{ color: "#A4452C" }}>Late {mine.today_summary.late_min} min (shift {mine.today_summary.planned}){mine.today_summary.late_excused ? " — excused" : ""}</div>}
         </div>
       </div>}
+      <Link to="/staff/team" className="card row" style={{ textDecoration: "none", color: "inherit" }}><Users size={18} color="#8D571F" />
+        <span className="grow"><b>Who's in now</b><span className="small muted"> · see who has clocked in or out today</span></span><ChevronRight size={18} /></Link>
       {mine?.today?.length > 0 && <div className="card col" style={{ gap: 4 }}>
         <b className="small">Today</b>
         {mine.today.map((e: any, i: number) => <div key={i} className="row small"><span style={{ width: 52 }} className="b">{fmtTime(e.at)}</span>
@@ -142,17 +172,17 @@ export function StaffClock() {
         </div>}
         <div className="card col" style={{ gap: 12 }}>
           <div className="row small">{pos ? <span>📍 Location ready (±{Math.round(pos.coords.accuracy)} m)</span> : <span className="muted">📍 Getting your location…</span>}</div>
-          {!qr ? (scanning ? <><QrScanner onCode={(t) => { setQr(t); setScanning(false); }} />
+          {!qr ? (scanning ? <><QrScanner onCode={(t) => { setScanning(false); if (needSelfie && !selfie) setQr(t); else submit("AUTO", t); }} />
               <button className="btn" onClick={() => setScanning(false)}>Cancel</button></>
-            : <button className="btn p" style={{ justifyContent: "center", padding: 16, fontSize: 16 }} onClick={() => { setResult(null); setScanning(true); }}><QrCode size={20} /> Scan the front-desk QR</button>)
+            : <button className="btn p" style={{ justifyContent: "center", padding: 16, fontSize: 16 }} disabled={busy} onClick={() => { setResult(null); setScanning(true); }}>
+                <QrCode size={20} /> {busy ? "Recording…" : `Scan the front-desk QR to ${next === "OUT" ? "clock out" : next === "BREAK_END" ? "end your break" : "clock in"}`}</button>)
             : <div className="row"><CheckCircle2 size={18} color="#3E8E6A" /><span className="grow">Outlet QR scanned</span><button className="btn sm ghost" onClick={() => setQr("")}>Rescan</button></div>}
-          <label className="btn" style={{ justifyContent: "center", padding: 14, cursor: "pointer" }}><Camera size={18} />{selfie ? "Selfie taken ✓ (tap to retake)" : "Take a selfie"}
-            <input type="file" accept="image/*" capture="user" style={{ display: "none" }} onChange={(e) => setSelfie(e.target.files?.[0] || null)} /></label>
+          {needSelfie && <label className="btn" style={{ justifyContent: "center", padding: 14, cursor: "pointer" }}><Camera size={18} />{selfie ? "Selfie taken ✓ (tap to retake)" : "Take a selfie first"}
+            <input type="file" accept="image/*" capture="user" style={{ display: "none" }} onChange={(e) => setSelfie(e.target.files?.[0] || null)} /></label>}
           <ErrorText error={err} />
-          <button className="btn p" style={{ justifyContent: "center", padding: 16, fontSize: 17 }} disabled={!qr || !selfie || busy} onClick={() => submit()}>
-            {busy ? "Recording…" : next === "OUT" ? "Clock out" : next === "BREAK_END" ? "End break" : "Clock in"}</button>
-          <span className="small muted">The first clock of the day clocks you in, the next clocks you out. Clocked out by mistake? Do it again to clock back in.
-            Works inside the outlet, on the outlet Wi-Fi, with your registered phone.</span>
+          {qr && <button className="btn p" style={{ justifyContent: "center", padding: 16, fontSize: 17 }} disabled={(needSelfie && !selfie) || busy} onClick={() => submit()}>
+            {busy ? "Recording…" : next === "OUT" ? "Clock out" : next === "BREAK_END" ? "End break" : "Clock in"}</button>}
+          <span className="small muted">Scanning records it straight away. The first scan of the day clocks you in, the next clocks you out — scanned out by mistake? Scan again to clock back in.</span>
         </div>
       </>}
       {mine?.history?.length > 0 && <div className="card flush">
