@@ -2,7 +2,7 @@ def test_beautician_sends_package_client_pays_and_gets_sessions(api, cindy, tess
     from catalog.models import Package
     pkg = Package.objects.filter(is_active=True, outlets=jb).first()
     r = api(cindy).post("/api/invoices", {"outlet": jb.pk, "client": tess.client.pk, "channel": "POS", "send": False,
-        "lines": [{"item_type": "PACKAGE", "item_id": pkg.pk, "qty": 1, "unit_price": str(pkg.normal_price),
+        "lines": [{"item_type": "PACKAGE", "item_id": pkg.pk, "qty": 1, "unit_price": str(pkg.max_price),
                    "credits": [{"staff_id": cindy.staff_profile.pk, "share": 100}]}]}, format="json")
     assert r.status_code in (200, 201), r.data
     inv = r.data["id"]

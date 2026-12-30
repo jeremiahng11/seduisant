@@ -9,12 +9,29 @@ from sales.models import Invoice
 pytestmark = pytest.mark.django_db
 
 
+@pytest.fixture
+def limit45(db):
+    from core.models import SystemSetting
+    for k in ("SERVICE", "PACKAGE", "PRODUCT"):
+        SystemSetting.objects.update_or_create(key=f"MAX_DISCOUNT_{k}", defaults={"value": "45"})
+    from django.core.cache import cache
+    cache.clear()
+
+
+def test_default_is_no_discount(api, frontdesk, jb, svc):
+    s = svc["FC-024"]
+    assert api(frontdesk).get(f"/api/services/{s.pk}").data["discount_cap"] == "0"
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_percent="1")
+    assert r.status_code == 400 and "No discount" in r.data["detail"]
+    assert _inv(api(frontdesk), jb, "SERVICE", s.pk).status_code == 201
+
+
 def _inv(client_api, outlet, item_type, item_id, **line):
     return client_api.post("/api/invoices", {"outlet": outlet.pk, "lines": [{"item_type": item_type, "item_id": item_id, "qty": 1, **line}]},
                            format="json")
 
 
-def test_staff_see_only_max_price(api, cindy, hq, svc):
+def test_staff_see_only_max_price(api, cindy, hq, svc, limit45):
     s = svc["FC-024"]
     r = api(cindy).get(f"/api/services/{s.pk}")
     assert "normal_price" not in r.data and "min_price" not in r.data
@@ -23,7 +40,7 @@ def test_staff_see_only_max_price(api, cindy, hq, svc):
     assert "normal_price" in r.data and "min_price" in r.data
 
 
-def test_discount_up_to_45_percent(api, frontdesk, jb, svc):
+def test_discount_up_to_45_percent(api, frontdesk, jb, svc, limit45):
     s = svc["FC-024"]
     r = _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_percent="45")
     assert r.status_code == 201, r.data
@@ -36,7 +53,7 @@ def test_discount_up_to_45_percent(api, frontdesk, jb, svc):
     assert D(r.data["lines"][0]["unit_price"]) == s.max_price
 
 
-def test_over_the_limit_is_refused_for_staff(api, frontdesk, jb, svc):
+def test_over_the_limit_is_refused_for_staff(api, frontdesk, jb, svc, limit45):
     r = _inv(api(frontdesk), jb, "SERVICE", svc["FC-024"].pk, discount_percent="46")
     assert r.status_code == 400 and r.data["code"] == "over_max_discount"
     # a price typed directly is checked the same way
@@ -44,7 +61,7 @@ def test_over_the_limit_is_refused_for_staff(api, frontdesk, jb, svc):
     assert r.status_code == 400 and r.data["code"] == "over_max_discount"
 
 
-def test_hq_sets_limits_company_and_per_item(api, hq, frontdesk, jb, svc):
+def test_hq_sets_limits_company_and_per_item(api, hq, frontdesk, jb, svc, limit45):
     assert api(frontdesk).put("/api/pricing/discounts", {"SERVICE": "60"}, format="json").status_code == 403
     r = api(hq).put("/api/pricing/discounts", {"SERVICE": "20", "PRODUCT": "10"}, format="json")
     assert r.status_code == 200 and r.data["SERVICE"] == "20" and r.data["PACKAGE"] == "45"
