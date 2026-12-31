@@ -30,7 +30,25 @@ def test_client_cannot_book_same_day(tess, jb, cindy, svc):
     assert e.value.code == "no_same_day"
 
 
-def test_staff_same_day_needs_pin(frontdesk, tess, jb, cindy, svc):
+def _pin_rule(key, on):
+    from django.core.cache import cache
+    from core.models import SystemSetting
+    SystemSetting.objects.update_or_create(key=key, defaults={"value": on})
+    cache.delete(f"setting:{key}")
+
+
+def test_staff_same_day_no_pin_by_default(frontdesk, tess, jb, cindy, svc):
+    now = timezone.localtime()
+    if now.hour >= 18:
+        pytest.skip("too late in the day")
+    start = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+    a = bk.create_booking(client=tess.client, outlet=jb, therapist=cindy.staff_profile, start=start,
+                          items=[{"service_id": svc["EY-002"].pk}], by=frontdesk)
+    assert a.same_day
+
+
+def test_staff_same_day_needs_pin_when_switched_on(frontdesk, tess, jb, cindy, svc):
+    _pin_rule("PIN_SAME_DAY_BOOKING", True)
     now = timezone.localtime()
     if now.hour >= 18:
         pytest.skip("too late in the day")
@@ -207,3 +225,23 @@ def test_availability_cache_drops_a_slot_once_booked(pay_at_booking, tess, jb, c
     bk.bump_availability()  # on_commit does this in production; the test transaction never commits
     again = [x["time"] for x in bk.availability(jb, s, day, cindy.staff_profile)]
     assert slot["time"] not in again
+
+
+def test_change_beautician_no_pin_but_moving_still_needs_it(api, frontdesk, hq, tess, jb, cindy, wendy, svc):
+    a = bk.create_booking(client=tess.client, outlet=jb, therapist=cindy.staff_profile, start=at(3, 11),
+                          items=[{"service_id": svc["FC-024"].pk}], by=frontdesk)
+    # same time, another beautician: no PIN
+    a = bk.reschedule(a, frontdesk, a.start, therapist=wendy.staff_profile)
+    assert a.therapist_id == wendy.staff_profile.pk
+    # moving the time still needs the PIN (unless HQ switches that off too)
+    with pytest.raises(BusinessError) as e:
+        bk.reschedule(a, frontdesk, at(3, 15))
+    assert e.value.code == "pin_invalid"
+    _pin_rule("PIN_CANCEL_OR_MOVE", False)
+    assert bk.reschedule(a, frontdesk, at(3, 15)).start == at(3, 15)
+    # HQ sets the rules in Settings; outlet staff can't
+    assert api(frontdesk).put("/api/settings/pin-rules", {"change_beautician": True}, format="json").status_code == 403
+    r = api(hq).put("/api/settings/pin-rules", {"change_beautician": True, "cancel_or_move": True}, format="json")
+    assert r.status_code == 200 and r.data == {"same_day_booking": False, "change_beautician": True, "cancel_or_move": True}
+    with pytest.raises(BusinessError):
+        bk.reschedule(a, frontdesk, a.start, therapist=cindy.staff_profile)

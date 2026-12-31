@@ -25,6 +25,7 @@ from workforce import api as wf
 
 from sales import invoice_settings as inv_settings  # noqa: E402
 from people.referral import referral_settings  # noqa: E402
+from core.pins import pin_rules  # noqa: E402
 from workforce import clock_display  # noqa: E402
 from sales.trial_credit import trial_credit_settings  # noqa: E402
 from sales import payment_setup_api as pay_setup  # noqa: E402
@@ -137,6 +138,7 @@ api = [
     path("config", core.config),
     path("settings/invoice", inv_settings.invoice_settings),
     path("settings/referral", referral_settings),
+    path("settings/pin-rules", pin_rules),
     path("settings/trial-credit", trial_credit_settings),
     path("pins/today", core.pins_today),
     path("pins/<int:outlet_id>/reveal", core.pin_reveal),
