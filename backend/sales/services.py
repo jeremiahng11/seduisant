@@ -65,14 +65,13 @@ def _markup_price(item, spec):
         raise BusinessError("markup_below_price", f"A mark-up can only raise the price: {item.name} is "
                             f"{currency.fmt(item.max_price)}, so enter that or more. To lower it, give a discount.",
                             extra={"price": str(item.max_price)})
-    if spec.get("voucher_id") or spec.get("discount_percent") not in (None, "", "0", 0) or spec.get("discount_amount") not in (None, ""):
-        raise BusinessError("markup_with_discount", "A line can have a mark-up or a discount, not both")
     return price
 
 
-def _discounted_price(kind, item, spec, by):
-    """Price for a staff invoice line: the maximum price less a discount no bigger than the allowed limit."""
-    list_price = item.max_price
+def _discounted_price(kind, item, spec, by, list_price=None):
+    """Price for a staff invoice line: the maximum price (or the marked-up price) less a discount no bigger than the
+    allowed limit."""
+    list_price = list_price or item.max_price
     if list_price <= 0:
         raise BusinessError("no_price", f"{item.name} has no price yet. Ask HQ to set its maximum price.")
     raw = spec.get("discount_percent")
@@ -262,7 +261,7 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
         if not item.outlets.filter(pk=outlet.pk).exists():
             raise BusinessError("not_at_outlet", f"{item.name} is not sold at {outlet.name}")
         promo = PromoCampaign.objects.filter(pk=spec.get("promo_campaign_id")).first() if spec.get("promo_campaign_id") else None
-        combo = voucher = None
+        combo = voucher = marked = None
         if spec.get("combo_id"):
             from catalog.models import ProductCombo
             combo = ProductCombo.objects.filter(pk=spec["combo_id"], product_id=item.pk if it == "PRODUCT" else None).first()
@@ -274,7 +273,12 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
         if combo is not None:
             price, status, pct = combo.price, InvoiceLine.PriceStatus.OK, Decimal("0")
         elif staff_pricing and promo is None and spec.get("markup_price") not in (None, ""):
-            price, status, pct = _markup_price(item, spec), InvoiceLine.PriceStatus.OK, Decimal("0")
+            marked = _markup_price(item, spec)     # the discount, if any, is taken off the marked-up price
+            if disc.rule() == "DISCOUNT":
+                price, pct, voucher = _discounted_price(it, item, spec, by, list_price=marked)
+            else:
+                price, pct = marked, Decimal("0")
+            status = InvoiceLine.PriceStatus.OK
         elif staff_pricing and disc.rule() == "DISCOUNT" and promo is None:
             price, pct, voucher = _discounted_price(it, item, spec, by)
             status = InvoiceLine.PriceStatus.OK
@@ -282,11 +286,14 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
             price = Decimal(str(spec.get("unit_price", item.normal_price)))
             status = check_price(it, item, price, outlet.pk, promo)
             pct = max(disc.pct_off(item.max_price, price), Decimal("0"))
+        marked_from = item.max_price if marked is not None else None
+        listed = marked if marked is not None else item.max_price
         line = InvoiceLine.objects.create(invoice=inv, item_type=it, qty=int(spec.get("qty", 1)), unit_price=price,
                                           min_price=item.min_price, max_price=item.max_price, promo_campaign=promo,
-                                          list_price=item.max_price * combo.units if combo else item.max_price,
+                                          list_price=item.max_price * combo.units if combo else listed,
+                                          marked_up_from=marked_from,
                                           discount_percent=pct, combo=combo, voucher=voucher,
-                                          discount_amount=(item.max_price - price) if voucher or spec.get("discount_amount") not in (None, "") else Decimal("0"),
+                                          discount_amount=(listed - price) if voucher or spec.get("discount_amount") not in (None, "") else Decimal("0"),
                                           description=(f"{combo.title} · {combo.units} units" if combo else ""),
                                           price_status=status, **{ITEM_FIELD[it]: item})
         _credit(line, spec.get("credits") or [])
@@ -301,7 +308,7 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
     audit.log("invoice.create", actor=by, outlet=outlet, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "client": getattr(client, "code", None), "total": total, "status": inv.status,
                      "due_date": due_date, "lines": [{"type": l.item_type, "item": l.item.name, "qty": l.qty,
-                                                      "price": l.unit_price, "listed": l.list_price, "combo": l.combo_id, "set": l.product_set_id,
+                                                      "price": l.unit_price, "listed": l.list_price, "marked_up_from": l.marked_up_from, "combo": l.combo_id, "set": l.product_set_id,
                                                       "voucher": l.voucher_id} for l in inv.lines.all()]})
     if needs_approval:
         from core.models import Role, User

@@ -159,15 +159,24 @@ def test_markup_only_raises_the_price(api, frontdesk, jb, svc, limit45):
     r = _inv(api(frontdesk), jb, "SERVICE", s.pk, markup_price=str(up))
     assert r.status_code == 201, r.data
     line = r.data["lines"][0]
-    assert D(line["unit_price"]) == up and D(line["list_price"]) == s.max_price and D(line["discount_percent"]) == 0
+    assert D(line["unit_price"]) == up and D(line["list_price"]) == up and D(line["marked_up_from"]) == s.max_price
+    assert D(line["discount_percent"]) == 0
     assert D(r.data["total"]) == up
     log = AuditLog.objects.filter(action="invoice.create", entity_id=str(r.data["id"])).get()
-    assert D(str(log.after["lines"][0]["listed"])) == s.max_price
+    assert D(str(log.after["lines"][0]["marked_up_from"])) == s.max_price
     # never lower than the price, and not together with a discount
     r = _inv(api(frontdesk), jb, "SERVICE", s.pk, markup_price=str(s.max_price - 1))
     assert r.status_code == 400 and r.data["code"] == "markup_below_price"
+    # a discount can be given on the marked-up price, within the same % limit
     r = _inv(api(frontdesk), jb, "SERVICE", s.pk, markup_price=str(up), discount_percent="10")
-    assert r.status_code == 400 and r.data["code"] == "markup_with_discount"
+    assert r.status_code == 201, r.data
+    line = r.data["lines"][0]
+    assert D(line["list_price"]) == up and D(line["marked_up_from"]) == s.max_price and D(line["discount_percent"]) == 10
+    assert D(line["unit_price"]) == (up * D("0.9")).quantize(D("0.01"))
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, markup_price=str(up), discount_amount="20")
+    assert r.status_code == 201 and D(r.data["lines"][0]["unit_price"]) == up - 20
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, markup_price=str(up), discount_percent="46")
+    assert r.status_code == 400 and r.data["code"] == "over_max_discount"
     assert _inv(api(frontdesk), jb, "SERVICE", s.pk, markup_price=str(s.max_price)).status_code == 201
     # without a mark-up, above the price is still refused
     assert _inv(api(frontdesk), jb, "SERVICE", s.pk, unit_price=str(up)).status_code == 400
