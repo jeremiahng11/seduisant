@@ -22,13 +22,18 @@ export function Board() {
   const people = Array.from(new Map((data?.rows || []).map((r: any) => [r.beautician_id, r.beautician])).entries());
   const days = Array.from(new Set(rows.map((r) => isoDate(new Date(r.start)))));
   const presets: [string, [string, string]][] = [["Today", [isoDate(today), isoDate(today)]], ["Tomorrow", [isoDate(addDays(today, 1)), isoDate(addDays(today, 1))]],
-    ["Next 7 days", [isoDate(today), isoDate(addDays(today, 6))]], ["Next 30 days", [isoDate(today), isoDate(addDays(today, 30))]]];
+    ["Next 7 days", [isoDate(today), isoDate(addDays(today, 6))]], ["Next 30 days", [isoDate(today), isoDate(addDays(today, 30))]],
+    ["Next 12 months", [isoDate(today), isoDate(addDays(today, 365))]]];
   const active = rows.filter((r) => !["CANCELLED", "NO_SHOW"].includes(r.status));
   return (
     <Page title="Today & upcoming" sub={all ? "Who is booked, at every outlet or one." : `Who is booked at ${me?.outlet_name || "your outlet"}.`}>
       <div className="row wrap" style={{ marginBottom: 12, gap: 8 }}>
         <div className="tabs">{presets.map(([l, r]) => <button key={l} className={range[0] === r[0] && range[1] === r[1] ? "on" : ""} onClick={() => setRange(r)}>{l}</button>)}</div>
-        <input className="input" type="date" style={{ width: 160 }} value={range[0]} onChange={(e) => setRange([e.target.value, e.target.value])} />
+        <input className="input" type="date" style={{ width: 160 }} value={range[0]} title="From"
+          onChange={(e) => e.target.value && setRange([e.target.value, e.target.value > range[1] ? e.target.value : range[1]])} />
+        <span className="small muted">to</span>
+        <input className="input" type="date" style={{ width: 160 }} value={range[1]} min={range[0]} max={isoDate(addDays(new Date(range[0] + "T00:00:00"), 366))} title="To"
+          onChange={(e) => e.target.value && setRange([range[0], e.target.value < range[0] ? range[0] : e.target.value])} />
         {all && <select className="input" style={{ width: 220 }} value={outlet} onChange={(e) => setOutlet(e.target.value)}>
           <option value="">All outlets</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>}
         <select className="input" style={{ width: 200 }} value={who} onChange={(e) => setWho(e.target.value)}>
@@ -37,6 +42,7 @@ export function Board() {
         <span className="small muted">{active.length} booking{active.length === 1 ? "" : "s"}</span>
       </div>
       <ErrorText error={error} />
+      {data?.truncated && <div className="note small">Showing the first 5,000 bookings. Choose a shorter range or one outlet to see the rest.</div>}
       {isLoading && <div className="small muted">Loading…</div>}
       {!isLoading && !rows.length && <div className="card muted">No appointments for these dates.</div>}
       {days.map((d) => (

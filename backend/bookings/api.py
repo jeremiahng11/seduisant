@@ -106,7 +106,7 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
     @action(detail=False, methods=["get"])
     def board(self, request):
         """Who's booked today / upcoming at an outlet. Every staff member sees her outlet's board (who, what, when);
-        HQ chooses any outlet. ?outlet=&from=YYYY-MM-DD&to=YYYY-MM-DD (up to 31 days)."""
+        HQ chooses any outlet. ?outlet=&from=YYYY-MM-DD&to=YYYY-MM-DD (up to a year ahead)."""
         from datetime import date as _date
         u = request.user
         if u.role == Role.CLIENT:
@@ -120,8 +120,8 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
             d_to = _date.fromisoformat(p["to"]) if p.get("to") else d_from
         except ValueError:
             raise BusinessError("bad_date", "Dates must look like 2026-12-31")
-        if d_to < d_from or (d_to - d_from).days > 31:
-            raise BusinessError("bad_date", "Choose up to 31 days")
+        if d_to < d_from or (d_to - d_from).days > 366:
+            raise BusinessError("bad_date", "Choose up to 12 months")
         outlet = p.get("outlet")
         if not (u.has_cap("bookings.all") or u.has_cap("reports.group")):
             outlet = u.outlet_id
@@ -134,7 +134,9 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
             qs = qs.filter(outlet_id=outlet)
         full = u.has_cap("bookings.all") or u.has_cap("bookings.outlet")
         rows = []
-        for a in qs[:1000]:
+        LIMIT = 5000
+        page = list(qs[:LIMIT + 1])
+        for a in page[:LIMIT]:
             inv_due = [i for i in a.invoices.all() if i.status == "UNPAID"]
             rows.append({"id": a.id, "code": a.code, "start": a.start, "end": a.end, "status": a.status,
                          "status_label": a.get_status_display(), "outlet": a.outlet.name, "outlet_id": a.outlet_id,
@@ -146,7 +148,7 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
                          "amount_due": str(a.amount_due if a.amount_due and not a.paid_at else
                                            sum((i.total - i.paid_amount for i in inv_due), 0)),
                          "source": a.source, "notes": a.notes if full else ""})
-        return Response({"from": d_from, "to": d_to, "outlet": outlet, "rows": rows})
+        return Response({"from": d_from, "to": d_to, "outlet": outlet, "rows": rows, "truncated": len(page) > LIMIT})
 
     @action(detail=False, methods=["get"])
     def upcoming(self, request):
