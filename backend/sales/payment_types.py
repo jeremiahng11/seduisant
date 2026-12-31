@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from core.errors import BusinessError
 
-LEGACY = ("CARD", "CASH", "DUITNOW", "EWALLET", "FPX", "WALLET", "BANK", "CHEQUE", "BNPL", "OTHER")
+LEGACY = ("CARD", "CASH", "DUITNOW", "EWALLET", "FPX", "WALLET", "DEPOSIT", "BANK", "CHEQUE", "BNPL", "OTHER")
 
 
 def fields(item):

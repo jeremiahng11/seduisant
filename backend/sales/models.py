@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.conf import settings
 from django.db import models
 
 
@@ -208,6 +209,7 @@ class Payment(models.Model):
         BNPL = "BNPL", "Buy now pay later"
         OTHER = "OTHER", "Other"
         WALLET = "WALLET", "Client wallet"
+        DEPOSIT = "DEPOSIT", "Deposit used"
         PACKAGE = "PACKAGE", "Package session"
 
     class CardType(models.TextChoices):
@@ -402,3 +404,23 @@ class OnlinePayment(models.Model):
     class Meta:
         ordering = ["-created_at"]
         indexes = [models.Index(fields=["kind", "object_id"])]
+
+
+class DepositEntry(models.Model):
+    """Every change to a client's deposit balance: paid (+), used on an invoice (-), refunded (-), given back (+)."""
+    class Kind(models.TextChoices):
+        PAID = "PAID", "Deposit paid"
+        USED = "USED", "Used on an invoice"
+        REFUNDED = "REFUNDED", "Deposit refunded"
+        RETURNED = "RETURNED", "Returned from a refund"
+
+    client = models.ForeignKey("people.Client", on_delete=models.PROTECT, related_name="deposit_entries")
+    kind = models.CharField(max_length=10, choices=Kind.choices)
+    amount = models.DecimalField(max_digits=10, decimal_places=2, help_text="+ adds to her deposit, - takes from it")
+    balance_after = models.DecimalField(max_digits=10, decimal_places=2)
+    invoice = models.ForeignKey("sales.Invoice", null=True, blank=True, on_delete=models.PROTECT, related_name="deposit_entries")
+    by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-at", "-id"]

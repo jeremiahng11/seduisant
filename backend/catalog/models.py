@@ -57,6 +57,8 @@ class Service(PricedItem):
     room_type = models.CharField(max_length=40, blank=True)
     bookable_in_app = models.BooleanField(default=True)
     one_per_client = models.BooleanField(default=False, help_text="e.g. First Trial")
+    is_deposit = models.BooleanField(default=False, help_text="A deposit: staff type the amount; it goes into the "
+                                                          "client's deposit balance and is used on a later invoice")
     consent_required = models.BooleanField(default=False)
     description = models.TextField(blank=True)
 
