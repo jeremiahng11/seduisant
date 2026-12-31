@@ -50,7 +50,8 @@ def _money(v, cur):
 
 
 ZH = {"INVOICE": "发票", "Issued": "开具日期", "Due": "到期日", "BILL TO": "账单对象", "Walk-in client": "散客", "Member": "会员",
-      "Item": "项目", "Qty": "数量", "Unit price": "单价", "Amount": "金额", "less": "减", "discount": "折扣", "less first trial": "扣除首次体验",
+      "Item": "项目", "Qty": "数量", "Unit price": "单价", "Amount": "金额", "Usual price": "原价",
+      "Discount": "折扣", "Subtotal": "小计", "off": "折", "You save": "您节省了", "less": "减", "discount": "折扣", "less first trial": "扣除首次体验",
       "Rounding": "进位调整", "Total": "总计", "Refunded": "已退款", "PAID": "已付款", "on": "于", "by": "，付款方式：",
       "Thank you.": "谢谢。", "CANCELLED": "已取消", "Nothing to pay.": "无需付款。", "Notes:": "备注：",
       "Terms &amp; Conditions": "条款与条件", "LHDN e-Invoice": "LHDN 电子发票", "e-Invoice no.": "电子发票号码",
@@ -106,27 +107,35 @@ def render(inv, lang="en"):
            (f"<br/>{c.contact_phone}" if c.contact_phone else "")))
     story += [Paragraph(L("BILL TO"), ParagraphStyle("lbl", parent=small, fontName="Sed" if zh else "Helvetica-Bold")),
               P(bill, base), Spacer(1, 7 * mm)]
-    rows = [[L("Item"), L("Qty"), L("Unit price"), L("Amount")]]
-    for l in inv.lines.all():
+    # each item: its usual price, the discount and what she pays
+    rows = [[L("Item"), L("Qty"), L("Usual price"), L("Discount"), L("Amount")]]
+    lines = list(inv.lines.all())
+    for l in lines:
         name = E(l.item.name) + (f"<br/><font size=8 color='#6B7075'>{E(l.description)}</font>"
                               if l.description and l.item_type != "CUSTOM" else "")
-        if l.discount_percent and l.list_price and l.discount_percent > 0:
-            name += (f"<br/><font size=8 color='#6B7075'>{_money(l.list_price, cur)} {L('less')} "
-                     f"{l.discount_percent.normalize():f}% {L('discount')}</font>")
+        if l.discount_percent and l.discount_percent > 0:
+            name += f"<br/><font size=8 color='#6B7075'>{l.discount_percent.normalize():f}% {L('discount')}</font>"
         if l.trial_credit:
             name += (f"<br/><font size=8 color='#6B7075'>{L('less first trial')} {_money(l.trial_credit, cur)}</font>")
-        rows.append([Paragraph(name, base), str(l.qty), _money(l.unit_price, cur), _money(l.amount, cur)])
+        d = l.discount_total
+        rows.append([Paragraph(name, base), str(l.qty), _money(l.usual_price, cur), f"-{_money(d, cur)}" if d else "–",
+                     _money(l.amount, cur)])
+    disc = sum((l.discount_total for l in lines), Decimal("0"))
+    if disc:
+        sub = sum((l.usual_price * l.qty for l in lines), Decimal("0"))
+        rows.append(["", "", "", P(L("Subtotal"), right), P(_money(sub, cur), right)])
+        rows.append(["", "", "", P(L("Discount"), right), P(f"-{_money(disc, cur)}", right)])
     if inv.rounding:
-        rows.append(["", "", P(L("Rounding"), right), P(_money(inv.rounding, cur), right)])
-    rows.append(["", "", P(f"<b>{L('Total')}</b>", right), P(f"<b>{_money(inv.total, cur)}</b>", right)])
+        rows.append(["", "", "", P(L("Rounding"), right), P(_money(inv.rounding, cur), right)])
+    rows.append(["", "", "", P(f"<b>{L('Total')}</b>", right), P(f"<b>{_money(inv.total, cur)}</b>", right)])
     if inv.refunded:
-        rows.append(["", "", Paragraph(L("Refunded"), right), Paragraph(_money(inv.refunded, cur), right)])
-    t = Table(rows, colWidths=[96 * mm, 14 * mm, 32 * mm, 32 * mm], repeatRows=1)
+        rows.append(["", "", "", Paragraph(L("Refunded"), right), Paragraph(_money(inv.refunded, cur), right)])
+    t = Table(rows, colWidths=[78 * mm, 12 * mm, 28 * mm, 28 * mm, 28 * mm], repeatRows=1)
     t.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), INK), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTNAME", (0, 0), (-1, 0), "Sed" if zh else "Helvetica-Bold"), ("FONTNAME", (1, 1), (-1, -1), "Sed"), ("FONTSIZE", (0, 0), (-1, 0), 9),
         ("ALIGN", (1, 0), (-1, -1), "RIGHT"), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LINEBELOW", (0, 1), (-1, -3), 0.4, colors.HexColor("#E6DCD5")),
+        ("LINEBELOW", (0, 1), (-1, len(lines)), 0.4, colors.HexColor("#E6DCD5")),
         ("BACKGROUND", (0, len(rows) - (2 if inv.refunded else 1)), (-1, len(rows) - (2 if inv.refunded else 1)), BLUSH),
         ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
     story += [t, Spacer(1, 8 * mm)]

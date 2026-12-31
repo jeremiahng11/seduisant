@@ -180,3 +180,16 @@ def test_markup_only_raises_the_price(api, frontdesk, jb, svc, limit45):
     assert _inv(api(frontdesk), jb, "SERVICE", s.pk, markup_price=str(s.max_price)).status_code == 201
     # without a mark-up, above the price is still refused
     assert _inv(api(frontdesk), jb, "SERVICE", s.pk, unit_price=str(up)).status_code == 400
+
+
+def test_lines_show_usual_price_and_discount(api, frontdesk, jb, svc, limit45):
+    s = svc["FC-024"]
+    r = _inv(api(frontdesk), jb, "SERVICE", s.pk, discount_percent="10")
+    l = r.data["lines"][0]
+    assert D(l["usual_price"]) == s.max_price and D(l["discount_total"]) == s.max_price - D(l["unit_price"])
+    # marked up: the usual price is the marked-up price
+    up = s.max_price + 60
+    l = _inv(api(frontdesk), jb, "SERVICE", s.pk, markup_price=str(up), discount_percent="10").data["lines"][0]
+    assert D(l["usual_price"]) == up and D(l["discount_total"]) == up - D(l["unit_price"])
+    l = _inv(api(frontdesk), jb, "SERVICE", s.pk).data["lines"][0]
+    assert D(l["usual_price"]) == s.max_price and D(l["discount_total"]) == 0
