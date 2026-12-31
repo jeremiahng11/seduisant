@@ -16,6 +16,7 @@ from core.permissions import HasCap
 
 SALT = "clock-display"
 MAX_AGE = 400 * 24 * 3600
+RENEW_AFTER = 7 * 24 * 3600         # while the display is running, its unlock renews itself weekly: it never runs out
 
 
 class UnlockThrottle(ScopedRateThrottle):
@@ -40,6 +41,11 @@ def _outlets():
     return [{"id": o.pk, "name": o.name} for o in Outlet.objects.filter(is_active=True).order_by("name")]
 
 
+def _new_token():
+    import time
+    return signing.dumps({"v": _version(), "t": int(time.time())}, salt=SALT)
+
+
 def _check(request):
     raw = request.headers.get("X-Clock-Display") or ""
     try:
@@ -48,6 +54,7 @@ def _check(request):
         raise BusinessError("display_locked", "Enter the display password", 401)
     if not conf.get("CLOCK_DISPLAY_PASSWORD") or data.get("v") != _version():
         raise BusinessError("display_locked", "The display password was changed. Enter the new one.", 401)
+    return data
 
 
 @api_view(["POST"])
@@ -64,7 +71,7 @@ def unlock(request):
         raise BusinessError("wrong_password", "Wrong password")
     audit.log("clock_display.unlock", actor=None, entity="ClockDisplay", entity_id="",
               after={"ip": request.META.get("REMOTE_ADDR", "")})
-    return Response({"token": signing.dumps({"v": _version()}, salt=SALT), "outlets": _outlets()})
+    return Response({"token": _new_token(), "outlets": _outlets()})
 
 
 @api_view(["GET"])
@@ -80,14 +87,17 @@ def qr(request):
     """?outlet=ID -> the live clock-in code for that outlet (same as the signed-in kiosk page)."""
     from core.models import Outlet
     from workforce import services
-    _check(request)
+    import time
+    data = _check(request)
+    renew = _new_token() if time.time() - int(data.get("t") or 0) > RENEW_AFTER else None
     outlet = Outlet.objects.filter(pk=request.query_params.get("outlet") or 0, is_active=True).first()
     if outlet is None:
         raise BusinessError("outlet_required", "Choose which outlet this display is at")
     win = int(conf.get("KIOSK_QR_WINDOW_SECONDS"))
     now = timezone.now().timestamp()
     return Response({"outlet": outlet.pk, "outlet_name": outlet.name, "token": services.kiosk_token(outlet.pk),
-                     "refresh_in": int(win - now % win), "server_time": timezone.now()})
+                     "refresh_in": int(win - now % win), "server_time": timezone.now(),
+                     **({"display_token": renew} if renew else {})})
 
 
 @api_view(["GET", "PUT"])

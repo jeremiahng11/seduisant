@@ -35,3 +35,23 @@ def test_clock_display_password_outlet_and_qr(api, owner, frontdesk, jb):
     # switched off
     api(owner).put("/api/settings/clock-display", {"password": ""}, format="json")
     assert anon.post("/api/clock-display/unlock", {"password": "NewPass99"}, format="json").data["code"] == "display_off"
+
+
+def test_display_unlock_renews_itself(api, owner, jb):
+    import time
+    from unittest import mock
+    from django.core import signing
+    anon = APIClient()
+    api(owner).put("/api/settings/clock-display", {"password": "Front#2027"}, format="json")
+    tok = anon.post("/api/clock-display/unlock", {"password": "Front#2027"}, format="json").data["token"]
+    q = anon.get("/api/clock-display/qr", {"outlet": jb.pk}, HTTP_X_CLOCK_DISPLAY=tok)
+    assert "display_token" not in q.data           # fresh: nothing to renew
+    later = time.time() + 8 * 24 * 3600
+    with mock.patch("time.time", return_value=later):
+        q = anon.get("/api/clock-display/qr", {"outlet": jb.pk}, HTTP_X_CLOCK_DISPLAY=tok)
+    assert q.status_code == 200 and q.data.get("display_token")
+    assert signing.loads(q.data["display_token"], salt="clock-display")["t"] >= int(later) - 1
+    # a token from before this change (no time in it) still works and is renewed
+    old = signing.dumps({"v": signing.loads(tok, salt="clock-display")["v"]}, salt="clock-display")
+    q = anon.get("/api/clock-display/qr", {"outlet": jb.pk}, HTTP_X_CLOCK_DISPLAY=old)
+    assert q.status_code == 200 and q.data.get("display_token")
