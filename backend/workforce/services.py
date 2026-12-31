@@ -388,6 +388,14 @@ def apply_leave(staff, leave_type, starts, ends, half_day=False, reason="", docu
         raise BusinessError("forbidden", "You can only record leave for your own outlet's staff", 403)
     if ends < starts:
         raise BusinessError("bad_dates", "End date is before start date")
+    earliest = timezone.localdate() + timedelta(days=leave_type.notice_days) if leave_type.notice_days else None
+    short_notice = bool(earliest and starts < earliest)
+    if short_notice and not on_behalf:
+        n = leave_type.notice_days
+        span = f"{n // 7} weeks" if n % 7 == 0 and n >= 14 else f"{n} days"
+        raise BusinessError("short_notice", f"{leave_type.name} must be applied for at least {span} ({n} days) before it "
+                            f"starts, so the earliest date is {earliest:%d %b %Y}. For sudden illness apply for MC; "
+                            "for an emergency, Emergency leave.", extra={"earliest": earliest.isoformat(), "notice_days": n})
     if leave_type.needs_document and not document and not on_behalf:
         raise BusinessError("document_required", f"{leave_type.name} needs a supporting document")
     overlap = LeaveRequest.objects.filter(staff=staff, status__in=[LeaveRequest.Status.PENDING, LeaveRequest.Status.APPROVED],
@@ -410,7 +418,8 @@ def apply_leave(staff, leave_type, starts, ends, half_day=False, reason="", docu
     mark_roster(req)
     audit.log("leave.record" if on_behalf else "leave.apply", actor=by, outlet=staff.user.outlet_id,
               entity="LeaveRequest", entity_id=req.pk,
-              after={"staff": staff.pk, "type": leave_type.code, "starts": starts, "ends": ends, "days": req.days})
+              after={"staff": staff.pk, "type": leave_type.code, "starts": starts, "ends": ends, "days": req.days}
+              | ({"short_notice": True, "notice_days": leave_type.notice_days} if short_notice else {}))
     if on_behalf:
         notify(staff.user, "leave", f"{by.name} recorded {leave_type.name} for you", f"{starts:%d %b} – {ends:%d %b}")
     return req

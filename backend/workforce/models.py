@@ -95,6 +95,8 @@ class LeaveType(models.Model):
     prorates_commission = models.BooleanField(
         default=False, help_text="Days on this leave reduce commission & service points (UL, MC)")
     carry_forward_days = models.DecimalField(max_digits=5, decimal_places=1, default=Decimal("0"))
+    notice_days = models.PositiveSmallIntegerField(
+        default=0, help_text="Staff must apply at least this many days before the leave starts (0 = any time)")
 
     def __str__(self):
         return self.name

@@ -411,6 +411,11 @@ class LeaveTypeSerializer(serializers.ModelSerializer):
         model = LeaveType
         fields = "__all__"
 
+    def validate_notice_days(self, v):
+        if v > 365:
+            raise serializers.ValidationError("At most 365 days")
+        return v
+
 
 class LeaveTypeViewSet(viewsets.ModelViewSet):
     serializer_class = LeaveTypeSerializer
@@ -421,6 +426,14 @@ class LeaveTypeViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         return [IsInternal()] if self.action in ("list", "retrieve") else [HasCap.of("hr.manage")()]
+
+    def perform_update(self, serializer):
+        before = LeaveTypeSerializer(serializer.instance).data
+        obj = serializer.save()
+        after = LeaveTypeSerializer(obj).data
+        audit.log("leave_type.update", actor=self.request.user, entity="LeaveType", entity_id=obj.pk,
+                  before={k: v for k, v in before.items() if after.get(k) != v},
+                  after={k: v for k, v in after.items() if before.get(k) != v} | {"code": obj.code})
 
 
 class LeaveSerializer(serializers.ModelSerializer):
