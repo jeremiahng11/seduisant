@@ -29,12 +29,22 @@ def test_clock_display_password_outlet_and_qr(api, owner, frontdesk, jb):
     assert q.status_code == 200 and q.data["outlet_name"] == jb.name
     from workforce.services import kiosk_token_valid
     assert kiosk_token_valid(jb.pk, q.data["token"])
-    # HQ changes the password: every tablet has to enter the new one
+    # changing the password doesn't log out tablets already showing the code (only new unlocks need it)
     api(owner).put("/api/settings/clock-display", {"password": "NewPass99"}, format="json")
-    assert anon.get("/api/clock-display/qr", {"outlet": jb.pk}, HTTP_X_CLOCK_DISPLAY=tok).status_code == 401
-    # switched off
+    assert anon.get("/api/clock-display/qr", {"outlet": jb.pk}, HTTP_X_CLOCK_DISPLAY=tok).status_code == 200
+    assert anon.post("/api/clock-display/unlock", {"password": "Front#2027"}, format="json").data["code"] == "wrong_password"
+    # switched off: the tablet waits, still logged in, and carries on when it's back on
     api(owner).put("/api/settings/clock-display", {"password": ""}, format="json")
+    r = anon.get("/api/clock-display/qr", {"outlet": jb.pk}, HTTP_X_CLOCK_DISPLAY=tok)
+    assert r.status_code == 503 and r.data["code"] == "display_off"
     assert anon.post("/api/clock-display/unlock", {"password": "NewPass99"}, format="json").data["code"] == "display_off"
+    api(owner).put("/api/settings/clock-display", {"password": "Again123"}, format="json")
+    assert anon.get("/api/clock-display/qr", {"outlet": jb.pk}, HTTP_X_CLOCK_DISPLAY=tok).status_code == 200
+    # HQ logs out every display by hand
+    assert api(owner).put("/api/settings/clock-display", {"logout_all": True}, format="json").data["logged_out"]
+    r = anon.get("/api/clock-display/qr", {"outlet": jb.pk}, HTTP_X_CLOCK_DISPLAY=tok)
+    assert r.status_code == 401 and r.data["code"] == "display_locked"
+    assert AuditLog.objects.filter(action="settings.clock_display_logout_all").exists()
 
 
 def test_display_unlock_renews_itself(api, owner, jb):

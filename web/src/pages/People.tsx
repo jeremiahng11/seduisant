@@ -435,6 +435,8 @@ export function ClockDisplay() {
       return r;
     }
     // only HQ changing / switching off the password locks it; a lost connection or a server update just retries
+    // only a log-out (on this tablet or "Log out all displays" in Settings) locks it; switched off, offline or a
+    // server update just waits and retries, still logged in
     catch (e: any) { if (e?.code === "display_locked") lock(e.message); if (e?.code === "outlet_required") setOutlet(""); throw e; }
   } : null), [token, outlet]); // eslint-disable-line react-hooks/exhaustive-deps
   const unlock = async () => {
@@ -453,9 +455,10 @@ export function ClockDisplay() {
   if (!outlet) return <KioskFace load={null} side={null} footer={
     <div style={card}><b style={{ fontSize: 20 }}>Which outlet is this display at?</b>
       {outlets.map((o: any) => <button key={o.id} onClick={() => pick(String(o.id))} style={{ padding: "12px 14px", borderRadius: 12, border: "none", fontSize: 17, textAlign: "left", background: "#fff", color: "#2B3238", cursor: "pointer" }}>{o.name}</button>)}
-      {!outlets.length && <span style={{ color: "#C9CFD3" }}>{err || "Loading outlets…"}</span>}</div>} />;
-  return <KioskFace load={load} footer={<button onClick={() => { setOutlet(""); lock(); }}
-    style={{ marginTop: 28, background: "none", border: "none", color: "#8E979D", fontSize: 13, cursor: "pointer", textDecoration: "underline" }}>Change outlet (needs the password)</button>} />;
+      {!outlets.length && <span style={{ color: "#C9CFD3" }}>{err || "Loading outlets…"}</span>}
+      <button onClick={() => { setOutlet(""); lock(); }} style={{ marginTop: 6, background: "none", border: "1px solid rgba(255,255,255,.35)", borderRadius: 12, padding: "10px 14px", color: "#fff", fontSize: 15, cursor: "pointer" }}>Log out</button></div>} />;
+  return <KioskFace load={load} footer={<button onClick={() => { if (confirm("Log out this display? The password is needed to open it again (then choose the outlet).")) { setOutlet(""); lock(); } }}
+    style={{ marginTop: 28, background: "none", border: "none", color: "#8E979D", fontSize: 13, cursor: "pointer", textDecoration: "underline" }}>Log out / change outlet</button>} />;
 }
 
 export function Kiosk() {

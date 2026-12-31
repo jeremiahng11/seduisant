@@ -52,8 +52,11 @@ def _check(request):
         data = signing.loads(raw, salt=SALT, max_age=MAX_AGE)
     except signing.BadSignature:
         raise BusinessError("display_locked", "Enter the display password", 401)
-    if not conf.get("CLOCK_DISPLAY_PASSWORD") or data.get("v") != _version():
-        raise BusinessError("display_locked", "The display password was changed. Enter the new one.", 401)
+    if data.get("v") != _version():
+        raise BusinessError("display_locked", "This display was logged out from Settings. Enter the password.", 401)
+    if not conf.get("CLOCK_DISPLAY_PASSWORD"):
+        # switched off for now: the tablet waits (stays logged in) and carries on when it's switched back on
+        raise BusinessError("display_off", "The clock-in display is switched off in Settings.", 503)
     return data
 
 
@@ -103,13 +106,18 @@ def qr(request):
 @api_view(["GET", "PUT"])
 @permission_classes([HasCap.of("settings.manage")])
 def settings_view(request):
-    """GET -> {enabled}. PUT {password}: set a new password (every tablet must enter it again); "" switches it off."""
+    """GET -> {enabled}. PUT {password}: set or change the password ("" switches the display off for now).
+    Tablets already unlocked stay logged in: a display only logs out when someone logs it out, on the tablet or with
+    PUT {logout_all: true} here (e.g. if its address got out)."""
     if request.method == "PUT":
+        if request.data.get("logout_all"):
+            _setting("CLOCK_DISPLAY_VERSION", _version() + 1)
+            audit.log("settings.clock_display_logout_all", actor=request.user, entity="Setting", entity_id="clock_display")
+            return Response({"enabled": bool(conf.get("CLOCK_DISPLAY_PASSWORD")), "logged_out": True})
         pw = str(request.data.get("password") or "")
         if pw and len(pw) < 6:
             raise BusinessError("weak_password", "Use at least 6 characters")
         _setting("CLOCK_DISPLAY_PASSWORD", make_password(pw) if pw else "")
-        _setting("CLOCK_DISPLAY_VERSION", _version() + 1)
         audit.log("settings.clock_display", actor=request.user, entity="Setting", entity_id="clock_display",
                   after={"enabled": bool(pw)})          # never the password
     return Response({"enabled": bool(conf.get("CLOCK_DISPLAY_PASSWORD"))})

@@ -126,7 +126,7 @@ function ClockDisplaySettings() {
   const save = async (password: string) => {
     setErr(null); setMsg("");
     try { await api("/settings/clock-display", { method: "PUT", body: { password } }); setPw(""); qc.invalidateQueries({ queryKey: ["clock-display-settings"] });
-      setMsg(password ? "Password saved. Tablets already showing the code must enter the new password." : "Switched off. Tablets stop showing the code."); }
+      setMsg(password ? "Password saved. Tablets already showing the code stay logged in; the new password is for unlocking a display from now on." : "Switched off. Tablets stop showing the code (they stay logged in and carry on when it's switched back on)."); }
     catch (e) { setErr(e); }
   };
   return (
@@ -139,10 +139,12 @@ function ClockDisplaySettings() {
       <div className="row" style={{ gap: 8, alignItems: "flex-end" }}>
         <Field label={data?.enabled ? "New password" : "Password"}><input className="input" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="At least 6 characters" /></Field>
         <button className="btn p" disabled={pw.length < 6} onClick={() => save(pw)}>{data?.enabled ? "Change password" : "Turn on"}</button>
-        {data?.enabled && <button className="btn danger" onClick={() => confirm("Switch off the clock-in display? Every tablet stops showing the code.") && save("")}>Switch off</button>}
+        {data?.enabled && <button className="btn" onClick={() => confirm("Switch off the clock-in display? Every tablet stops showing the code until it's switched back on.") && save("")}>Switch off</button>}
+        <button className="btn danger" onClick={async () => { if (!confirm("Log out every clock-in display? Each tablet will need the password again.")) return;
+          setErr(null); try { await api("/settings/clock-display", { method: "PUT", body: { logout_all: true } }); setMsg("All displays logged out. Each tablet needs the password again."); } catch (e) { setErr(e); } }}>Log out all displays</button>
       </div>
       <ErrorText error={err} />{msg && <div className="note small">{msg}</div>}
-      <p className="small muted" style={{ margin: 0 }}>Changing the password locks every tablet until the new one is entered. Unlocks and wrong attempts are in the audit log.</p>
+      <p className="small muted" style={{ margin: 0 }}>A display stays logged in until someone logs it out: on the tablet (Log out / change outlet) or here with <b>Log out all displays</b> (e.g. if its address got out). Changing the password doesn't log anyone out. Unlocks, log-outs and wrong attempts are in the audit log.</p>
     </div>
   );
 }
