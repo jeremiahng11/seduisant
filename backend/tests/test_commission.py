@@ -118,3 +118,34 @@ def test_commission_on_payments_received_only(wendy, jb, tess, manager):
     Payment.objects.filter(invoice=inv, amount=rest).update(at=datetime(2026, 10, 2, 12, tzinfo=tz))
     assert compute_statement(sp, 2026, 9, save=False)["monthly_sales"] == first
     assert compute_statement(sp, 2026, 10, save=False)["monthly_sales"] == rest.quantize(D("0.01"))
+
+
+@pytest.mark.django_db
+def test_split_shares_commission_on_marked_up_discounted_price(wendy, cindy, jb, svc, tess, manager):
+    """Beautician 60% + consultant 40% on a treatment marked up and then discounted: each is credited her share of
+    what the client actually paid, and her own rate applies to it."""
+    from sales import services as sales
+    from django.core.cache import cache
+    from core.models import SystemSetting
+    from sales.models import Payment
+    SystemSetting.objects.update_or_create(key="MAX_DISCOUNT_SERVICE", defaults={"value": "35"})
+    cache.clear()
+    s = svc["FC-024"]
+    up = s.max_price + D("60")
+    a, b = cindy.staff_profile, wendy.staff_profile
+    inv = sales.create_invoice(outlet=jb, client=tess.client, channel="POS", by=manager, staff_pricing=True, lines=[
+        {"item_type": "SERVICE", "item_id": s.pk, "qty": 1, "markup_price": str(up), "discount_amount": "20",
+         "credits": [{"staff_id": a.pk, "share": 60}, {"staff_id": b.pk, "share": 40}]}])
+    paid = up - 20
+    assert inv.total == paid
+    sales.mark_paid(inv, "CARD", inv.total)
+    today = timezone.localdate()
+    st_a = compute_statement(a, today.year, today.month, save=False)
+    st_b = compute_statement(b, today.year, today.month, save=False)
+    assert st_a["monthly_sales"] == (paid * D("0.6")).quantize(D("0.01"))
+    assert st_b["monthly_sales"] == (paid * D("0.4")).quantize(D("0.01"))
+    line = inv.lines.get()
+    for st, sp in ((st_a, a), (st_b, b)):
+        rate = resolve_rate(sp, line, today)
+        assert st["normal_commission"] == (st["monthly_sales"] * rate / 100).quantize(D("0.01"))
+    assert Payment.objects.filter(invoice=inv).count() == 1
