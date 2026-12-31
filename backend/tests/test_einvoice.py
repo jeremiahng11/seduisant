@@ -6,9 +6,15 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+
 from django.utils import timezone
 
 from tests.conftest import at  # noqa: F401
+
+
+def _validated_now():
+    from datetime import datetime, timezone as dtz
+    return datetime.now(dtz.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 COMPANY = {"name": "Seduisant Sdn Bhd", "tin": "C12345678090", "brn": "201901000005", "msic": "96020",
            "phone": "+60312345678", "email": "accounts@seduisant.my",
@@ -34,7 +40,7 @@ class FakeMyInvois:
             return 202, {"submissionUid": f"SUB{self.n:023d}", "acceptedDocuments": out, "rejectedDocuments": []}
         if path.startswith("/api/v1.0/documentsubmissions/"):
             return 200, {"documentSummary": [{"uuid": f"UUID{i:022d}", "status": self.status, "longId": f"LONG{i}",
-                                              "dateTimeValidated": "2026-12-28T03:00:00Z"} for i in range(1, self.n + 1)]}
+                                              "dateTimeValidated": _validated_now()} for i in range(1, self.n + 1)]}
         if path.startswith("/api/v1.0/taxpayer/validate/"):
             return 200, {}
         if path.endswith("/details"):

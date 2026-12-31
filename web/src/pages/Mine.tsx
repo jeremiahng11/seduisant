@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, CheckCircle2, MapPin, QrCode, XCircle } from "lucide-react";
-import { api, download, fmtDateTime, fmtTime, isoDate, list, rm } from "../api";
+import { api, download, fmtDate, fmtDateTime, fmtTime, isoDate, list, rm } from "../api";
 import { useAuth } from "../auth";
 import { Avatar, Badge, ErrorText, Field, Kpi, matches, Page, SearchBox, Status } from "../components/ui";
 import { ClaimTable } from "./People";
@@ -263,6 +263,9 @@ export function MyLeave() {
     try { await api("/leave", { form: fd }); qc.invalidateQueries({ queryKey: ["leave-mine"] }); } catch (e) { setErr(e); }
   };
   const t = types.find((x: any) => String(x.id) === String(f.leave_type));
+  const notice = Number(t?.notice_days || 0);
+  const earliest = notice ? isoDate(new Date(Date.now() + notice * 86400000)) : "";
+  const tooSoon = !!earliest && f.starts < earliest;
   return (
     <Page title="My leave" sub="Entitlements are set by HR. Approved leave updates the roster automatically.">
       <div className="grid g4" style={{ marginBottom: 16 }}>{bal.filter((b: any) => b.entitled === null ? Number(b.taken) > 0 : Number(b.entitled) > 0).map((b: any) => b.entitled === null
@@ -271,13 +274,14 @@ export function MyLeave() {
       <div className="grid g2">
         <div className="card col"><h3>Apply</h3>
           <Field label="Leave type"><select className="input" value={f.leave_type} onChange={(e) => setF({ ...f, leave_type: e.target.value })}><option value="">Choose…</option>{types.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-          <div className="row"><Field label="From"><input type="date" className="input" value={f.starts} onChange={(e) => setF({ ...f, starts: e.target.value })} /></Field>
+          {notice > 0 && <div className={`small ${tooSoon ? "error" : "muted"}`}>{t.name} must be applied for at least {notice % 7 === 0 && notice >= 14 ? `${notice / 7} weeks` : `${notice} days`} ahead: the earliest start is {fmtDate(earliest)}.{tooSoon && <> For sudden illness choose MC; for an emergency, Emergency leave.</>}</div>}
+          <div className="row"><Field label="From"><input type="date" className="input" min={earliest || undefined} value={f.starts} onChange={(e) => setF({ ...f, starts: e.target.value, ends: e.target.value > f.ends ? e.target.value : f.ends })} /></Field>
             <Field label="To"><input type="date" className="input" value={f.ends} onChange={(e) => setF({ ...f, ends: e.target.value })} /></Field></div>
           <Field label="Day"><div className="tabs">{[["", "Full day"], ["AM", "Morning (AM)"], ["PM", "Afternoon (PM)"]].map(([k, l]) => (
             <button key={k} type="button" className={f.half === k ? "on" : ""} disabled={k !== "" && f.starts !== f.ends} onClick={() => setF({ ...f, half: k })}>{l}</button>))}</div></Field>
           {t?.needs_document && <Field label="Medical certificate / document"><input type="file" accept="image/*,application/pdf" capture="environment" onChange={(e) => setDoc(e.target.files?.[0] || null)} /></Field>}
           <Field label="Reason"><input className="input" value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} /></Field>
-          <ErrorText error={err} /><button className="btn p" disabled={!f.leave_type} onClick={apply}>Submit to my manager</button>
+          <ErrorText error={err} /><button className="btn p" disabled={!f.leave_type || tooSoon} onClick={apply}>Submit to my manager</button>
         </div>
         <div className="card flush"><div className="card-head"><h3>My applications</h3></div>
           <table className="t"><tbody>{mine.map((l: any) => <tr key={l.id}><td className="b">{l.type_name}</td><td className="small">{l.starts} → {l.ends}</td><td>{l.days}d</td><td><Badge tone={l.status === "APPROVED" ? "green" : l.status === "PENDING" ? "amber" : "red"}>{l.status.toLowerCase()}</Badge></td></tr>)}</tbody></table></div>

@@ -512,8 +512,14 @@ export function HrSettings() {
             );
           })}</tbody></table></div>
       <div className="card flush" style={{ marginTop: 16 }}><div className="card-head"><h3>Leave types</h3></div>
-        <table className="t"><thead><tr><th>Code</th><th>Type</th><th>Paid</th><th>Document</th><th>Default days</th><th>Reduces commission & SP</th></tr></thead>
-          <tbody>{types.map((t: any) => <tr key={t.id}><td className="b">{t.code}</td><td>{t.name}</td><td>{t.paid ? "Yes" : "No"}</td><td>{t.needs_document ? "Required" : "—"}</td><td>{t.default_days}</td><td>{t.prorates_commission ? <Badge tone="amber">Yes (prorated)</Badge> : "No"}</td></tr>)}</tbody></table></div>
+        <table className="t"><thead><tr><th>Code</th><th>Type</th><th>Paid</th><th>Document</th><th>Default days</th><th>Reduces commission & SP</th>
+          <th title="Staff must apply at least this many days before the leave starts. 0 = any time (e.g. MC, emergency leave). Managers recording leave for staff aren't limited.">Minimum notice (days)</th></tr></thead>
+          <tbody>{types.map((t: any) => <tr key={t.id}><td className="b">{t.code}</td><td>{t.name}</td><td>{t.paid ? "Yes" : "No"}</td><td>{t.needs_document ? "Required" : "—"}</td><td>{t.default_days}</td><td>{t.prorates_commission ? <Badge tone="amber">Yes (prorated)</Badge> : "No"}</td>
+            <td><div className="row" style={{ gap: 6 }}><input className="input" type="number" min={0} max={365} style={{ width: 70 }} defaultValue={t.notice_days} key={`${t.id}-${t.notice_days}`}
+              onBlur={async (e) => { const v = Number(e.target.value); if (v === Number(t.notice_days)) return; setErr(null); setMsg("");
+                try { await api(`/leave-types/${t.id}`, { method: "PATCH", body: { notice_days: v } }); qc.invalidateQueries({ queryKey: ["leave-types"] }); setMsg(`${t.name}: staff must now apply ${v ? `at least ${v} days ahead` : "any time"}.`); } catch (x) { setErr(x); } }} />
+              <span className="small muted">{Number(t.notice_days) ? (Number(t.notice_days) % 7 === 0 ? `${Number(t.notice_days) / 7} wk` : "") : "any time"}</span></div></td></tr>)}</tbody></table>
+        <div className="small muted" style={{ padding: "8px 12px" }}>Minimum notice: staff applying themselves must pick a start date at least this many days away. MC and emergency leave are normally 0. Managers and HR recording leave for someone aren't limited (it's noted in the audit log).</div></div>
     </Page>
   );
 }

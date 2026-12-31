@@ -259,7 +259,7 @@ def test_new_staff_get_default_entitlements(api, hq, jb):
 def test_paid_leave_limited_by_balance_unpaid_is_not(api, hq, cindy):
     api(hq).put("/api/leave/entitlement", {"staff": cindy.staff_profile.pk,
                                            "items": [{"leave_type": _lt("AL").pk, "days": 1}]}, format="json")
-    mon = timezone.localdate() + timedelta(days=(7 - timezone.localdate().weekday()) + 14)
+    mon = timezone.localdate() + timedelta(days=(7 - timezone.localdate().weekday()) + 28)
     body = {"leave_type": _lt("AL").pk, "starts": mon.isoformat(), "ends": (mon + timedelta(days=1)).isoformat()}
     r = api(cindy).post("/api/leave", body, format="json")
     assert r.status_code == 400 and r.json()["code"] == "not_enough_leave" and "Unpaid" in r.json()["detail"]
