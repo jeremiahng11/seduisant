@@ -849,3 +849,41 @@ def assign_beautician(appt, by, therapist):
     notify(appt.client.user, "booking_confirmed", "Your beautician",
            f"{therapist.user.name} will take care of you", appointment=appt.pk)
     return appt
+
+
+@transaction.atomic
+def add_sessions(appt, by, balance_ids):
+    """Booked with 'Decide later' and she has now chosen: book sessions from treatments she has already bought onto
+    this visit (no new invoice). Sessions are used only once the treatment is confirmed, as for any booking."""
+    from people.models import PackageBalance
+    appt = Appointment.objects.select_for_update().get(pk=appt.pk)
+    if by.role == Role.CLIENT or not (by.has_cap("bookings.all") or (by.has_cap("bookings.outlet") and by.outlet_id == appt.outlet_id)
+                                      or by.has_cap("bookings.own")):
+        raise BusinessError("forbidden", "You cannot change bookings at this outlet", 403)
+    if appt.status not in (S.AWAITING_PAYMENT, S.CONFIRMED, S.CHECKED_IN):
+        raise BusinessError("bad_status", "Treatments can only be added before the visit is done")
+    ids = [int(x) for x in (balance_ids or []) if str(x).strip().isdigit()]
+    if not ids:
+        raise BusinessError("items_required", "Choose at least one of her treatments")
+    added = []
+    for bid in ids:
+        bal = PackageBalance.objects.select_for_update().select_related("service").filter(pk=bid, client=appt.client).first()
+        if bal is None:
+            raise BusinessError("not_found", "That treatment isn't in her account", 404)
+        svc = bal.service
+        if not svc.outlets.filter(pk=appt.outlet_id).exists():
+            raise BusinessError("not_at_outlet", f"{svc.name} is not offered at {appt.outlet.name}")
+        if bal.expires and bal.expires < timezone.localtime(appt.start).date():
+            raise BusinessError("no_sessions", f"Her {svc.name} expired on {bal.expires:%d %b %Y}")
+        if bal.sessions_left - booked_sessions(bal) < 1:
+            raise BusinessError("no_sessions", f"All her {svc.name} sessions are already booked or used")
+        AppointmentItem.objects.create(appointment=appt, service=svc, package_balance=bal, price=Decimal("0"),
+                                       service_points=svc.points())
+        added.append(svc.name)
+    if appt.notes == "Treatment to be decided":
+        appt.notes = ""
+        appt.save(update_fields=["notes"])
+    transaction.on_commit(bump_availability)
+    audit.log("booking.add_sessions", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
+              after={"client": f"{appt.client.user.name} ({appt.client.code})", "added": added, "from_her_packages": True})
+    return appt

@@ -156,8 +156,9 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
         <div className="row"><Avatar name={a.client_name} size={40} /><div className="grow"><div className="b">{a.client_name}</div>
           <div className="small muted">{fmtDateTime(a.start)} – {fmtTime(a.end)} · {a.outlet_name}</div></div><Status s={a.status} /></div>
       </div>
-      {!a.items.length && <div className="note small row" style={{ gap: 8 }}><span className="grow"><b>Treatment to be decided.</b> Add it with the invoice when she chooses.</span>
-        {!["CANCELLED", "RELEASED", "NO_SHOW"].includes(a.status) && <button className="btn sm p" onClick={() => setInvFor(true)}>Add treatment &amp; invoice</button>}</div>}
+      {!a.items.length && <div className="note small row" style={{ gap: 8 }}><span className="grow"><b>Treatment to be decided.</b> Choose from treatments she has already bought below, or add a new one with an invoice.</span>
+        {!["CANCELLED", "RELEASED", "NO_SHOW"].includes(a.status) && <button className="btn sm p" onClick={() => setInvFor(true)}>New treatment &amp; invoice</button>}</div>}
+      {!a.items.length && ["AWAITING_PAYMENT", "CONFIRMED", "CHECKED_IN"].includes(a.status) && <HerTreatments a={a} onDone={onClose} />}
       {invFor && <NewSale mode="invoice" forBooking={{ id: a.id, code: a.code, outlet: a.outlet, client: { id: a.client, name: a.client_name, code: a.client_code || "" } }} onClose={() => { setInvFor(false); onClose(); }} />}
       <table className="t"><tbody>
         {a.items.map((i: any) => (
@@ -233,6 +234,51 @@ const TIMES = Array.from({ length: (CLOSE - OPEN) * 12 + 1 }, (_, i) => `${Strin
 const addMin = (t: string, m: number) => { const [h, mm] = t.split(":").map(Number); const x = Math.min(h * 60 + mm + m, CLOSE * 60); return `${String(Math.floor(x / 60)).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`; };
 
 const PENDING = -1;
+
+/** 'Decide later' booking: pick sessions from treatments she has already bought (no new invoice). */
+function HerTreatments({ a, onDone }: { a: any; onDone: () => void }) {
+  const qc = useQueryClient();
+  const { data: pkgs = [], isLoading } = useQuery({ queryKey: ["pkgs", a.client], queryFn: () => api(`/clients/${a.client}/packages`) });
+  const [pick, setPick] = useState<Record<string, number>>({});
+  const [q, setQ] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const owned = pkgs.filter((p: any) => (p.sessions_free ?? p.sessions_left) > 0 && (!p.expires || p.expires >= String(a.start).slice(0, 10)));
+  const chosen = Object.values(pick).reduce((x, n) => x + n, 0);
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try {
+      await api(`/appointments/${a.id}/add-sessions`, { body: { balances: Object.entries(pick).flatMap(([id, n]) => Array(n).fill(Number(id))) } });
+      qc.invalidateQueries({ queryKey: ["board"] }); qc.invalidateQueries({ queryKey: ["pkgs", a.client] }); qc.invalidateQueries({ queryKey: ["appointments"] });
+      onDone();
+    } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  if (isLoading) return null;
+  if (!owned.length) return <div className="small muted" style={{ marginBottom: 10 }}>She has no bought treatments with sessions left to book.</div>;
+  return (
+    <div className="card" style={{ padding: 10 }}>
+      <div className="row" style={{ marginBottom: 6 }}><b className="grow">Her purchased treatments</b>
+        {owned.length > 5 && <input className="input" style={{ width: 150 }} placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} />}</div>
+      <div style={{ maxHeight: 260, overflow: "auto" }}>
+        <table className="table small"><thead><tr><th>Treatment</th><th>Expiry</th><th style={{ textAlign: "right" }}>Can book</th><th style={{ textAlign: "right" }}>This visit</th></tr></thead>
+          <tbody>{owned.filter((p: any) => !q || `${p.service_name} ${p.service_code} ${p.package_name} ${p.reference}`.toLowerCase().includes(q.toLowerCase())).map((p: any) => {
+            const free = p.sessions_free ?? p.sessions_left, n = pick[p.id] || 0;
+            const set = (v: number) => setPick({ ...pick, [p.id]: Math.max(0, Math.min(free, v)) });
+            return (
+              <tr key={p.id} style={{ background: n ? "var(--blush)" : undefined }}>
+                <td onClick={() => set(n ? 0 : 1)} style={{ cursor: "pointer" }}><b>{p.service_name}</b><div className="muted">{[p.service_code, p.package_name || p.note, p.reference].filter(Boolean).join(" · ")}</div></td>
+                <td>{p.expires || "No expiry"}</td>
+                <td style={{ textAlign: "right" }}>{free - n}</td>
+                <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                  <button className="btn sm" disabled={!n} onClick={() => set(n - 1)}>−</button> <b>{n}</b> <button className="btn sm" disabled={n >= free} onClick={() => set(n + 1)}>+</button></td>
+              </tr>);
+          })}</tbody></table>
+      </div>
+      <ErrorText error={err} />
+      <button className="btn p" style={{ marginTop: 8 }} disabled={!chosen || busy} onClick={save}>Book {chosen || ""} session{chosen === 1 ? "" : "s"} for this visit</button>
+      <div className="small muted">Nothing to pay — the sessions come off her package once the treatment is confirmed.</div>
+    </div>);
+}
 
 export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string; staff: any[]; prefill?: any; onClose: () => void }) {
   const run = useProtected();
