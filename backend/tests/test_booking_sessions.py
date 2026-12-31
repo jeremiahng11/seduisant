@@ -126,3 +126,21 @@ def test_book_several_treatments_in_one_visit(outlet_pay, api, frontdesk, cindy,
     one = api(frontdesk).get("/api/availability", {"outlet": jb.pk, "service": a.pk, "date": day}).data["slots"]
     many = api(frontdesk).get("/api/availability", {"outlet": jb.pk, "service": a.pk, "date": day, "minutes": 300}).data["slots"]
     assert len(many) <= len(one)
+
+
+def test_decide_later_then_pick_from_her_treatments(outlet_pay, api, frontdesk, cindy, tess, jb, svc):
+    s = svc["FC-024"]
+    inv = _sale(api, frontdesk, tess, jb, s, qty=2)
+    api(frontdesk).post(f"/api/invoices/{inv['id']}/pay", {"method": "CASH", "amount": inv["total"]}, format="json")
+    bal = PackageBalance.objects.get(invoice_line__invoice_id=inv["id"])
+    r = api(frontdesk).post("/api/appointments", {"client": tess.client.pk, "outlet": jb.pk, "therapist": cindy.staff_profile.pk,
+                                                  "start": _at(4, 10, 0), "end": _at(4, 11, 0), "items": []}, format="json")
+    a = r.data["id"]
+    r = api(frontdesk).post(f"/api/appointments/{a}/add-sessions", {"balances": [bal.pk]}, format="json")
+    assert r.status_code == 200, r.data
+    ap = Appointment.objects.get(pk=a)
+    assert ap.items.get().package_balance_id == bal.pk and ap.notes == ""
+    # second session can still be booked once; a third can't
+    assert api(frontdesk).post(f"/api/appointments/{a}/add-sessions", {"balances": [bal.pk]}, format="json").status_code == 200
+    r = api(frontdesk).post(f"/api/appointments/{a}/add-sessions", {"balances": [bal.pk]}, format="json")
+    assert r.status_code == 400 and r.data["code"] == "no_sessions"

@@ -231,6 +231,10 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
     def beautician_confirm(self, request, pk=None):
         return self._act(services.beautician_confirm, request.user)
 
+    @action(detail=True, methods=["post"], url_path="add-sessions")
+    def add_sessions(self, request, pk=None):
+        return self._act(services.add_sessions, request.user, request.data.get("balances") or [])
+
     @action(detail=True, methods=["post"], url_path="client-confirm-desk")
     def client_confirm_desk(self, request, pk=None):
         return self._act(services.client_confirm_at_desk, request.user, str(request.data.get("phone_last4", "")))
