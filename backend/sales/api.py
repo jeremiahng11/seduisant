@@ -27,7 +27,7 @@ class LineSerializer(serializers.ModelSerializer):
     class Meta:
         model = InvoiceLine
         fields = ["id", "item_type", "name", "description", "qty", "unit_price", "min_price", "max_price",
-                  "list_price", "discount_percent", "discount_amount", "voucher", "promo_campaign", "combo", "product_set", "set_group", "units", "price_status", "refunded", "credits",
+                  "list_price", "marked_up_from", "discount_percent", "discount_amount", "voucher", "promo_campaign", "combo", "product_set", "set_group", "units", "price_status", "refunded", "credits",
                   "amount", "sessions_unused", "units_returned"]
 
     def to_representation(self, line):
