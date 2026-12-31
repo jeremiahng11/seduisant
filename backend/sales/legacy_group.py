@@ -1175,7 +1175,10 @@ def import_hist_sale(raw, by, report):
 
 
 def _sale_owing(rec):
-    """What's still owed on an old sale: owing when it was exported, less payments made on it afterwards."""
+    """What's still owed on an old sale: the old system's own figure from its latest later payment ("Owing now"),
+    else owing when it was exported less payments made on it afterwards."""
+    if rec.data.get("Owing now") not in (None, ""):
+        return max(_money(rec.data["Owing now"]), Decimal("0"))
     later = sum((Decimal(str(v)) for v in (rec.data.get("Paid later") or {}).values()), Decimal("0"))
     return max(_money(rec.data.get("Outstanding", "")) - later, Decimal("0"))
 
@@ -1188,9 +1191,11 @@ def _sale_totals(client_ids):
             "client_id", "amount", "data").iterator(chunk_size=BATCH):
         t = sums[rec.client_id]
         later = sum((Decimal(str(v)) for v in (rec.data.get("Paid later") or {}).values()), Decimal("0"))
+        owing = _sale_owing(rec)
         t[0] += rec.amount or 0
-        t[1] += _money(rec.data.get("Payment to Date", "")) + later
-        t[2] += _sale_owing(rec)
+        t[1] += (max((rec.amount or 0) - owing, Decimal("0")) if rec.data.get("Owing now") not in (None, "")
+                 else _money(rec.data.get("Payment to Date", "")) + later)
+        t[2] += owing
     objs = list(Client.objects.filter(pk__in=list(client_ids)))
     for c in objs:
         c.legacy_total_sales, c.legacy_total_paid, c.outstanding = sums[c.pk]
@@ -1201,6 +1206,7 @@ def import_hist_payment(raw, by, report):
     w, clients = Writer("PAYMENT", report, raw), Clients(report)
     total = Decimal("0")
     later = defaultdict(dict)   # (client, SO #) -> {invoice #: amount}: instalments paid on sales from before the report
+    owing_now = {}              # (client, SO #) -> (when, what the old system says is still owed after its latest payment)
     for head, r in _flat_rows(raw):
         if not DATE_RE.match(r[0]) or len(r) < 3 or not r[1]:     # day subtotal rows have only a date
             continue
@@ -1218,13 +1224,17 @@ def import_hist_payment(raw, by, report):
               data=_data(head, r, {"Date", "Time", "Invoice #", "Paid Outlet", "Paid", "Created By"}))
         so_day = _dt(g("SO Date"))
         if w.period and so_day and so_day.date() < w.period[0] and _blank(g("SO #")):
-            later[(pk, g("SO #"))][g("Invoice #") or f"row{w.n}"] = str(amt)
+            k = (pk, g("SO #"))
+            later[k][g("Invoice #") or f"row{w.n}"] = str(amt)
+            when = _dt(g("Date"), g("Time"))
+            if _blank(g("Outstanding")) and (k not in owing_now or (when and when >= owing_now[k][0])):
+                owing_now[k] = (when, str(_money(g("Outstanding"))))   # the old system's balance after this payment
     w.done(clients, {"total_paid": str(total)})
     if later and not w.preview:
-        _apply_later_payments(later, report)
+        _apply_later_payments(later, report, owing_now)
 
 
-def _apply_later_payments(later, report):
+def _apply_later_payments(later, report, owing_now=None):
     """Payments in a date-range report on sales made before it: take them off what those sales still owe.
     Keyed by invoice number, so importing the same report twice doesn't count a payment twice."""
     from people.models import LegacyRecord
@@ -1234,6 +1244,11 @@ def _apply_later_payments(later, report):
         if rec is None:
             continue
         rec.data["Paid later"] = (rec.data.get("Paid later") or {}) | pays
+        if owing_now and (pk, so) in owing_now:
+            when, left = owing_now[(pk, so)]
+            prev = rec.data.get("Owing as of") or ""
+            if not prev or (when and when.isoformat() >= prev):
+                rec.data["Owing now"], rec.data["Owing as of"] = left, when.isoformat() if when else ""
         rec.save(update_fields=["data"])
         touched.add(pk)
         n += 1
