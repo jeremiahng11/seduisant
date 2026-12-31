@@ -181,3 +181,17 @@ def test_customer_code_set_suggested_unique_and_editable(api, frontdesk, tess, j
     assert AuditLog.objects.filter(action="client.code", entity_id=str(c.pk)).exists()
     # findable by it
     assert any(x["id"] == c.pk for x in api(frontdesk).get("/api/clients", {"q": "JBT001"}).data["results"])
+
+
+def test_upcoming_board_can_show_a_year_ahead(api, frontdesk, cindy, tess, jb, svc):
+    far = timezone.localdate() + timedelta(days=150)
+    r = api(frontdesk).post("/api/appointments", {"client": tess.client.pk, "outlet": jb.pk, "therapist": cindy.staff_profile.pk,
+                                                  "start": _at(150, 11, 0), "items": [{"service_id": svc["FC-024"].pk}]}, format="json")
+    assert r.status_code == 201, r.data
+    today = timezone.localdate()
+    b = api(frontdesk).get("/api/appointments/board", {"from": today.isoformat(), "to": (today + timedelta(days=365)).isoformat()})
+    assert b.status_code == 200 and any(x["id"] == r.data["id"] for x in b.data["rows"]) and b.data["truncated"] is False
+    assert far.isoformat() in {timezone.localtime(x["start"]).date().isoformat() if hasattr(x["start"], "tzinfo") else str(x["start"])[:10]
+                               for x in b.data["rows"]}
+    bad = api(frontdesk).get("/api/appointments/board", {"from": today.isoformat(), "to": (today + timedelta(days=400)).isoformat()})
+    assert bad.status_code == 400
