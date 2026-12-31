@@ -503,6 +503,8 @@ class OutletViewSet(PublicCacheMixin, viewsets.ModelViewSet):
 class UserSerializer(serializers.ModelSerializer):
     caps = serializers.SerializerMethodField()
     is_beautician = serializers.BooleanField(source="staff_profile.is_beautician", required=False)
+    other_outlets = serializers.PrimaryKeyRelatedField(source="staff_profile.other_outlets", many=True, required=False,
+                                                       queryset=Outlet.objects.all())
     password = serializers.CharField(write_only=True, required=False, min_length=8)
     staff_id = serializers.IntegerField(source="staff_profile.id", read_only=True, default=None)
     access_groups = serializers.PrimaryKeyRelatedField(many=True, required=False,
@@ -518,7 +520,8 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["id", "name", "phone", "email", "staff_code", "role", "outlet", "is_active", "extra_caps",
-                  "revoked_caps", "caps", "is_beautician", "password", "staff_id", "leave_entitlements", "mfa_enabled", "access_groups", "previous_phones"]
+                  "revoked_caps", "caps", "is_beautician", "password", "staff_id", "leave_entitlements", "mfa_enabled", "access_groups", "previous_phones",
+                  "other_outlets"]
         read_only_fields = ["mfa_enabled"]
         extra_kwargs = {"phone": {"validators": []}}     # checked (after tidying the number) in validate / change
 
@@ -554,7 +557,9 @@ class UserSerializer(serializers.ModelSerializer):
 
     def create(self, data):
         from people.models import StaffProfile
-        beautician = data.pop("staff_profile", {}).get("is_beautician", data.get("role") == Role.STAFF)
+        spd = data.pop("staff_profile", {})
+        beautician = spd.get("is_beautician", data.get("role") == Role.STAFF)
+        others = spd.get("other_outlets")
         data["phone"] = normalise_phone(data["phone"])
         password = data.pop("password", None)
         ents = data.pop("leave_entitlements", None)
@@ -568,6 +573,8 @@ class UserSerializer(serializers.ModelSerializer):
         if user.role != Role.CLIENT:
             from workforce import services as wf
             sp = StaffProfile.objects.create(user=user, is_beautician=beautician)
+            if others:
+                sp.other_outlets.set([o for o in others if o.pk != user.outlet_id])
             wf.ensure_entitlements(sp)
             if ents:
                 wf.set_entitlements(sp, timezone.localdate().year, ents, by=self.context["request"].user)
@@ -586,6 +593,7 @@ class UserSerializer(serializers.ModelSerializer):
         if pw_changed:
             set_starting_password(user, data.pop("password"))    # they choose their own at next sign-in
         before = {"name": user.name, "phone": user.phone, "role": user.role, "outlet": user.outlet_id,
+                  "also_works_at": sorted(user.staff_profile.other_outlets.values_list("name", flat=True)) if hasattr(user, "staff_profile") else [],
                   "extra": user.extra_caps, "revoked": user.revoked_caps, "active": user.is_active,
                   "groups": sorted(user.access_groups.values_list("name", flat=True))}
         if "phone" in data:
@@ -596,8 +604,11 @@ class UserSerializer(serializers.ModelSerializer):
         if sp is not None and hasattr(user, "staff_profile"):
             user.staff_profile.is_beautician = sp.get("is_beautician", user.staff_profile.is_beautician)
             user.staff_profile.save(update_fields=["is_beautician"])
+            if "other_outlets" in sp:
+                user.staff_profile.other_outlets.set([o for o in sp["other_outlets"] if o.pk != user.outlet_id])
         audit.log("user.update", entity="User", entity_id=user.pk, before=before,
                   after={"name": user.name, "phone": user.phone, "role": user.role, "outlet": user.outlet_id,
+                         "also_works_at": sorted(user.staff_profile.other_outlets.values_list("name", flat=True)) if hasattr(user, "staff_profile") else [],
                          "extra": user.extra_caps, "revoked": user.revoked_caps, "active": user.is_active,
                          "groups": sorted(user.access_groups.values_list("name", flat=True)),
                          "password_changed": pw_changed})

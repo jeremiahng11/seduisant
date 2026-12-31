@@ -79,7 +79,7 @@ def treatment_redemption(c):
         rows.append({"date": local(e.at), "code": b.client.code, "client": b.client.user.name,
                      "treatment": b.service.name, "package": b.package.name if b.package else (b.note or ""),
                      "sessions": -e.delta, "value": money(unit * -e.delta), "outlet": a.outlet.name if a else "",
-                     "beautician": a.doer.user.name if a else getattr(e.by, "name", ""),
+                     "beautician": (a.doer.user.name if a.doer else "Pending") if a else getattr(e.by, "name", ""),
                      "status": "Confirmed by client" if e.kind == "FINAL" else "Awaiting client confirmation",
                      "appointment": a.code if a else ""})
     reversed_n = SessionLedger.objects.filter(kind=SessionLedger.Kind.REVERSED, at__gte=c.start, at__lt=c.end).count()
@@ -98,7 +98,7 @@ def staff_treatment_performance(c):
     qs = _appts(c).select_related("therapist__user__outlet", "performer__user__outlet").prefetch_related("items")
     for a in qs:
         d = a.doer
-        x = acc[(d.user.name, getattr(d.user.outlet, "name", ""))]
+        x = acc[(d.user.name, getattr(d.user.outlet, "name", "")) if d else ("Pending", a.outlet.name)]
         if a.status in (S.COMPLETED, S.AWAITING_CLIENT, S.FLAGGED):
             x["appts"] += 1
             x["clients"].add(a.client_id)
@@ -133,7 +133,7 @@ def cancelled_no_show(c):
     if c.q:
         qs = qs.filter(Q(client__code__icontains=c.q) | Q(client__user__name__icontains=c.q))
     rows = [{"date": local(a.start), "code": a.code, "client": a.client.user.name, "client_code": a.client.code,
-             "outlet": a.outlet.name, "beautician": a.therapist.user.name,
+             "outlet": a.outlet.name, "beautician": a.therapist.user.name if a.therapist else "Pending",
              "treatments": ", ".join(i.service.name for i in a.items.all()), "status": a.get_status_display(),
              "reason": a.cancel_reason, "cancelled": local(a.cancelled_at), "source": a.get_source_display()} for a in qs]
     return Table([Col("date", "Appointment", "datetime"), Col("code", "Ref"), Col("client", "Client"), Col("client_code", "Client code"),

@@ -242,7 +242,8 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const submit = async () => {
     setErr(null);
     try {
-      const booking = bk.on && client ? { therapist: Number(bk.therapist), start: isoAt(bk.date, bk.sh, bk.sm), end: isoAt(bk.date, bk.eh, bk.em) } : undefined;
+      const booking = bk.on && client ? { therapist: bk.therapist === "pending" ? null : Number(bk.therapist), start: isoAt(bk.date, bk.sh, bk.sm), end: isoAt(bk.date, bk.eh, bk.em),
+        sessions: Object.fromEntries(bookable.filter((l) => l.it.t === "SERVICE" && l.qty > 1).map((l) => [l.it.id, nowSessions(l)])) } : undefined;
       const go = (pin?: string) => api("/invoices", { body: { outlet, client: client?.id, due_date: isInv ? due : undefined, notes,
         appointment: forBooking?.id,
         booking: booking ? { ...booking, pin } : undefined, lines: lines.map((l) => (l.it.t === "SET" ? { item_type: "SET", item_id: l.it.id, qty: l.qty, credits: creditsBody(l) } : l.it.t === "CUSTOM"
@@ -258,9 +259,11 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   };
   const [payNow, setPayNow] = useState(false);
   const runPin = useProtected();
-  const [bk, setBk] = useState<any>({ on: false, date: isoDate(new Date()), sh: "10", sm: "00", eh: "11", em: "00", therapist: "" });
+  const [bk, setBk] = useState<any>({ on: false, date: isoDate(new Date()), sh: "10", sm: "00", eh: "11", em: "00", therapist: "", sessions: {} });
   const bookable = lines.filter((l) => l.it.t === "SERVICE" || l.it.t === "PACKAGE");
-  const durMin = bookable.reduce((s, l) => s + Number(l.it.duration_min || l.it.service_duration || 60) * (l.it.t === "SERVICE" ? l.qty : 1), 0);
+  // A treatment bought several times: book only this visit's sessions (1 by default); the rest stay in her balance.
+  const nowSessions = (l: any) => l.it.t !== "SERVICE" ? 1 : l.qty > 1 ? Math.min(Number(bk.sessions?.[l.it.id] || 1), l.qty) : l.qty;
+  const durMin = bookable.reduce((s, l) => s + Number(l.it.duration_min || l.it.service_duration || 60) * nowSessions(l), 0);
   const setStart = (sh: string, sm: string) => {
     const t = Number(sh) * 60 + Number(sm) + (durMin || 60);
     const eh = Math.min(Math.floor(t / 60), 23), em = eh === 23 && t >= 24 * 60 ? 55 : t % 60;
@@ -387,9 +390,22 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
                   <select className="input" style={{ width: 72 }} value={bk.eh} onChange={(e) => setBk({ ...bk, eh: e.target.value })}>{HOURS.map((h) => <option key={h}>{h}</option>)}</select>
                   <select className="input" style={{ width: 72 }} value={bk.em} onChange={(e) => setBk({ ...bk, em: e.target.value })}>{MINS.map((m) => <option key={m}>{m}</option>)}</select></div></Field>
                 <Field label="Beautician"><select className="input" value={bk.therapist} onChange={(e) => setBk({ ...bk, therapist: e.target.value })}>
-                  <option value="">Choose…</option>{beauticians.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+                  <option value="">Choose…</option><option value="pending">Pending — assign later</option>{beauticians.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
               </div>
-              <span className="small muted">{bookable.map((l) => l.it.t === "PACKAGE" ? `${l.it.name.replace(" (package)", "")} — first session` : l.it.name).join(" + ")}{durMin ? ` · about ${durMin} min` : ""}.
+              {bookable.filter((l) => l.it.t === "SERVICE" && l.qty > 1).map((l) => (
+                <div key={l.it.id} className="row small" style={{ gap: 8 }}>
+                  <span className="grow"><b>{l.it.name}</b>: {l.qty} bought. Sessions to book for this visit</span>
+                  <select className="input" style={{ width: 72 }} value={nowSessions(l)} onChange={(e) => {
+                    const sessions = { ...bk.sessions, [l.it.id]: Number(e.target.value) };
+                    const t = Number(bk.sh) * 60 + Number(bk.sm)
+                      + bookable.reduce((s2, x) => s2 + Number(x.it.duration_min || x.it.service_duration || 60) * (x === l ? sessions[l.it.id] : nowSessions(x)), 0);
+                    const eh = Math.min(Math.floor(t / 60), 23), em = t % 60;
+                    setBk({ ...bk, sessions, eh: String(eh).padStart(2, "0"), em: String(em - (em % 5)).padStart(2, "0") });
+                  }}>{Array.from({ length: l.qty }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}</select>
+                  <span className="muted">{l.qty - nowSessions(l)} kept for later</span>
+                </div>))}
+              <span className="small muted">{bookable.map((l) => l.it.t === "PACKAGE" ? `${l.it.name.replace(" (package)", "")} — first session` : nowSessions(l) > 1 ? `${l.it.name} × ${nowSessions(l)}` : l.it.name).join(" + ")}{durMin ? ` · about ${durMin} min` : ""}.
+                {bookable.some((l) => l.it.t === "SERVICE" && l.qty > 1) && " The other sessions go into her balance (My packages) for later bookings; a session is only used up when the treatment is done and confirmed."}
                 The booking is confirmed straight away and shows in the client's app; she pays the invoice at the outlet.</span>
             </>}
           </div>}
@@ -430,7 +446,7 @@ function RefundDrawer({ inv, onClose }: { inv: any; onClose: () => void }) {
   const [err, setErr] = useState<any>(null);
   const received = Number(inv.paid_amount ?? inv.total) - Number(inv.refunded);
   const total = full ? received : Object.values(amounts).reduce((s, v) => s + Number(v || 0), 0);
-  const pkgs = inv.lines.filter((l: any) => l.item_type === "PACKAGE" && Number(l.sessions_unused) > 0);
+  const pkgs = inv.lines.filter((l: any) => Number(l.sessions_unused) > 0);
   const prods = inv.lines.filter((l: any) => l.item_type === "PRODUCT" && l.units - (l.units_returned || 0) > 0);
   const submit = async () => {
     setErr(null);
@@ -451,7 +467,7 @@ function RefundDrawer({ inv, onClose }: { inv: any; onClose: () => void }) {
             <div className="row"><div className="grow"><b>{l.name}</b><div className="small muted">Paid {rm(l.amount ?? Number(l.unit_price) * l.qty)} · already refunded {rm(l.refunded)}</div></div>
               <input className="input" style={{ width: 120 }} type="number" step="0.01" max={left} placeholder={CURRENCY.symbol} disabled={left <= 0}
                 value={amounts[l.id] || ""} onChange={(e) => setAmounts({ ...amounts, [l.id]: e.target.value })} /></div>
-            {Number(amounts[l.id]) > 0 && l.item_type === "PACKAGE" && Number(l.sessions_unused) > 0 &&
+            {Number(amounts[l.id]) > 0 && Number(l.sessions_unused) > 0 &&
               <div className="row small" style={{ marginTop: 6 }}><span className="grow">Sessions to take off her package ({l.sessions_unused} unused)</span>
                 <input className="input" style={{ width: 80 }} type="number" min={0} max={l.sessions_unused} value={sessions[l.id] || ""}
                   onChange={(e) => setSessions({ ...sessions, [l.id]: e.target.value })} /></div>}

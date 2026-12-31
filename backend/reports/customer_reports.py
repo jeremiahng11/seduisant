@@ -198,7 +198,7 @@ def treatment_history(c):
                      "treatments": ", ".join(it.service.name for it in items),
                      "from_package": ", ".join(sorted({it.package_balance.package.name if it.package_balance and it.package_balance.package
                                                       else ("Package" if it.package_balance else "Paid") for it in items})),
-                     "beautician": a.doer.user.name, "status": a.get_status_display()})
+                     "beautician": a.doer.user.name if a.doer else "Pending", "status": a.get_status_display()})
     return Table([Col("date", "Date", "datetime"), Col("code", "Client code"), Col("client", "Client"), Col("outlet", "Outlet"),
                   Col("treatments", "Treatments"), Col("from_package", "Paid with"), Col("beautician", "Beautician"),
                   Col("status", "Status")], rows)

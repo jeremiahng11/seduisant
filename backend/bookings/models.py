@@ -24,8 +24,8 @@ class Appointment(models.Model):
     code = models.CharField(max_length=20, unique=True)
     client = models.ForeignKey("people.Client", on_delete=models.PROTECT, related_name="appointments")
     outlet = models.ForeignKey("core.Outlet", on_delete=models.PROTECT, related_name="appointments")
-    therapist = models.ForeignKey("people.StaffProfile", on_delete=models.PROTECT, related_name="appointments",
-                                  help_text="Assigned beautician (the client's choice)")
+    therapist = models.ForeignKey("people.StaffProfile", on_delete=models.PROTECT, related_name="appointments", null=True, blank=True,
+                                  help_text="Assigned beautician (the client's choice); empty = pending, assigned later")
     performer = models.ForeignKey("people.StaffProfile", null=True, blank=True, on_delete=models.PROTECT,
                                   related_name="performed", help_text="Stand-in if different from therapist")
     room = models.ForeignKey("core.Room", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
