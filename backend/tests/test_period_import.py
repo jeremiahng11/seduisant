@@ -36,8 +36,8 @@ PAY_HEAD = ("Date,Time,Invoice #,SO #,SO Date,SO Time,Type,Paid Outlet,Sales Out
 
 def payments(*rows):
     body = [f'{d},12:00:00,{inv},{so},{so_day},09:00:00,STORE,"{JB}","{JB}",(JBL762)LYE EE JING,1,MY,+60127383652,'
-            f"JBS230001,No,ANN,-,{amt},{amt},{amt},0,0,0,-,Cash,-,-,-,-,-,-,0.00,SELF-PAID,ANN"
-            for d, inv, so, so_day, amt in rows]
+            f"JBS230001,No,ANN,-,{amt},{amt},{amt},0,0,0,-,Cash,-,-,-,-,-,-,{left},SELF-PAID,ANN"
+            for d, inv, so, so_day, amt, left in rows]
     return ("\ufeffPayment Detailed\n" + PERIOD + "\n\n" + PAY_HEAD + "\n" + "\n".join(body) + "\n").encode()
 
 
@@ -81,8 +81,8 @@ def test_period_report_keeps_older_history_and_reimports_cleanly(owner):
     # 18–30 Dec: the 18 Dec sale was changed (part cancelled), one new sale, and 300 paid on the 1 Dec sale
     period = [("s.csv", sales(PERIOD, sale_row("18/12/2026", "SO/1/000002", "450.00", "450.00", "0.00"),
                               sale_row("20/12/2026", "SO/1/000003", "800.00", "500.00", "300.00"))),
-              ("p.csv", payments(("21/12/2026", "IV/1/000010", "SO/1/000001", "01/12/2026", "300.00"),
-                                 ("20/12/2026", "IV/1/000011", "SO/1/000003", "20/12/2026", "500.00"))),
+              ("p.csv", payments(("21/12/2026", "IV/1/000010", "SO/1/000001", "01/12/2026", "300.00", "100.00"),
+                                 ("20/12/2026", "IV/1/000011", "SO/1/000003", "20/12/2026", "500.00", "300.00"))),
               ("r.csv", redemptions(PERIOD, ("19/12/2026", "SO/1/000001"), ("22/12/2026", "SO/1/000001")))]
     preview = run(period, owner, dry=True)
     assert preview["hist_sale"]["created"] == 2 and LegacyRecord.objects.filter(kind="SALE").count() == 2
