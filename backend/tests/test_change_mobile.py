@@ -56,3 +56,16 @@ def test_front_desk_changes_client_number_old_one_still_findable(api, frontdesk)
     Client.objects.create(user=other, code="OT001")
     r = api(frontdesk).post(f"/api/clients/{cl.pk}/change-phone", {"phone": "013-888 0000"}, format="json")
     assert r.status_code == 400 and "OT001" in r.json()["detail"]
+
+
+def test_new_staff_with_a_number_a_client_uses(api, hq, jb, cindy):
+    cu = User.objects.create_user("+60164512369", name="Ah Mei", role=Role.CLIENT)
+    cl = Client.objects.create(user=cu, code="AM001")
+    r = api(hq).post("/api/users", {"name": "Ah Mei", "phone": "016-451 2369", "role": "STAFF", "outlet": jb.pk}, format="json")
+    assert r.status_code == 201, r.data
+    assert "keeps it as her contact number" in r.data["phone_note"]
+    cu.refresh_from_db(); cl.refresh_from_db()
+    assert cu.phone.startswith("~") and cl.contact_phone == "+60164512369"
+    # another staff member's number: refused, saying whose it is
+    r = api(hq).post("/api/users", {"name": "Copy", "phone": cindy.phone, "role": "STAFF", "outlet": jb.pk}, format="json")
+    assert r.status_code == 400 and cindy.name in str(r.data)
