@@ -50,6 +50,16 @@ XLSX_KINDS = {
 }
 CSV_KINDS = {
     "customer cross outlet invoicing": "hist_cross_invoice",
+    "customer cash wallet balance": "cash_wallet",
+    "customer pending product redemption": "pending_products",
+    "customer redemption": "hist_redemption",
+    "customer service activity": "hist_treatment",
+    "service activity by customer": "hist_treatment",
+    "appointments detailed": "hist_appointment",
+    "sales detailed": "hist_sale",
+    "payment detailed": "hist_payment",
+    "customer manual transactions": "hist_manual",
+    "cross outlet service redemption": "hist_cross_redemption",
     "promo listing": "promos",
     "customer credit voucher balance": "vouchers",
     "inventory listing": "inventory",
@@ -100,6 +110,48 @@ def detect_xlsx(raw):
         return None
     finally:
         wb.close()
+
+
+def report_rows(raw):
+    """Rows of a report exported as Excel or as CSV."""
+    if raw[:2] == b"PK":
+        yield from xlsx_rows(raw)
+        return
+    for r in _csv_rows(raw):
+        yield [_s(v) for v in r]
+
+
+MONTH_NAMES = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august",
+                                           "september", "october", "november", "december"], start=1)}
+PERIOD_RE = re.compile(r"Report from (?:[A-Za-z]+,\s*)?(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)\s+(\d{4})\s+to\s+"
+                       r"(?:[A-Za-z]+,\s*)?(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)\s+(\d{4})", re.I)
+
+
+def report_period(raw):
+    """(first day, last day) when the report was exported for a date range; None for 'Report from beginning'."""
+    from datetime import date
+    for n, r in enumerate(report_rows(raw)):
+        for cell in r[:3]:
+            m = PERIOD_RE.search(cell or "")
+            if m:
+                try:
+                    d1 = date(int(m.group(3)), MONTH_NAMES[m.group(2).lower()], int(m.group(1)))
+                    d2 = date(int(m.group(6)), MONTH_NAMES[m.group(5).lower()], int(m.group(4)))
+                except (KeyError, ValueError):
+                    return None
+                return (d1, d2)
+        if n >= 4:
+            break
+    return None
+
+
+def require_full(raw, label):
+    """Balance reports must cover everything: a date range leaves out sessions used on older packages."""
+    p = report_period(raw)
+    if p:
+        raise ValueError(f"this {label} report only covers {p[0]:%d %b %Y} to {p[1]:%d %b %Y}, so it misses changes to "
+                         "older purchases (for example sessions used from a package bought earlier). Export it again "
+                         "with the date range set to 'from beginning' and upload that.")
 
 
 def detect_csv(first_line):
@@ -744,13 +796,54 @@ def import_vouchers(raw, by, report):
         total += bal
     objs = list(Client.objects.filter(pk__in=updates))
     for c in objs:
-        c.wallet_balance = updates[c.pk]
-    Client.objects.bulk_update(objs, ["wallet_balance"], batch_size=BATCH)
+        c.legacy_voucher_balance = updates[c.pk]
+        c.wallet_balance = updates[c.pk] + c.legacy_cash_wallet
+    Client.objects.bulk_update(objs, ["wallet_balance", "legacy_voucher_balance"], batch_size=BATCH)
     report["updated"] = len(objs)
     report["summary"] = {"clients_with_credit": sum(1 for v in updates.values() if v > 0), "total_balance": str(total)}
     clients.note()
-    report["notes"].append("Each client's wallet was set to her credit voucher balance in the old system. "
-                           "Expired credit wasn't carried over.")
+    report["notes"].append("Each listed client's wallet was set to her credit voucher balance in the old system "
+                           "(plus her cash wallet, if one was imported). Expired credit wasn't carried over.")
+    p = report_period(raw)
+    if p:
+        report["notes"].append(f"This report covers {p[0]:%d %b} to {p[1]:%d %b %Y}: only the {len(objs)} clients in it "
+                               "were updated; everyone else keeps her current wallet.")
+
+
+def import_cash_wallet(raw, by, report):
+    """Customer Cash Wallet Balance -> added to the client's wallet, next to her credit voucher balance."""
+    from people.models import Client
+    rows = _csv_rows(raw)
+    hi = next((i for i, r in enumerate(rows) if r and r[0] == "Customer" and "Membership #" in r), None)
+    if hi is None:
+        raise ValueError("couldn't find the 'Customer' header row. Export the Cash Wallet Balance report again.")
+    ix = {h: i for i, h in enumerate(rows[hi])}
+    clients, updates, total = Clients(report), {}, Decimal("0")
+    for r in rows[hi + 1:]:
+        if len(r) <= ix["Cash Wallet Balance"] or not _blank(r[ix["Membership #"]]):
+            continue
+        pk = clients.get(r[ix["Membership #"]], r[ix["Customer"]], r[ix.get("Contact #1", 2)])
+        if pk is None:
+            continue
+        bal = _money(r[ix["Cash Wallet Balance"]])
+        updates[pk] = bal
+        total += bal
+    objs = list(Client.objects.filter(pk__in=updates))
+    for c in objs:
+        c.wallet_balance += updates[c.pk] - c.legacy_cash_wallet     # re-importing replaces the earlier amount
+        c.legacy_cash_wallet = updates[c.pk]
+    Client.objects.bulk_update(objs, ["wallet_balance", "legacy_cash_wallet"], batch_size=BATCH)
+    report["updated"] = len(objs)
+    report["summary"] = {"clients": len(objs), "total_balance": str(total)}
+    clients.note()
+    report["notes"].append("The cash wallet balance was added to each listed client's wallet, on top of her credit "
+                           "voucher balance. Other clients' wallets weren't changed.")
+
+
+def import_pending_products(raw, by, report):
+    require_full(raw, "Pending Product Redemption")
+    raise ValueError("products still to be collected are imported from the 'Product Owed to Customer' report "
+                     "(exported from beginning). Upload that report instead of this one.")
 
 
 # ---------------------------------------------------------------- treatment sessions owed
@@ -922,13 +1015,23 @@ def import_balances(owed_raw, pending_raw, by, report):
 
 # ---------------------------------------------------------------- history
 class Writer:
-    def __init__(self, kind, report):
+    def __init__(self, kind, report, raw=None):
         from people.models import LegacyRecord
         self.Model, self.kind, self.report = LegacyRecord, kind, report
         self.preview = report.get("_preview", False)
         self.buf, self.n = [], 0
+        self.period = report_period(raw) if raw is not None else None
+        if self.period:
+            report["notes"].append(f"This report covers {self.period[0]:%d %b %Y} to {self.period[1]:%d %b %Y}: records "
+                                   "in those dates were replaced and older history was kept.")
         if not self.preview:
-            LegacyRecord.objects.filter(kind=kind).delete()
+            old = LegacyRecord.objects.filter(kind=kind)
+            if self.period:
+                old = old.filter(at__date__gte=self.period[0], at__date__lte=self.period[1])
+            report["replaced"] = old.delete()[0]
+            from django.db.models import Max
+            self.max_old = LegacyRecord.objects.aggregate(m=Max("id"))["m"] or 0
+        self.outside = set()        # rows dated outside the stated range (some reports include them anyway)
 
     def add(self, client_id, **kw):
         self.n += 1
@@ -940,6 +1043,9 @@ class Writer:
         for f, size in (("reference", 40), ("description", 200), ("staff", 80), ("status", 30), ("outlet", 10)):
             if kw.get(f):
                 kw[f] = kw[f][:size]
+        at = kw.get("at")
+        if self.period and at and not (self.period[0] <= timezone.localtime(at).date() <= self.period[1]):
+            self.outside.add((client_id, at, kw.get("reference", "")))
         self.buf.append(self.Model(client_id=client_id, kind=self.kind, **kw))
         if len(self.buf) >= BATCH:
             self.flush()
@@ -953,6 +1059,14 @@ class Writer:
 
     def done(self, clients, extra=None):
         self.flush()
+        if self.outside and not self.preview:     # same rows imported before: keep one copy
+            old = self.Model.objects.filter(kind=self.kind, id__lte=self.max_old,
+                                            client_id__in={k[0] for k in self.outside},
+                                            at__in={k[1] for k in self.outside})
+            dup = [o.pk for o in old.only("id", "client_id", "at", "reference")
+                   if (o.client_id, o.at, o.reference) in self.outside]
+            self.Model.objects.filter(pk__in=dup).delete()
+            self.report["replaced"] = self.report.get("replaced", 0) + len(dup)
         self.report["created"] = self.n
         self.report["summary"] = {"records": self.n} | (extra or {})
         if self.report["skipped"]:
@@ -962,32 +1076,43 @@ class Writer:
 
 
 def _flat_rows(raw, head_first="Date"):
-    """Rows of a flat report as dicts, skipping title/summary rows and repeated header rows."""
-    rows = xlsx_rows(raw)
-    head = next(rows)
-    for r in rows:
+    """Rows of a flat report (Excel or CSV) with their header, skipping title/summary rows and repeated headers."""
+    head = None
+    for r in report_rows(raw):
         if not r or not r[0]:
             continue
-        if r[0] == head_first and len(r) > 2 and r[1] == head[1]:
+        if r[0] == head_first and len(r) > 2 and (head is None or r[1] == head[1]):
             head = r
             continue
-        yield head, r
+        if head is not None:
+            yield head, r
 
 
 def _grouped_rows(raw):
-    """Rows of a report grouped under a customer header cell -> (member, head, row)."""
-    rows = xlsx_rows(raw)
-    head = next(rows)
-    member = None
-    for r in rows:
+    """Rows of a report grouped under a customer header -> (member, head, row). In Excel the header is one cell
+    with line breaks; in CSV the name is on its own row and 'Contact 1#: ...' etc. follow on the next rows."""
+    head, member = None, None
+    for r in report_rows(raw):
         a = r[0] if r else ""
         if not a:
             continue
-        if "\n" in a or "Contact 1#" in a:
+        if head is None:
+            if a == "Date" and len(r) > 2:
+                head = r
+            continue
+        if "\n" in a:
             member = header_client(a)
             continue
-        if DATE_RE.match(a) and member:
-            yield member, head, r
+        if DATE_RE.match(a):
+            if member:
+                yield member, head, r
+            continue
+        if a.replace(" ", "").lower().startswith("contact1#"):
+            if member:
+                member = (member[0], member[1], a.split(":", 1)[1].strip() if ":" in a else "")
+            continue
+        if not any(r[1:]) and a not in ("Total", "Grand Total", "Date") and not re.match(r"^[A-Za-z0-9 ]+#?\s*:", a):
+            member = header_client(a)
 
 
 def _ix(head):
@@ -1004,7 +1129,7 @@ def _get(ix, r, name):
 
 def import_hist_sale(raw, by, report):
     from people.models import Client
-    w, clients = Writer("SALE", report), Clients(report)
+    w, clients = Writer("SALE", report, raw), Clients(report)
     totals = defaultdict(lambda: [Decimal("0"), Decimal("0"), Decimal("0")])
     gross = paid = Decimal("0")
     for head, r in _flat_rows(raw):
@@ -1029,19 +1154,53 @@ def import_hist_sale(raw, by, report):
               status=("Cancelled" if nett == 0 else "Part cancelled") if cancelled > 0
               else ("Owing" if out > 0 else "Paid"),
               data=_data(head, r, {"Date", "Time", "SO #", "Outlet", "Nett", "Sales Person", "Sales Notes"}))
-    objs = list(Client.objects.filter(pk__in=totals))
-    for c in objs:
-        c.legacy_total_sales, c.legacy_total_paid, c.outstanding = totals[c.pk]
-    Client.objects.bulk_update(objs, ["legacy_total_sales", "legacy_total_paid", "outstanding"], batch_size=BATCH)
     owing = sum((t[2] for t in totals.values()), Decimal("0"))
+    if w.period and not w.preview:
+        from people.models import LegacyRecord
+        w.flush()
+        if LegacyRecord.objects.filter(kind="SALE", at__date__lt=w.period[0]).exists():
+            _sale_totals(totals.keys())     # older sales are still in the history: add them up again
+        else:
+            report["notes"].append("No earlier sales history is loaded, so clients' total spend and amount owing "
+                                   "were left as they were. Import the Sales Detailed report from beginning once.")
+    else:
+        objs = list(Client.objects.filter(pk__in=totals))
+        for c in objs:
+            c.legacy_total_sales, c.legacy_total_paid, c.outstanding = totals[c.pk]
+        Client.objects.bulk_update(objs, ["legacy_total_sales", "legacy_total_paid", "outstanding"], batch_size=BATCH)
     w.done(clients, {"gross_sales": str(gross), "paid_to_date": str(paid), "outstanding": str(owing),
                      "clients_owing": sum(1 for t in totals.values() if t[2] > 0)})
-    report["notes"].append("Each client's total spend, total paid and amount still owing were set from this report.")
+    if not w.period:
+        report["notes"].append("Each client's total spend, total paid and amount still owing were set from this report.")
+
+
+def _sale_owing(rec):
+    """What's still owed on an old sale: owing when it was exported, less payments made on it afterwards."""
+    later = sum((Decimal(str(v)) for v in (rec.data.get("Paid later") or {}).values()), Decimal("0"))
+    return max(_money(rec.data.get("Outstanding", "")) - later, Decimal("0"))
+
+
+def _sale_totals(client_ids):
+    """Each client's total spend, paid and owing, from all her sales history."""
+    from people.models import Client, LegacyRecord
+    sums = defaultdict(lambda: [Decimal("0"), Decimal("0"), Decimal("0")])
+    for rec in LegacyRecord.objects.filter(kind="SALE", client_id__in=list(client_ids)).only(
+            "client_id", "amount", "data").iterator(chunk_size=BATCH):
+        t = sums[rec.client_id]
+        later = sum((Decimal(str(v)) for v in (rec.data.get("Paid later") or {}).values()), Decimal("0"))
+        t[0] += rec.amount or 0
+        t[1] += _money(rec.data.get("Payment to Date", "")) + later
+        t[2] += _sale_owing(rec)
+    objs = list(Client.objects.filter(pk__in=list(client_ids)))
+    for c in objs:
+        c.legacy_total_sales, c.legacy_total_paid, c.outstanding = sums[c.pk]
+    Client.objects.bulk_update(objs, ["legacy_total_sales", "legacy_total_paid", "outstanding"], batch_size=BATCH)
 
 
 def import_hist_payment(raw, by, report):
-    w, clients = Writer("PAYMENT", report), Clients(report)
+    w, clients = Writer("PAYMENT", report, raw), Clients(report)
     total = Decimal("0")
+    later = defaultdict(dict)   # (client, SO #) -> {invoice #: amount}: instalments paid on sales from before the report
     for head, r in _flat_rows(raw):
         if not DATE_RE.match(r[0]) or len(r) < 3 or not r[1]:     # day subtotal rows have only a date
             continue
@@ -1057,11 +1216,35 @@ def import_hist_payment(raw, by, report):
         w.add(pk, at=_dt(g("Date"), g("Time")), outlet=outlet_code(g("Paid Outlet")), reference=g("Invoice #"),
               description=f"{mode} for {g('SO #')}", amount=amt, staff=_blank(g("Created By")),
               data=_data(head, r, {"Date", "Time", "Invoice #", "Paid Outlet", "Paid", "Created By"}))
+        so_day = _dt(g("SO Date"))
+        if w.period and so_day and so_day.date() < w.period[0] and _blank(g("SO #")):
+            later[(pk, g("SO #"))][g("Invoice #") or f"row{w.n}"] = str(amt)
     w.done(clients, {"total_paid": str(total)})
+    if later and not w.preview:
+        _apply_later_payments(later, report)
+
+
+def _apply_later_payments(later, report):
+    """Payments in a date-range report on sales made before it: take them off what those sales still owe.
+    Keyed by invoice number, so importing the same report twice doesn't count a payment twice."""
+    from people.models import LegacyRecord
+    touched, n = set(), 0
+    for (pk, so), pays in later.items():
+        rec = LegacyRecord.objects.filter(kind="SALE", client_id=pk, reference=so[:40]).first()
+        if rec is None:
+            continue
+        rec.data["Paid later"] = (rec.data.get("Paid later") or {}) | pays
+        rec.save(update_fields=["data"])
+        touched.add(pk)
+        n += 1
+    if touched:
+        _sale_totals(touched)
+        report["notes"].append(f"{n} older sales were paid off (in full or in part) in these dates; what those "
+                               "clients still owe was updated.")
 
 
 def import_hist_redemption(raw, by, report):
-    w, clients = Writer("REDEMPTION", report), Clients(report)
+    w, clients = Writer("REDEMPTION", report, raw), Clients(report)
     for member, head, r in _grouped_rows(raw):
         ix = _ix(head)
         g = lambda k: _get(ix, r, k)  # noqa: E731
@@ -1081,7 +1264,7 @@ def import_hist_redemption(raw, by, report):
 
 
 def import_hist_treatment(raw, by, report):
-    w, clients = Writer("TREATMENT", report), Clients(report)
+    w, clients = Writer("TREATMENT", report, raw), Clients(report)
     for member, head, r in _grouped_rows(raw):
         ix = _ix(head)
         g = lambda k: _get(ix, r, k)  # noqa: E731
@@ -1090,13 +1273,13 @@ def import_hist_treatment(raw, by, report):
             report["skipped"] += 1
             continue
         w.add(pk, at=_dt(g("Date"), g("Time")), outlet=outlet_code(g("Outlet")), description=g("Service Name"),
-              amount=_money(g("Selling Price")), staff=_blank(g("Employee Assigned")),
+              amount=sum((_money(x) for x in g("Selling Price").split()), Decimal("0")), staff=_blank(g("Employee Assigned")),
               data=_data(head, r, {"Date", "Time", "Service Name", "Selling Price", "Employee Assigned", "Outlet"}))
     w.done(clients)
 
 
 def import_hist_appointment(raw, by, report):
-    w, clients = Writer("APPOINTMENT", report), Clients(report)
+    w, clients = Writer("APPOINTMENT", report, raw), Clients(report)
     now = timezone.now()
     upcoming, statuses = 0, Counter()
     for head, r in _flat_rows(raw, "Booking #"):
@@ -1128,7 +1311,7 @@ def import_hist_appointment(raw, by, report):
 
 
 def import_hist_manual(raw, by, report):
-    w, clients = Writer("MANUAL", report), Clients(report)
+    w, clients = Writer("MANUAL", report, raw), Clients(report)
     for head, r in _flat_rows(raw):
         if not DATE_RE.match(r[0]):
             continue
@@ -1147,7 +1330,7 @@ def import_hist_manual(raw, by, report):
 
 
 def import_hist_cross_redemption(raw, by, report):
-    w, clients = Writer("CROSS_REDEMPTION", report), Clients(report)
+    w, clients = Writer("CROSS_REDEMPTION", report, raw), Clients(report)
     for head, r in _flat_rows(raw):
         if not DATE_RE.match(r[0]):
             continue
@@ -1165,7 +1348,7 @@ def import_hist_cross_redemption(raw, by, report):
 
 
 def import_hist_cross_invoice(raw, by, report):
-    w, clients = Writer("CROSS_INVOICE", report), Clients(report)
+    w, clients = Writer("CROSS_INVOICE", report, raw), Clients(report)
     rows = _csv_rows(raw)
     hi = next((i for i, r in enumerate(rows) if r and r[0] == "Date"), None)
     if hi is None:
@@ -1188,7 +1371,7 @@ def import_hist_cross_invoice(raw, by, report):
 
 
 def import_hist_statement(raw, by, report):
-    w, clients = Writer("STATEMENT", report), Clients(report)
+    w, clients = Writer("STATEMENT", report, raw), Clients(report)
     mem = name = phone = ""
     head = None
     for r in xlsx_rows(raw):
@@ -1218,5 +1401,6 @@ IMPORTERS = {
     "hist_redemption": import_hist_redemption, "hist_treatment": import_hist_treatment,
     "hist_appointment": import_hist_appointment, "hist_manual": import_hist_manual,
     "hist_cross_redemption": import_hist_cross_redemption, "hist_cross_invoice": import_hist_cross_invoice,
-    "hist_statement": import_hist_statement,
+    "hist_statement": import_hist_statement, "cash_wallet": import_cash_wallet,
+    "pending_products": import_pending_products,
 }

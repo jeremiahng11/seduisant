@@ -564,6 +564,28 @@ def check_in(appt, by):
     return appt
 
 
+@transaction.atomic
+def mark_no_show(appt, by, note=""):
+    """The client didn't come. Nothing is used from her package (sessions are only used once a treatment is
+    confirmed), so the booked sessions are free to book again. Payments stay as they are."""
+    appt = Appointment.objects.select_for_update().get(pk=appt.pk)
+    if by.role == Role.CLIENT or not (by.has_cap("bookings.all") or (
+            by.has_cap("bookings.outlet") and by.outlet_id == appt.outlet_id)):
+        raise BusinessError("forbidden", "Only the front desk, the outlet manager or HQ can mark a no-show", 403)
+    if appt.status not in (S.CONFIRMED,):
+        raise BusinessError("cannot_no_show", "Only confirmed bookings that haven't been checked in can be marked as no-show")
+    if appt.start > timezone.now():
+        raise BusinessError("not_started", "A booking can be marked as no-show only after its start time")
+    appt.status, appt.cancel_reason = S.NO_SHOW, (note or "No-show")[:200]
+    appt.save(update_fields=["status", "cancel_reason"])
+    kept = [i.service.name for i in appt.items.select_related("service") if i.package_balance_id]
+    transaction.on_commit(bump_availability)
+    audit.log("booking.no_show", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
+              before={"status": S.CONFIRMED}, after={"status": S.NO_SHOW, "note": note, "sessions_kept": kept})
+    notify_staff(appt, "booking_no_show", "Client didn't come", exclude=by)
+    return appt
+
+
 # =====================================================================
 # Dual Confirmation
 # =====================================================================

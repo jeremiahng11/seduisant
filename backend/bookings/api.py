@@ -199,6 +199,10 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
     def checkin(self, request, pk=None):
         return self._act(services.check_in, request.user)
 
+    @action(detail=True, methods=["post"], url_path="no-show")
+    def no_show(self, request, pk=None):
+        return self._act(services.mark_no_show, request.user, str(request.data.get("note", ""))[:200])
+
     @action(detail=True, methods=["post"])
     def standin(self, request, pk=None):
         if request.user.role == Role.CLIENT:

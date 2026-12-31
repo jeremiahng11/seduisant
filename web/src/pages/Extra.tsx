@@ -473,12 +473,14 @@ export function DataImport() {
           Choose all your files at once (up to 20 files, 150 MB); they're put in the right order for you and imported together.
           Use the old system's reports exactly as exported, CSV or Excel:
           <ul style={{ margin: "6px 0" }}>
-            <li><b>Clients and balances:</b> Customer Listing, Pending Service Redemption, Service Owed to Customer, Credit Voucher Balance, Product Owed to Customer (or Customer Creation for one outlet)</li>
+            <li><b>Clients and balances:</b> Customer Listing, Pending Service Redemption, Service Owed to Customer, Credit Voucher Balance, Cash Wallet Balance, Product Owed to Customer (or Customer Creation for one outlet)</li>
             <li><b>Menu and products:</b> Service Listing, Inventory Listing, Promo Listing, Inventory Listing Excel with MIN / NORMAL / MAXIMUM PRICE columns (updates product prices), Service Listing Excel with MIN PRICE / PRICE (show in system) / SERVICE POINTS (updates treatment prices and points)</li>
             <li><b>History</b> (shown on each client, read-only): Sales Detailed, Payment Detailed, Customer Redemption, Service Activity by Customer, Appointments Detailed, Customer Manual Transactions, Cross Outlet Service Redemption, Customer Cross Outlet Invoicing, Customer Statement Of Account</li>
             <li><b>Staff:</b> the staff template (<a href="#" onClick={(e) => { e.preventDefault(); download("/imports/staff-template", "Seduisant_Staff_Template.xlsx").catch(setErr); }}>download it here</a>)</li>
           </ul>
           Clients are matched by membership number, so you can import again later with newer reports: nothing is duplicated.
+          <br /><b>Updating with newer reports:</b> history, Customer Creation, Credit Voucher and Cash Wallet reports can cover just a date range (for example the last two weeks); only those dates and clients are updated and everything older is kept.
+          Treatment and product balances (Service Value Owed, Product Owed, Pending Redemption) must be exported <b>from beginning</b>, because a date range leaves out sessions used from older packages.
           A big import takes a few minutes; keep this page open.
         </div>
         <div className="row" style={{ gap: 8, marginTop: 12 }}>
