@@ -557,13 +557,28 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         c = self.get_object()
         d = request.data
         staff = StaffProfile.objects.filter(pk=d.get("credit_staff")).first() if d.get("credit_staff") else None
+        credits = []
+        for cr in (d.get("credits") or []):
+            sp = StaffProfile.objects.filter(pk=cr.get("staff_id")).first()
+            try:
+                share = Decimal(str(cr.get("share")))
+            except Exception:
+                share = Decimal("0")
+            if sp is None or share <= 0:
+                raise BusinessError("bad_credit", "Choose a staff member and a share above 0% for each person")
+            credits.append((sp, share))
+        if credits:
+            if len({sp.pk for sp, _ in credits}) != len(credits) or len(credits) > 3:
+                raise BusinessError("bad_credit", "Up to 3 different staff can share the credit")
+            if sum((sh for _, sh in credits), Decimal("0")) != Decimal("100"):
+                raise BusinessError("bad_credit", "The shares must add up to 100%")
         inv, bal, unlocked = balance_payments.record(c, d.get("amount"), str(d.get("method") or "CARD").upper(),
                                                      request.user, balance_id=d.get("balance") or None,
                                                      also_general=str(d.get("also_general")).lower() in ("1", "true"),
                                                      credit_staff=staff, ref=d.get("ref", ""),
                                                      details={k: d.get(k) for k in ("payment_type", "card_type", "bank", "bank_name",
                                                                                      "approval_code", "remarks", "ref") if d.get(k)},
-                                                     items=d.get("payments") or None)
+                                                     items=d.get("payments") or None, credits=credits or None)
         c.refresh_from_db()
         return Response({"invoice": inv.code, "invoice_id": inv.pk, "unlocked": unlocked,
                          "outstanding": str(c.outstanding),

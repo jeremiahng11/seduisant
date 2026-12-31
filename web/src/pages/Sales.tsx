@@ -1097,7 +1097,8 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
   const [also, setAlso] = useState(!!balance && Number(client.outstanding) > 0);
   const herId = client.consultant || client.consultant_match?.id || "";
   const herName = client.consultant ? client.consultant_name : client.consultant_match?.name;
-  const [credit, setCredit] = useState<string>(String(herId));
+  // sales credit: her consultant by default; can be split between up to 3 staff (e.g. 60% / 40%)
+  const [credits, setCredits] = useState<any[]>(herId ? [{ staff: String(herId), share: "100" }] : []);
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<any>(null);
@@ -1105,16 +1106,16 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
   // her consultant is credited by default — even one from another outlet, or one named only in the old system
   const consultantName = client.consultant_name || client.legacy_consultant || "";
   useEffect(() => {
-    if (credit || herId || !consultantName || !staff.length) return;
+    if (credits.length || herId || !consultantName || !staff.length) return;
     const n = consultantName.trim().toLowerCase();
     const hit = staff.find((x: any) => (x.name || "").trim().toLowerCase() === n);
-    if (hit) setCredit(String(hit.id));
+    if (hit) setCredits([{ staff: String(hit.id), share: "100" }]);
   }, [staff.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const go = async () => {
     setErr(null); setBusy(true);
     try {
       setDone(await api(`/clients/${client.id}/balance-payment`, { body: { ...(split ? { payments: toBody(payLines) } : toBody([{ ...payLines[0], amount }])[0]), balance: balance?.id || undefined,
-        also_general: also, credit_staff: credit || undefined } }));
+        also_general: also, credits: credits.filter((c) => c.staff).map((c) => ({ staff_id: Number(c.staff), share: Number(c.share) })) } }));
     } catch (e) { setErr(e); } finally { setBusy(false); }
   };
   return (
@@ -1133,15 +1134,13 @@ function BalancePayment({ client, balance, onClose }: { client: any; balance: an
         <PaymentLines lines={payLines} onChange={(l) => { setPayLines(l); if (split && l.length === 1) { setSplit(false); setAmount(l[0].amount); } }} balance={owed} split={split} hideAmount={!split} />
         {!split && <button type="button" className="btn ghost sm" style={{ alignSelf: "flex-start" }} onClick={() => {
           setPayLines([{ ...payLines[0], amount: typed }, newLine(types)]); setSplit(true); }}>+ Split into several payments (e.g. part cash, part card)</button>}
-        <Field label="Credit commission to (optional)"><select className="input" value={credit} onChange={(e) => setCredit(e.target.value)}>
-          <option value="">Nobody</option>
-          {herId && !staff.some((x: any) => String(x.id) === String(herId)) && <option value={herId}>{herName || "Her consultant"} — her consultant</option>}
-          {staff.map((x: any) => <option key={x.id} value={x.id}>{x.name}{String(x.id) === String(herId) || (!herId && (x.name || "").trim().toLowerCase() === consultantName.trim().toLowerCase()) ? " — her consultant" : ""}</option>)}</select></Field>
+        <CreditSplit l={{ credits }} client={client} amount={Number(amount) || 0} onChange={setCredits} title="SALES CREDIT (COMMISSION) · OPTIONAL"
+          staff={herId && !staff.some((x: any) => String(x.id) === String(herId)) ? [...staff, { id: herId, name: `${herName || "Her consultant"} — her consultant` }] : staff} />
         {balance && Number(client.outstanding) > 0 && <label className="row small"><input type="checkbox" checked={also} onChange={(e) => setAlso(e.target.checked)} />
           Also take it off her previous-system balance ({rm(client.outstanding)}) — tick if that balance includes this package</label>}
         <ErrorText error={err} />
         {Number(amount) > 0 && payProblem && !payProblem.endsWith("enter the amount") && <span className="small" style={{ color: "#A4452C" }}>{payProblem}</span>}
-        <button className="btn p" disabled={busy || !(Number(amount) > 0) || Number(amount) > owed || (!!payProblem && !payProblem.endsWith("enter the amount"))} onClick={go}>
+        <button className="btn p" disabled={busy || !(Number(amount) > 0) || Number(amount) > owed || (!!payProblem && !payProblem.endsWith("enter the amount")) || (credits.length > 0 && !!creditProblem({ credits }))} onClick={go}>
           {!(Number(amount) > 0) ? "Enter the amount she is paying" : Number(amount) > owed ? `More than she owes (${rm(owed)})` : Number(amount) < owed ? `Record ${rm(amount)} (balance ${rm(owed - Number(amount))})` : `Record ${rm(amount)} — paid in full`}</button>
       </div>}
     </Modal>

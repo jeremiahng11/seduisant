@@ -195,3 +195,24 @@ def test_upcoming_board_can_show_a_year_ahead(api, frontdesk, cindy, tess, jb, s
                                for x in b.data["rows"]}
     bad = api(frontdesk).get("/api/appointments/board", {"from": today.isoformat(), "to": (today + timedelta(days=400)).isoformat()})
     assert bad.status_code == 400
+
+
+def test_previous_balance_payment_split_between_staff(api, frontdesk, tess, cindy, wendy):
+    from sales.models import Invoice, LineCredit
+    c = tess.client
+    Client.objects.filter(pk=c.pk).update(outstanding=D("2100"))
+    body = {"amount": "1000", "method": "CASH",
+            "credits": [{"staff_id": cindy.staff_profile.pk, "share": 60}, {"staff_id": wendy.staff_profile.pk, "share": 40}]}
+    r = api(frontdesk).post(f"/api/clients/{c.pk}/balance-payment", body, format="json")
+    assert r.status_code == 201, r.data
+    inv = Invoice.objects.get(pk=r.data["invoice_id"])
+    got = sorted((lc.staff_id, lc.share) for lc in LineCredit.objects.filter(line__invoice=inv))
+    assert got == sorted([(cindy.staff_profile.pk, D("60")), (wendy.staff_profile.pk, D("40"))])
+    assert D(r.data["outstanding"]) == D("1100")
+    bad = {**body, "credits": [{"staff_id": cindy.staff_profile.pk, "share": 60}, {"staff_id": wendy.staff_profile.pk, "share": 30}]}
+    r = api(frontdesk).post(f"/api/clients/{c.pk}/balance-payment", bad, format="json")
+    assert r.status_code == 400 and r.data["code"] == "bad_credit"
+    # one person (old way) still works
+    r = api(frontdesk).post(f"/api/clients/{c.pk}/balance-payment", {"amount": "100", "method": "CASH",
+                                                                     "credit_staff": cindy.staff_profile.pk}, format="json")
+    assert r.status_code == 201

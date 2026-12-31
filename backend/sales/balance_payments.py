@@ -18,7 +18,7 @@ METHODS = ("CARD", "CASH", "DUITNOW", "EWALLET", "FPX", "WALLET")
 
 @transaction.atomic
 def record(client, amount, method, by, *, balance_id=None, also_general=False, credit_staff=None, ref="", details=None,
-           items=None):
+           items=None, credits=None):
     """`items` pays it several ways at once (part cash, part card): [{payment_type, amount, card_type, bank, ...}]."""
     from sales import payment_types
     client = Client.objects.select_for_update().get(pk=client.pk)
@@ -52,8 +52,10 @@ def record(client, amount, method, by, *, balance_id=None, also_general=False, c
                                       min_price=amount, max_price=amount, description=what[:200],
                                       package=bal.package if bal and bal.package_id else None,
                                       service=bal.service if bal and not bal.package_id else None, balance=bal)
-    if credit_staff is not None:
-        LineCredit.objects.create(line=line, staff=credit_staff, share=Decimal("100"))
+    # who gets the sales credit: one person (100%) or a split, e.g. beautician 60% + consultant 40%
+    split = credits if credits else ([(credit_staff, Decimal("100"))] if credit_staff is not None else [])
+    for sp, share in split:
+        LineCredit.objects.create(line=line, staff=sp, share=share)
     for a, f in parsed:
         Payment.objects.create(invoice=inv, amount=a, **f)
     before = {"outstanding": str(client.outstanding)}
@@ -79,7 +81,7 @@ def record(client, amount, method, by, *, balance_id=None, also_general=False, c
     audit.log("client.balance_payment", actor=by, outlet=outlet, entity="Client", entity_id=client.pk, before=before,
               after={"invoice": inv.code, "amount": str(amount), "method": method, "package": bal.pk if bal else None,
                      "outstanding": str(client.outstanding), "package_owing": str(bal.client_owing) if bal else None,
-                     "sessions_unlocked": unlocked, "credited_to": getattr(credit_staff, "pk", None)})
+                     "sessions_unlocked": unlocked, "credited_to": [{"staff": sp.pk, "share": str(sh)} for sp, sh in split]})
     from core.notify import notify
     notify(client.user, "invoice", "Payment received",
            f"{currency.fmt(amount)} · {what}. Receipt {inv.code}." + (f" {unlocked} session(s) unlocked." if unlocked else ""),
