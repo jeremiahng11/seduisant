@@ -104,3 +104,25 @@ def test_beautician_pending(outlet_pay, api, frontdesk, cindy, tess, jb, svc):
     r = api(frontdesk).post("/api/invoices", body, format="json")
     assert r.status_code == 201, r.data
     assert Appointment.objects.get(pk=r.data["appointment"]).therapist_id is None
+
+
+def test_book_several_treatments_in_one_visit(outlet_pay, api, frontdesk, cindy, tess, jb, svc):
+    from people.models import PackageBalance
+    from bookings.models import Appointment
+    a, b = svc["FC-024"], svc["FC-001"]
+    bal = PackageBalance.objects.create(client=tess.client, service=a, sessions_total=3, sessions_left=3)
+    r = api(frontdesk).post("/api/appointments", {"client": tess.client.pk, "outlet": jb.pk, "therapist": cindy.staff_profile.pk,
+                                                  "start": _at(4, 10, 0), "end": _at(4, 12, 0),
+                                                  "items": [{"service_id": a.pk, "package_balance_id": bal.pk},
+                                                            {"service_id": a.pk, "package_balance_id": bal.pk},
+                                                            {"service_id": b.pk}]}, format="json")
+    assert r.status_code == 201, r.data
+    appt = Appointment.objects.get(pk=r.data["id"])
+    assert appt.items.count() == 3 and appt.items.filter(package_balance=bal).count() == 2
+    # slots for the whole visit's length
+    from datetime import timedelta
+    from django.utils import timezone
+    day = (timezone.localdate() + timedelta(days=5)).isoformat()
+    one = api(frontdesk).get("/api/availability", {"outlet": jb.pk, "service": a.pk, "date": day}).data["slots"]
+    many = api(frontdesk).get("/api/availability", {"outlet": jb.pk, "service": a.pk, "date": day, "minutes": 300}).data["slots"]
+    assert len(many) <= len(one)

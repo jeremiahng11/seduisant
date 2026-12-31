@@ -239,8 +239,9 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
   const [q, setQ] = useState("");
   const [client, setClient] = useState<any>(null);
   const [mode, setMode] = useState<"time" | "slot">("time");
-  const [service, setService] = useState("");
-  const [balance, setBalance] = useState("");
+  // several treatments in one visit; each can use a package session she owns
+  const [picks, setPicks] = useState<{ service: string; balance: string }[]>([]);
+  const service = picks[0]?.service || "";
   const [day, setDay] = useState(() => prefill?.date || (() => { const d = new Date(); d.setDate(d.getDate() + 1); return isoDate(d); })());
   const [from, setFrom] = useState(prefill?.from || "10:00");
   const [to, setTo] = useState(prefill?.to || "11:00");
@@ -252,32 +253,41 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
   const { data: services = [] } = useQuery({ queryKey: ["services", outlet], queryFn: () => list(`/services?outlet=${outlet}&limit=500`) });
   const { data: pkgs = [] } = useQuery({ queryKey: ["pkgs", client?.id], enabled: !!client, queryFn: () => api(`/clients/${client.id}/packages`) });
   const { data: av } = useQuery({
-    queryKey: ["avail", outlet, service, day], enabled: mode === "slot" && !!service && !!day,
-    queryFn: () => api(`/availability?outlet=${outlet}&service=${service}&date=${day}`),
+    queryKey: ["avail", outlet, service, day, picks.length], enabled: mode === "slot" && !!service && !!day,
+    queryFn: () => api(`/availability?outlet=${outlet}&service=${service}&date=${day}&minutes=${totalMin}`),
   });
   const sameDay = day === isoDate(new Date());
-  const usable = useMemo(() => pkgs.filter((p: any) => String(p.service) === service && (p.sessions_free ?? p.sessions_left) > 0), [pkgs, service]);
+  const usableFor = (sid: string) => pkgs.filter((p: any) => String(p.service) === sid && (p.sessions_free ?? p.sessions_left) > 0);
+  const takenFrom = (bid: string) => picks.filter((x) => x.balance === bid).length;
+  const durOf = (sid: string) => Number(services.find((s: any) => String(s.id) === sid)?.duration_min
+    || pkgs.find((p: any) => String(p.service) === sid)?.duration_min || 60);
+  const totalMin = picks.reduce((a, x) => a + durOf(x.service), 0);
   // Treatments she has already bought, with sessions still to book: shown first, like the old system's "Purchased services".
   const owned = useMemo(() => pkgs.filter((p: any) => p.sessions_left + p.sessions_locked > 0)
     .sort((a: any, b: any) => (b.sessions_free > 0 ? 1 : 0) - (a.sessions_free > 0 ? 1 : 0)), [pkgs]);
   const [ownedQ, setOwnedQ] = useState("");
-  const pickOwned = (p: any) => {
-    setService(String(p.service)); setBalance(String(p.id)); setSlot(null);
-    if (p.duration_min && mode === "time" && !prefill?.to) setTo(addMin(from, p.duration_min));
+  const fitTo = (list: { service: string }[]) => {
+    const m = list.reduce((a, x) => a + durOf(x.service), 0);
+    if (m && mode === "time" && !prefill?.to) setTo(addMin(from, m));
+  };
+  const setList = (list: { service: string; balance: string }[]) => { setPicks(list); setSlot(null); fitTo(list); };
+  const pickOwned = (p: any) => {    // tap again to take it off; tap twice-booked rows to add another session
+    const free = (p.sessions_free ?? p.sessions_left) - takenFrom(String(p.id));
+    if (free > 0) setList([...picks, { service: String(p.service), balance: String(p.id) }]);
+  };
+  const addService = (v: string) => {
+    if (!v) return;
+    const bal = usableFor(v).find((b: any) => (b.sessions_free ?? b.sessions_left) - takenFrom(String(b.id)) > 0);
+    setList([...picks, { service: v, balance: bal ? String(bal.id) : "" }]);
   };
   const svc = services.find((s: any) => String(s.id) === service);
-  const pickService = (v: string) => {
-    setService(v); setSlot(null); setBalance("");
-    const d = services.find((s: any) => String(s.id) === v)?.duration_min;
-    if (d && mode === "time" && !prefill?.to) setTo(addMin(from, d));
-  };
   const iso = (t: string) => new Date(`${day}T${t}:00`).toISOString();
   const badRange = mode === "time" && to <= from;
-  const ready = !!client && !!therapist && (mode === "time" ? !badRange : !!slot && !!service);
+  const ready = !!client && !!therapist && (mode === "time" ? !badRange : !!slot && picks.length > 0);
   const th = therapist === "pending" ? null : Number(therapist);
   const submit = async () => {
     setErr(null);
-    const items = service ? [{ service_id: Number(service), ...(balance ? { package_balance_id: Number(balance) } : {}) }] : [];
+    const items = picks.map((x) => ({ service_id: Number(x.service), ...(x.balance ? { package_balance_id: Number(x.balance) } : {}) }));
     const body = mode === "time"
       ? { client: client.id, outlet: Number(outlet), therapist: th, start: iso(from), end: iso(to), items, notes }
       : { client: client.id, outlet: Number(outlet), therapist: th, start: slot.start, items, notes };
@@ -307,40 +317,49 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
           <div style={{ maxHeight: 260, overflow: "auto" }}>
             <table className="table small"><thead><tr><th>Bought</th><th>Treatment</th><th>Expiry</th><th style={{ textAlign: "right" }}>Can book</th><th style={{ textAlign: "right" }}>Booked</th><th style={{ textAlign: "right" }}>Used</th></tr></thead>
               <tbody>{owned.filter((p: any) => !ownedQ || `${p.service_name} ${p.service_code} ${p.package_name} ${p.reference}`.toLowerCase().includes(ownedQ.toLowerCase())).map((p: any) => {
-                const free = p.sessions_free ?? p.sessions_left, on = balance === String(p.id);
+                const n = takenFrom(String(p.id)), free = (p.sessions_free ?? p.sessions_left) - n, on = n > 0;
                 const used = Math.max(p.sessions_total - p.sessions_left - p.sessions_locked, 0);
                 return (
                   <tr key={p.id} onClick={() => free > 0 && pickOwned(p)} style={{ cursor: free > 0 ? "pointer" : "default", background: on ? "var(--blush)" : undefined, opacity: free > 0 ? 1 : 0.55 }}>
                     <td>{p.bought ? new Date(p.bought).toLocaleDateString(LOC, { day: "2-digit", month: "short", year: "numeric" }) : "—"}<div className="muted">{p.reference}</div></td>
                     <td><b>{p.service_name}</b><div className="muted">{[p.service_code, p.category, p.package_name || p.note].filter(Boolean).join(" · ")}</div></td>
                     <td>{p.expires || "No expiry"}</td>
-                    <td style={{ textAlign: "right" }}><b>{free}</b>{p.sessions_locked > 0 && <div className="muted">+{p.sessions_locked} locked</div>}</td>
+                    <td style={{ textAlign: "right" }}><b>{free}</b>{n > 0 && <div style={{ color: "var(--accent, #8B5A2B)" }}>+{n} now</div>}{p.sessions_locked > 0 && <div className="muted">+{p.sessions_locked} locked</div>}</td>
                     <td style={{ textAlign: "right" }}>{p.sessions_booked || 0}</td>
                     <td style={{ textAlign: "right" }}>{used}</td>
                   </tr>);
               })}</tbody></table>
           </div>
-          <div className="small muted" style={{ marginTop: 4 }}>Tap one to book a session from it. A session is only used up when the treatment is done and confirmed. Locked sessions unlock as she pays.</div>
+          <div className="small muted" style={{ marginTop: 4 }}>Tap to add a session from it to this booking (tap more rows to book several treatments together). A session is only used up when the treatment is done and confirmed. Locked sessions unlock as she pays.</div>
         </div>
       )}
-      <Field label={mode === "time" ? (client && owned.length ? "Treatment (or pick one above)" : "Treatment (optional)") : "Treatment"}>
-        <select className="input" value={service} onChange={(e) => pickService(e.target.value)}>
-          <option value="">{mode === "time" ? "Decide later (e.g. first trial) — choose at the outlet" : "Choose…"}</option>
-          {services.map((s: any) => <option key={s.id} value={s.id}>{s.name} · {s.duration_min} min{s.normal_price ? ` · ${rm(s.normal_price)}` : ""}</option>)}
+      {picks.length > 0 && <div className="card col" style={{ padding: 10, gap: 8 }}>
+        <b className="small">Treatments in this booking ({picks.length}) · about {totalMin} min</b>
+        {picks.map((x, i) => {
+          const sv = services.find((s: any) => String(s.id) === x.service) || {};
+          const owns = usableFor(x.service);
+          return (
+            <div key={i} className="row" style={{ gap: 8, alignItems: "center" }}>
+              <div className="grow small"><b>{sv.name || pkgs.find((p: any) => String(p.service) === x.service)?.service_name}</b> <span className="muted">· {durOf(x.service)} min</span>
+                {owns.length > 0 ? <select className="input" style={{ marginTop: 4 }} value={x.balance} onChange={(e) => setList(picks.map((y, j) => (j === i ? { ...y, balance: e.target.value } : y)))}>
+                  <option value="">New purchase{sv.normal_price ? ` (${rm(sv.normal_price)})` : ""}</option>
+                  {owns.map((p: any) => { const left = (p.sessions_free ?? p.sessions_left) - takenFrom(String(p.id)) + (x.balance === String(p.id) ? 1 : 0);
+                    return <option key={p.id} value={p.id} disabled={left < 1}>Package session · {left} to book{p.reference ? ` · ${p.reference}` : ""}</option>; })}
+                </select> : <div className="muted">New purchase{sv.normal_price ? ` · ${rm(sv.normal_price)}` : ""} · pay at the outlet</div>}</div>
+              <button className="btn sm" aria-label="Remove" onClick={() => setList(picks.filter((_, j) => j !== i))}>✕</button>
+            </div>);
+        })}
+      </div>}
+      <Field label={picks.length ? "Add another treatment" : mode === "time" ? (client && owned.length ? "Treatment (or pick from above)" : "Treatment (optional)") : "Treatment"}>
+        <select className="input" value="" onChange={(e) => addService(e.target.value)}>
+          <option value="">{picks.length ? "Add a treatment…" : mode === "time" ? "Decide later (e.g. first trial) — choose at the outlet" : "Choose…"}</option>
+          {services.filter((s: any) => !s.is_deposit).map((s: any) => <option key={s.id} value={s.id}>{s.name} · {s.duration_min} min{s.normal_price ? ` · ${rm(s.normal_price)}` : ""}</option>)}
         </select>
       </Field>
-      {usable.length > 0 && (
-        <Field label="Use package session">
-          <select className="input" value={balance} onChange={(e) => setBalance(e.target.value)}>
-            <option value="">No — new purchase {svc?.normal_price && `(${rm(svc.normal_price)})`}</option>
-            {usable.map((p: any) => <option key={p.id} value={p.id}>{p.service_name} · {p.sessions_free ?? p.sessions_left} to book of {p.sessions_total}{p.reference ? ` · ${p.reference}` : ""}</option>)}
-          </select>
-        </Field>
-      )}
       <Field label="Date"><input type="date" className="input" value={day} min={isoDate(new Date())} onChange={(e) => { setDay(e.target.value); setSlot(null); }} /></Field>
       {mode === "time" ? <>
         <div className="grid g2">
-          <Field label="From"><select className="input" value={from} onChange={(e) => { const d = Number(svc?.duration_min) || 60; setFrom(e.target.value); if (to <= e.target.value) setTo(addMin(e.target.value, d)); }}>{TIMES.slice(0, -1).map((t) => <option key={t}>{t}</option>)}</select></Field>
+          <Field label="From"><select className="input" value={from} onChange={(e) => { const d = totalMin || Number(svc?.duration_min) || 60; setFrom(e.target.value); if (to <= e.target.value || (picks.length && !prefill?.to)) setTo(addMin(e.target.value, d)); }}>{TIMES.slice(0, -1).map((t) => <option key={t}>{t}</option>)}</select></Field>
           <Field label="To"><select className="input" value={to} onChange={(e) => setTo(e.target.value)}>{TIMES.filter((t) => t > from).map((t) => <option key={t}>{t}</option>)}</select></Field>
         </div>
         <Field label="Beautician"><select className="input" value={therapist} onChange={(e) => setTherapist(e.target.value)}>
@@ -367,7 +386,7 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
       {mode === "time" && !service && <div className="note small">Booked as <b>treatment to be decided</b>. The time is held for her; add the treatment later with <b>Add treatment &amp; invoice</b> on the booking.</div>}
       <ErrorText error={err} />
       <button className="btn p" style={{ justifyContent: "center", marginTop: "auto" }} disabled={!ready} onClick={submit}>
-        {!service ? `Book ${from}–${to}` : balance ? "Book with package session" : mode === "time" ? `Book ${from}–${to} · pay at the outlet` : "Book · pay at the outlet"}
+        {!picks.length ? `Book ${from}–${to}` : picks.every((x) => x.balance) ? `Book ${picks.length > 1 ? `${picks.length} treatments ` : ""}with package session${picks.length > 1 ? "s" : ""}` : mode === "time" ? `Book ${from}–${to}${picks.length > 1 ? ` · ${picks.length} treatments` : ""} · pay at the outlet` : "Book · pay at the outlet"}
       </button>
     </Drawer>
   );
