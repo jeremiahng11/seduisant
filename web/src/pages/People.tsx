@@ -389,28 +389,60 @@ const ls = { get: (k: string) => { try { return localStorage.getItem(k) || ""; }
 
 /* Public clock-in display (/clock-display): no account signed in. Unlocked with the password HQ sets in Settings,
    then the outlet is chosen once; the tablet remembers both until HQ changes the password. */
+// A copy of the unlock is also kept in the page address (#…), so the display stays unlocked even if the tablet's
+// browser clears its saved data (iPad Safari does this for sites nobody taps for 7 days) and can be bookmarked.
+const hashGet = (k: string) => new URLSearchParams(location.hash.slice(1)).get(k) || "";
+const hashSave = (t: string, o: string) => {
+  const h = new URLSearchParams();
+  if (t) h.set("k", t);
+  if (t && o) h.set("o", o);
+  try { history.replaceState(null, "", location.pathname + (t ? `#${h}` : "")); } catch { /* */ }
+};
+
 export function ClockDisplay() {
-  const [token, setToken] = useState(() => ls.get(CD_TOKEN));
-  const [outlet, setOutlet] = useState(() => ls.get(CD_OUTLET));
+  const [token, setTokenState] = useState(() => ls.get(CD_TOKEN) || hashGet("k"));
+  const [outlet, setOutletState] = useState(() => ls.get(CD_OUTLET) || hashGet("o"));
+  const setToken = (t: string) => { ls.set(CD_TOKEN, t); setTokenState(t); };
+  const setOutlet = (o: string) => { ls.set(CD_OUTLET, o); setOutletState(o); };
+  useEffect(() => { hashSave(token, outlet); if (token) ls.set(CD_TOKEN, token); if (outlet) ls.set(CD_OUTLET, outlet); }, [token, outlet]);
+  // a tablet left on for weeks: reload quietly once a day at 4am (stays unlocked) to pick up updates and stay snappy
+  useEffect(() => {
+    const opened = Date.now();
+    const t = setInterval(() => { if (new Date().getHours() === 4 && Date.now() - opened > 20 * 3600 * 1000 && navigator.onLine) location.reload(); }, 10 * 60 * 1000);
+    return () => clearInterval(t);
+  }, []);
+  // keep the screen on while the code is showing (where the browser allows it)
+  useEffect(() => {
+    let lock: any = null;
+    const grab = async () => { try { if (document.visibilityState === "visible" && (navigator as any).wakeLock) lock = await (navigator as any).wakeLock.request("screen"); } catch { /* */ } };
+    grab();
+    document.addEventListener("visibilitychange", grab);
+    return () => { document.removeEventListener("visibilitychange", grab); try { lock?.release(); } catch { /* */ } };
+  }, []);
   const [outlets, setOutlets] = useState<any[]>([]);
   const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const lock = (msg = "") => { ls.set(CD_TOKEN, ""); setToken(""); setErr(msg); };
+  const lock = (msg = "") => { setToken(""); setErr(msg); };
   useEffect(() => {
     if (!token || outlet) return;
-    publicApi("/clock-display/outlets", { headers: { "X-Clock-Display": token } }).then(setOutlets).catch((e: any) => e?.status === 401 ? lock(e.message) : setErr(e?.message || ""));
+    publicApi("/clock-display/outlets", { headers: { "X-Clock-Display": token } }).then(setOutlets).catch((e: any) => e?.code === "display_locked" ? lock(e.message) : setErr(e?.message || ""));
   }, [token, outlet]); // eslint-disable-line react-hooks/exhaustive-deps
   const load = useMemo(() => (token && outlet ? async () => {
-    try { return await publicApi(`/clock-display/qr?outlet=${outlet}`, { headers: { "X-Clock-Display": token } }); }
-    catch (e: any) { if (e?.status === 401) lock(e.message); if (e?.code === "outlet_required") { ls.set(CD_OUTLET, ""); setOutlet(""); } throw e; }
+    try {
+      const r = await publicApi(`/clock-display/qr?outlet=${outlet}`, { headers: { "X-Clock-Display": token } });
+      if (r.display_token) { ls.set(CD_TOKEN, r.display_token); hashSave(r.display_token, outlet); }   // renews itself; no re-render needed
+      return r;
+    }
+    // only HQ changing / switching off the password locks it; a lost connection or a server update just retries
+    catch (e: any) { if (e?.code === "display_locked") lock(e.message); if (e?.code === "outlet_required") setOutlet(""); throw e; }
   } : null), [token, outlet]); // eslint-disable-line react-hooks/exhaustive-deps
   const unlock = async () => {
     setBusy(true); setErr("");
-    try { const r = await publicApi("/clock-display/unlock", { body: { password: pw } }); ls.set(CD_TOKEN, r.token); setToken(r.token); setOutlets(r.outlets); setPw(""); }
+    try { const r = await publicApi("/clock-display/unlock", { body: { password: pw } }); setToken(r.token); setOutlets(r.outlets); setPw(""); }
     catch (e: any) { setErr(e?.message || "Couldn't unlock"); } finally { setBusy(false); }
   };
-  const pick = (id: string) => { ls.set(CD_OUTLET, id); setOutlet(id); };
+  const pick = (id: string) => setOutlet(id);
   const card: any = { background: "rgba(255,255,255,.08)", borderRadius: 28, padding: 32, textAlign: "left", display: "flex", flexDirection: "column", gap: 12, minWidth: 320 };
   if (!token) return <KioskFace load={null} side={null} footer={
     <div style={card}><b style={{ fontSize: 20 }}>Clock-in display</b><span style={{ color: "#C9CFD3" }}>Enter the display password (set by HQ in Settings).</span>
@@ -422,7 +454,7 @@ export function ClockDisplay() {
     <div style={card}><b style={{ fontSize: 20 }}>Which outlet is this display at?</b>
       {outlets.map((o: any) => <button key={o.id} onClick={() => pick(String(o.id))} style={{ padding: "12px 14px", borderRadius: 12, border: "none", fontSize: 17, textAlign: "left", background: "#fff", color: "#2B3238", cursor: "pointer" }}>{o.name}</button>)}
       {!outlets.length && <span style={{ color: "#C9CFD3" }}>{err || "Loading outlets…"}</span>}</div>} />;
-  return <KioskFace load={load} footer={<button onClick={() => { ls.set(CD_OUTLET, ""); setOutlet(""); lock(); }}
+  return <KioskFace load={load} footer={<button onClick={() => { setOutlet(""); lock(); }}
     style={{ marginTop: 28, background: "none", border: "none", color: "#8E979D", fontSize: 13, cursor: "pointer", textDecoration: "underline" }}>Change outlet (needs the password)</button>} />;
 }
 
