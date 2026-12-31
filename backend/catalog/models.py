@@ -154,7 +154,7 @@ class ProductSet(models.Model):
     @property
     def worth(self):
         """What the products would cost bought one by one (at their maximum price)."""
-        return sum((i.product.max_price * i.qty for i in self.items.all()), Decimal("0"))
+        return sum(((i.product.normal_price or i.product.max_price) * i.qty for i in self.items.all()), Decimal("0"))
 
 
 class ProductSetItem(models.Model):

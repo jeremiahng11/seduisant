@@ -193,3 +193,40 @@ def test_lines_show_usual_price_and_discount(api, frontdesk, jb, svc, limit45):
     assert D(l["usual_price"]) == up and D(l["discount_total"]) == up - D(l["unit_price"])
     l = _inv(api(frontdesk), jb, "SERVICE", s.pk).data["lines"][0]
     assert D(l["usual_price"]) == s.max_price and D(l["discount_total"]) == 0
+
+
+def test_product_listed_price_is_its_normal_price(db):
+    """Products: discounts and mark-ups work from the normal price (treatments and packages: the maximum price)."""
+    from catalog.models import Product
+    from sales.services import listed_price, _discounted_price, _markup_price
+    from core.errors import BusinessError
+    p = Product.objects.create(sku="P-NORM", name="Serum", min_price=D("50"), normal_price=D("100"), max_price=D("150"))
+    assert listed_price(p) == D("100")
+    price, pct, _ = _discounted_price("PRODUCT", p, {"discount_percent": "0"}, None)
+    assert price == D("100.00") and pct == 0          # not the RM 150 maximum
+    assert _markup_price(p, {"markup_price": "120"}) == D("120.00")
+    with pytest.raises(BusinessError):
+        _markup_price(p, {"markup_price": "99"})
+
+
+def test_foc_items_go_on_the_invoice_at_rm0(api, frontdesk, jb, svc):
+    """FOC (RM 0) items: allowed on an invoice; an invoice of only FOC items is complete with nothing to pay."""
+    from catalog.models import Service
+    base = svc["FC-024"]
+    foc = Service.objects.create(sku="FC-024-F", name="7D MMFU TREATMENT (FOC)", category=base.category, duration_min=60,
+                                 min_price=D("0"), normal_price=D("0"), max_price=D("0"))
+    foc.outlets.set(base.outlets.all())
+    r = _inv(api(frontdesk), jb, "SERVICE", foc.pk)
+    assert r.status_code == 201, r.data
+    inv = Invoice.objects.get(pk=r.data["id"])
+    assert inv.total == 0 and inv.status == Invoice.Status.PAID and inv.payment_method == "FOC"
+    both = api(frontdesk).post("/api/invoices", {"outlet": jb.pk, "lines": [
+        {"item_type": "SERVICE", "item_id": foc.pk, "qty": 1}, {"item_type": "SERVICE", "item_id": base.pk, "qty": 1}]}, format="json")
+    assert both.status_code == 201, both.data
+    inv2 = Invoice.objects.get(pk=both.data["id"])
+    assert inv2.status == Invoice.Status.UNPAID and inv2.total == base.max_price
+    # a RM 0 item that isn't FOC still needs its price set
+    plain = Service.objects.create(sku="FC-999", name="No price yet", category=base.category, duration_min=60,
+                                   min_price=D("0"), normal_price=D("0"), max_price=D("0"))
+    plain.outlets.set(base.outlets.all())
+    assert _inv(api(frontdesk), jb, "SERVICE", plain.pk).status_code == 400

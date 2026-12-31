@@ -66,25 +66,40 @@ def _deposit_amount(spec, client):
     return amt
 
 
+def listed_price(item):
+    """The price discounts come off (and the 'Listed price' staff see): a product's normal price; a treatment's or
+    package's maximum price."""
+    if item.__class__.__name__ == "Product" and item.normal_price and item.normal_price > 0:
+        return item.normal_price
+    return item.max_price
+
+
+def is_foc(item):
+    """A free-of-charge item (SKU ending -F or 'FOC' in the name) priced at RM 0: it goes on an invoice at RM 0."""
+    sku, name = (getattr(item, "sku", "") or "").upper(), (getattr(item, "name", "") or "").upper()
+    return (sku.endswith("-F") or "FOC" in name) and listed_price(item) <= 0
+
+
 def _markup_price(item, spec):
     """Selling above the listed price (a mark-up): only ever higher than the price, never lower."""
     try:
         price = Decimal(str(spec["markup_price"])).quantize(disc.CENT)
     except Exception:
         raise BusinessError("bad_markup", "Enter the marked-up price as a number, e.g. 388")
-    if item.max_price <= 0:
-        raise BusinessError("no_price", f"{item.name} has no price yet. Ask HQ to set its maximum price.")
-    if price < item.max_price:
+    lp = listed_price(item)
+    if lp <= 0:
+        raise BusinessError("no_price", f"{item.name} has no price yet. Ask HQ to set its price.")
+    if price < lp:
         raise BusinessError("markup_below_price", f"A mark-up can only raise the price: {item.name} is "
-                            f"{currency.fmt(item.max_price)}, so enter that or more. To lower it, give a discount.",
-                            extra={"price": str(item.max_price)})
+                            f"{currency.fmt(lp)}, so enter that or more. To lower it, give a discount.",
+                            extra={"price": str(lp)})
     return price
 
 
 def _discounted_price(kind, item, spec, by, list_price=None):
     """Price for a staff invoice line: the maximum price (or the marked-up price) less a discount no bigger than the
     allowed limit."""
-    list_price = list_price or item.max_price
+    list_price = list_price or listed_price(item)
     if list_price <= 0:
         raise BusinessError("no_price", f"{item.name} has no price yet. Ask HQ to set its maximum price.")
     raw = spec.get("discount_percent")
@@ -207,12 +222,12 @@ def _set_lines(inv, spec, outlet, channel, group):
     for c in comps:
         if not c.product.outlets.filter(pk=outlet.pk).exists():
             raise BusinessError("not_at_outlet", f"{c.product.name} (in {st.name}) is not sold at {outlet.name}")
-    worth = sum((c.product.max_price * c.qty for c in comps), Decimal("0")) or Decimal(len(comps))
+    worth = sum((listed_price(c.product) * c.qty for c in comps), Decimal("0")) or Decimal(len(comps))
     target = st.price * n
     plan, allocated = [], Decimal("0")
     for c in comps:
         units = c.qty * n
-        weight = (c.product.max_price * c.qty) if worth else Decimal("1")
+        weight = (listed_price(c.product) * c.qty) if worth else Decimal("1")
         unit = (st.price * weight / worth / c.qty).quantize(Decimal("0.01"))
         plan.append([c.product, units, unit])
         allocated += unit * units
@@ -228,8 +243,8 @@ def _set_lines(inv, spec, outlet, channel, group):
     for p, units, unit in plan:
         out.append(InvoiceLine.objects.create(
             invoice=inv, item_type=InvoiceLine.ItemType.PRODUCT, product=p, qty=units, unit_price=unit,
-            min_price=p.min_price, max_price=p.max_price, list_price=p.max_price,
-            discount_percent=max(disc.pct_off(p.max_price, unit), Decimal("0")), product_set=st, set_group=group,
+            min_price=p.min_price, max_price=p.max_price, list_price=listed_price(p),
+            discount_percent=max(disc.pct_off(listed_price(p), unit), Decimal("0")), product_set=st, set_group=group,
             description=f"{st.name} (combo)"[:200], price_status=InvoiceLine.PriceStatus.OK))
     return out
 
@@ -285,6 +300,8 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
             promo = None
         if combo is not None:
             price, status, pct = combo.price, InvoiceLine.PriceStatus.OK, Decimal("0")
+        elif is_foc(item):
+            price, status, pct = Decimal("0"), InvoiceLine.PriceStatus.OK, Decimal("0")    # free of charge
         elif it == "SERVICE" and getattr(item, "is_deposit", False):
             price, status, pct = _deposit_amount(spec, client), InvoiceLine.PriceStatus.OK, Decimal("0")
             spec = {**spec, "qty": 1}
@@ -302,8 +319,8 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
             price = Decimal(str(spec.get("unit_price", item.normal_price)))
             status = check_price(it, item, price, outlet.pk, promo)
             pct = max(disc.pct_off(item.max_price, price), Decimal("0"))
-        marked_from = item.max_price if marked is not None else None
-        listed = marked if marked is not None else item.max_price
+        marked_from = listed_price(item) if marked is not None else None
+        listed = marked if marked is not None else listed_price(item)
         trial_line, trial_amt = None, Decimal("0")
         if spec.get("trial_credit_line_id") and combo is None:
             from sales import trial_credit
@@ -311,7 +328,7 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
         line = InvoiceLine.objects.create(invoice=inv, item_type=it, qty=int(spec.get("qty", 1)), unit_price=price,
                                           trial_credit_from=trial_line, trial_credit=trial_amt,
                                           min_price=item.min_price, max_price=item.max_price, promo_campaign=promo,
-                                          list_price=item.max_price * combo.units if combo else listed,
+                                          list_price=listed_price(item) * combo.units if combo else listed,
                                           marked_up_from=marked_from,
                                           discount_percent=pct, combo=combo, voucher=voucher,
                                           discount_amount=(listed - price) if voucher or spec.get("discount_amount") not in (None, "") else Decimal("0"),
@@ -337,6 +354,8 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
         for u in User.objects.filter(role__in=[Role.OWNER, Role.HQ_ADMIN], is_active=True):
             notify(u, "price_approval", "Price below minimum needs approval", f"{inv.code} at {outlet.name}",
                    invoice=inv.pk)
+    if total == 0 and not needs_approval:
+        inv = settle_free(inv, by)          # only free-of-charge items: nothing to pay
     return inv
 
 
@@ -527,6 +546,32 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
                    f"{currency.fmt(amount)} for {inv.code}. Balance {currency.fmt(inv.total - inv.paid_amount)}.",
                    invoice=inv.pk)
         return inv
+    _finish_paid(inv, by)
+    audit.log("invoice.paid", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
+              after={"code": inv.code, "method": method, "amount": amount, "ref": provider_ref})
+    return inv
+
+
+def settle_free(inv, by):
+    """An invoice of only free-of-charge items (RM 0): nothing to pay, so it is complete straight away — treatments
+    and packages are issued and products leave stock, as on any paid invoice."""
+    from django.db import transaction
+    with transaction.atomic():
+        return _settle_free(inv, by)
+
+
+def _settle_free(inv, by):
+    inv = Invoice.objects.select_for_update().get(pk=inv.pk)
+    if inv.status != Invoice.Status.UNPAID or inv.total != 0:
+        return inv
+    inv.payment_method = "FOC"
+    _finish_paid(inv, by)
+    audit.log("invoice.paid", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
+              after={"code": inv.code, "method": "FOC", "amount": Decimal("0"), "ref": "free of charge, nothing to pay"})
+    return inv
+
+
+def _finish_paid(inv, by):
     inv.status, inv.paid_at = Invoice.Status.PAID, timezone.now()
     inv.save(update_fields=["status", "paid_at", "paid_amount", "payment_method"])
     if inv.appointment_id:
@@ -547,8 +592,6 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
         for line in inv.lines.filter(item_type=InvoiceLine.ItemType.PRODUCT).select_related("product", "combo"):
             stock.move(line.product, inv.outlet, -line.units, stock.K.SALE, by, reference=inv.code, invoice=inv,
                        log=False)
-    audit.log("invoice.paid", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
-              after={"code": inv.code, "method": method, "amount": amount, "ref": provider_ref})
     return inv
 
 

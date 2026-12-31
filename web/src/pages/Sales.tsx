@@ -203,7 +203,9 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const [kind, setKind] = useState<"" | "SERVICE" | "PRODUCT" | "PACKAGE" | "SET">("");
   const enc = encodeURIComponent(iq.trim());
   const search = (path: string, t: string) => ({ queryKey: ["pick", t, enc], enabled: iq.trim().length >= 2 && (!kind || kind === t),
-    queryFn: () => list(`/${path}?is_active=true&limit=25&q=${enc}`).then((r: any[]) => r.map((x) => ({ ...x, t }))) });
+    // a product's listed price is its normal price (treatments and packages: the maximum price)
+    queryFn: () => list(`/${path}?is_active=true&limit=25&q=${enc}`).then((r: any[]) => r.map((x) => ({ ...x, t,
+      ...(t === "PRODUCT" && me?.pricing_rule !== "RANGE" && Number(x.normal_price) > 0 ? { max_price: x.normal_price } : {}) }))) });
   const { data: services = [] } = useQuery(search("services", "SERVICE"));
   const { data: products = [] } = useQuery(search("products", "PRODUCT"));
   const { data: packages = [] } = useQuery(search("packages", "PACKAGE"));
@@ -223,16 +225,19 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const comboOf = (l: any) => (l.combo ? (l.it.combos || []).find((c: any) => String(c.id) === String(l.combo)) : null);
   const combosFor = (it: any) => (it.combos || []).filter((c: any) => !c.outlets?.length || c.outlets.includes(Number(outlet)));
   const isDep = (l: any) => l.it.t === "SERVICE" && !!l.it.is_deposit;
-  const canMark = (l: any) => ["SERVICE", "PACKAGE", "PRODUCT"].includes(l.it.t) && !l.promo && !l.combo && !isDep(l);
+  // free-of-charge items (SKU ending -F or "FOC" in the name) at RM 0: on the invoice at RM 0, nothing to pay for them
+  const isFoc = (l: any) => ["SERVICE", "PACKAGE", "PRODUCT"].includes(l.it.t) && !isDep(l) && !(Number(l.it.max_price) > 0)
+    && (String(l.it.sku || "").toUpperCase().endsWith("-F") || String(l.it.name || "").toUpperCase().includes("FOC"));
+  const canMark = (l: any) => ["SERVICE", "PACKAGE", "PRODUCT"].includes(l.it.t) && !l.promo && !l.combo && !isDep(l) && !isFoc(l);
   const isMark = (l: any) => canMark(l) && !!l.mark;
-  const isDisc = (l: any) => discMode && l.it.t !== "CUSTOM" && l.it.t !== "SET" && !l.promo && !l.combo && !isDep(l);
+  const isDisc = (l: any) => discMode && l.it.t !== "CUSTOM" && l.it.t !== "SET" && !l.promo && !l.combo && !isDep(l) && !isFoc(l);
   const base = (l: any) => (isMark(l) ? Number(l.markPrice || 0) : Number(l.it.max_price));   // discounts come off this
   const badMark = (l: any) => isMark(l) && !(Number(l.markPrice) >= Number(l.it.max_price));
   const capOf = (l: any) => Number(l.it.discount_cap ?? 0);
   // a discount is entered as a %, as ringgit off (RM), as the price the client pays, or with a voucher
   const hasAmt = (l: any) => l.discAmt !== undefined && l.discAmt !== "" && l.discAmt !== null;
   const pctOf = (l: any) => hasAmt(l) ? (base(l) > 0 ? (Number(l.discAmt) / base(l)) * 100 : 0) : Number(l.disc || 0);
-  const linePrice = (l: any) => isDep(l) ? Number(l.depAmt || 0) : l.it.t === "SET" ? Number(l.it.price) : l.combo ? Number(comboOf(l)?.price || 0) : isMark(l) && !isDisc(l) ? Number(l.markPrice || 0)
+  const linePrice = (l: any) => isFoc(l) ? 0 : isDep(l) ? Number(l.depAmt || 0) : l.it.t === "SET" ? Number(l.it.price) : l.combo ? Number(comboOf(l)?.price || 0) : isMark(l) && !isDisc(l) ? Number(l.markPrice || 0)
     : isDisc(l) ? (hasAmt(l) ? Math.round((base(l) - Number(l.discAmt)) * 100) / 100 : Math.round(base(l) * (100 - Number(l.disc || 0))) / 100) : Number(l.price || 0);
   const overCap = (l: any) => isDisc(l) && pctOf(l) > capOf(l) + 0.0001;
   // her first trial (paid) can come off a package / course she signs now
@@ -371,7 +376,8 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
                   </div>
                   <div className="small muted">{l.qty * (comboOf(l)?.units || 0)} units to hand over.</div>
                   <CreditSplit l={l} staff={staff} amount={(linePrice(l) - trialEach(l)) * l.qty} client={client} onChange={(c) => upd(i, "credits", c)} /></> : <>
-                {discMode ? <div className="small muted">Price {rm(l.it.max_price)} · {capOf(l) > 0 ? `you can give up to ${capOf(l)}% off` : "no discount allowed on this item"}{canExceed ? " (you may go beyond it)" : ""}</div>
+                {isFoc(l) ? <div className="small" style={{ color: "#4E7A51" }}>Free of charge (FOC) · {rm(0)} — it goes on the invoice, nothing to pay for it.</div>
+                  : discMode ? <div className="small muted">Price {rm(l.it.max_price)} · {capOf(l) > 0 ? `you can give up to ${capOf(l)}% off` : "no discount allowed on this item"}{canExceed ? " (you may go beyond it)" : ""}</div>
                   : <div className="small muted">Allowed: {rm(l.it.min_price)} – {rm(l.it.max_price)} · normal {rm(l.it.normal_price)}</div>}
                 {canMark(l) && <div className="row" style={{ gap: 6 }}>
                   <button className={`btn sm${!l.mark ? " p" : ""}`} onClick={() => setLines(lines.map((x, j) => (j === i ? { ...x, mark: false } : x)))}>{discMode ? `Listed price ${rm(l.it.max_price)}` : "Price in range"}</button>
@@ -387,6 +393,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
                       value={hasAmt(l) ? l.discAmt : (Math.round(base(l) * Number(l.disc || 0)) / 100).toFixed(2)} onChange={(e) => upd(i, "discAmt", e.target.value)} style={{ width: 96 }} /></Field>
                     <Field label={`Client pays (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" disabled={!!voucherOf(l) && !voucherOf(l).up_to} value={linePrice(l).toFixed(2)}
                       onChange={(e) => upd(i, "discAmt", String(Math.round((base(l) - Number(e.target.value || 0)) * 100) / 100))} style={{ width: 110 }} /></Field></>
+                    : isFoc(l) ? <Field label={`Client pays (${CURRENCY.symbol})`}><input className="input" readOnly value="0.00" style={{ width: 110 }} /></Field>
                     : !isMark(l) && <Field label={`Price (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={l.price} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, price: e.target.value, priceTouched: true } : x)))} /></Field>}
                   <Field label="Qty"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 70 }} /></Field>
                 </div>
@@ -460,7 +467,11 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
       ) : (
         <>
           <div className="card"><b>{inv.code}</b> · {rm(inv.total)}</div>
-          {inv.status === "NEEDS_APPROVAL" ? <div className="note warn">A price is below the minimum. Payment unlocks once HQ approves it (Services & Pricing → Approvals).</div>
+          {inv.status === "PAID" && Number(inv.total) === 0 ? <>
+              <div className="note">Free of charge (RM 0.00): nothing to pay, so it's complete — treatments and packages are in her account and products are taken out of stock.</div>
+              <button className="btn" onClick={() => download(`/invoices/${inv.id}/pdf`, `Seduisant_${inv.code}.pdf`).catch(setErr)}><Download size={15} />Download PDF</button>
+              <button className="btn p" onClick={onClose}>Done</button></>
+            : inv.status === "NEEDS_APPROVAL" ? <div className="note warn">A price is below the minimum. Payment unlocks once HQ approves it (Services & Pricing → Approvals).</div>
             : <>
               {inv.client && <button className="btn" disabled={sent} onClick={async () => { setErr(null); try { await api(`/invoices/${inv.id}/send`, { body: {} }); setSent(true); } catch (e) { setErr(e); } }}>
                 <Send size={15} />{sent ? "Sent to the client's app" : "Send to client's app"}</button>}
@@ -853,7 +864,8 @@ function ItemPicker({ kinds, onPick, placeholder }: { kinds: ("SERVICE" | "PACKA
   const on = q.trim().length >= 2;
   const path: Record<string, string> = { SERVICE: "services", PACKAGE: "packages", PRODUCT: "products" };
   const res = kinds.map((k) => useQuery({ queryKey: ["ipick", k, enc], enabled: on, // eslint-disable-line react-hooks/rules-of-hooks
-    queryFn: () => list(`/${path[k]}?is_active=true&limit=15&q=${enc}`).then((r: any[]) => r.map((x) => ({ ...x, t: k }))) }).data || []).flat();
+    queryFn: () => list(`/${path[k]}?is_active=true&limit=15&q=${enc}`).then((r: any[]) => r.map((x) => ({ ...x, t: k,
+      ...(k === "PRODUCT" && Number(x.normal_price) > 0 ? { max_price: x.normal_price } : {}) }))) }).data || []).flat();
   return (
     <div className="col" style={{ gap: 4 }}>
       <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder={placeholder || "Type a name or code"} />
