@@ -1470,6 +1470,7 @@ export function PayModal({ inv, onClose, path }: { inv: any; onClose: () => void
     <Modal title={`Take payment · ${inv.code}`} onClose={onClose}>
       <div className="muted small">{inv.client_name || "Walk-in"} · {Number(inv.paid_amount) > 0 ? `paid ${rm(inv.paid_amount)} so far · balance` : "amount due"}</div>
       <div style={{ fontSize: 28, fontWeight: 600 }}>{rm(balance)}</div>
+      {(inv.lines || []).length > 0 && <PriceBreakdown lines={inv.lines} />}
       {canRound && <div className="row" style={{ gap: 8, alignItems: "flex-end" }}>
         <Field label="Rounding (RM)"><input className="input" type="number" step="0.01" min={-0.5} max={0.5} value={rounding} placeholder="0.00" onChange={(e) => setRound(e.target.value)} style={{ width: 100 }} /></Field>
         {to5 !== 0 && <button type="button" className="btn ghost sm" onClick={() => setRound(to5.toFixed(2))}>Round to nearest 5 sen ({to5 > 0 ? "+" : ""}{to5.toFixed(2)})</button>}
@@ -1487,6 +1488,24 @@ export function PayModal({ inv, onClose, path }: { inv: any; onClose: () => void
       <button className="btn p" style={{ justifyContent: "center" }} disabled={busy || !!problem} onClick={pay}>
         {partial ? `Record instalment of ${rm(amount)}` : `Record ${rm(amount)} paid`}</button>
     </Modal>
+  );
+}
+
+/* Each item's usual price (the marked-up price, if marked up), the discount, and what she pays. */
+function PriceBreakdown({ lines }: { lines: any[] }) {
+  const disc = lines.reduce((a, l) => a + Number(l.discount_total || 0), 0);
+  const sub = lines.reduce((a, l) => a + Number(l.usual_price || l.unit_price) * l.qty, 0);
+  return (
+    <table className="t small" style={{ marginTop: 4 }}>
+      <thead><tr><th>Item</th><th style={{ textAlign: "right" }}>Usual price</th><th style={{ textAlign: "right" }}>Discount</th><th style={{ textAlign: "right" }}>Pays</th></tr></thead>
+      <tbody>
+        {lines.map((l: any) => <tr key={l.id}><td>{l.qty > 1 && `${l.qty}× `}{l.name}{Number(l.discount_percent) > 0 && <span className="muted"> · {Number(l.discount_percent)}% off</span>}</td>
+          <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>{rm(Number(l.usual_price || l.unit_price) * l.qty)}</td>
+          <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>{Number(l.discount_total) > 0 ? `−${rm(l.discount_total)}` : "–"}</td>
+          <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>{rm(l.amount)}</td></tr>)}
+        {disc > 0 && <tr><td className="muted">Subtotal {rm(sub)} · discount</td><td /><td style={{ textAlign: "right" }} className="b">−{rm(disc)}</td><td /></tr>}
+      </tbody>
+    </table>
   );
 }
 

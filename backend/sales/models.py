@@ -97,6 +97,16 @@ class InvoiceLine(models.Model):
         return self.unit_price * self.qty
 
     @property
+    def usual_price(self):
+        """The price before any discount (listed / marked-up price; for a combo, its boxes at full price)."""
+        return self.list_price if self.list_price and self.list_price > self.unit_price else self.unit_price
+
+    @property
+    def discount_total(self):
+        """How much less than the usual price she pays for this line (discounts, vouchers, first-trial credit)."""
+        return max(self.usual_price * self.qty - self.amount, Decimal("0"))
+
+    @property
     def units(self):
         """Product units handed over (a combo line counts every box in each combo)."""
         return self.qty * self.combo.units if self.combo_id else self.qty
