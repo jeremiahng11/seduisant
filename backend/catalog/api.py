@@ -596,7 +596,7 @@ class ProductSetSerializer(serializers.ModelSerializer):
 
     def get_products(self, s):
         return [{"product": i.product_id, "name": i.product.name, "sku": i.product.sku, "qty": i.qty,
-                 "max_price": str(i.product.max_price), "images": _images(i.product)[:1] if self.context.get("app") else []}
+                 "max_price": str(i.product.normal_price or i.product.max_price), "images": _images(i.product)[:1] if self.context.get("app") else []}
                 for i in s.items.all()]
 
     def get_worth(self, s):
