@@ -265,7 +265,11 @@ def availability(request):
     if day <= timezone.localdate() and not (request.user.is_authenticated and request.user.is_internal):
         return Response({"slots": [], "note": "Same-day bookings are made by the outlet."})
     th = StaffProfile.objects.filter(pk=p.get("therapist")).first() if p.get("therapist") else None
-    slots = services.availability(outlet, service, day, th)
+    try:
+        minutes = min(max(int(p.get("minutes") or 0), 0), 720)
+    except ValueError:
+        minutes = 0
+    slots = services.availability(outlet, service, day, th, minutes=minutes or None)
     names = dict(StaffProfile.objects.filter(pk__in={s for x in slots for s in x["staff"]})
                  .values_list("pk", "user__name"))
     return Response({"slots": slots, "staff": names})

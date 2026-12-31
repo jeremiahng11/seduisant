@@ -112,10 +112,10 @@ def bump_availability():
         cache.set("avail:ver", 1, None)
 
 
-def availability(outlet, service, day, therapist=None, now=None):
+def availability(outlet, service, day, therapist=None, now=None, minutes=None):
     """Return [{"time": "HH:MM", "staff": [ids]}] of bookable start times. Cached briefly; 4 queries regardless of staff count."""
     from django.core.cache import cache
-    key = f"avail:{cache.get('avail:ver', 0)}:{outlet.pk}:{service.pk}:{day}:{getattr(therapist, 'pk', 0)}"
+    key = f"avail:{cache.get('avail:ver', 0)}:{outlet.pk}:{service.pk}:{day}:{getattr(therapist, 'pk', 0)}:{minutes or 0}"
     if now is None:
         hit = cache.get(key)
         if hit is not None:
@@ -126,7 +126,7 @@ def availability(outlet, service, day, therapist=None, now=None):
         return []
     hours, o_open, o_close = win
     last_start = o_close - timedelta(minutes=hours.last_booking_minutes_before_close)
-    need = timedelta(minutes=service.duration_min)
+    need = timedelta(minutes=max(service.duration_min, int(minutes or 0)))   # several treatments: their total time
     buffer = timedelta(minutes=service.buffer_min or outlet.buffer_minutes)
     step = timedelta(minutes=outlet.slot_minutes)
     br = None
