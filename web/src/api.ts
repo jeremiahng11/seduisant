@@ -70,6 +70,23 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   return data as T;
 }
 
+/* Calls that don't use a signed-in account (e.g. the clock-in display, unlocked with its own password). */
+export async function publicApi<T = any>(path: string, opts: { body?: any; headers?: Record<string, string> } = {}): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, { method: opts.body !== undefined ? "POST" : "GET",
+      headers: { ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}), ...(opts.headers || {}) },
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
+  } catch {
+    throw new ApiError(0, { code: "offline", detail: "Can't reach the Séduisant server. Check the connection; trying again shortly." });
+  }
+  const text = await res.text();
+  let data: any = null;
+  try { data = text ? JSON.parse(text) : null; } catch { throw new ApiError(res.status, { code: "not_api", detail: `Server not ready (status ${res.status}). Trying again shortly.` }); }
+  if (!res.ok) throw new ApiError(res.status, data);
+  return data as T;
+}
+
 export const list = <T = any>(path: string) => api<{ results: T[]; count: number }>(path).then((r: any) => (r && r.results ? r.results : r) as T[]);
 
 const SYMBOLS: Record<string, string> = { MYR: "RM", SGD: "S$" };

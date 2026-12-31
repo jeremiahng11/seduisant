@@ -25,6 +25,7 @@ from workforce import api as wf
 
 from sales import invoice_settings as inv_settings  # noqa: E402
 from people.referral import referral_settings  # noqa: E402
+from workforce import clock_display  # noqa: E402
 from sales.trial_credit import trial_credit_settings  # noqa: E402
 from sales import payment_setup_api as pay_setup  # noqa: E402
 
@@ -142,6 +143,10 @@ api = [
     path("pins/<int:outlet_id>/regenerate", core.pin_regenerate),
     path("availability", bookings.availability),
     path("attendance/kiosk", wf.kiosk),
+    path("clock-display/unlock", clock_display.unlock),
+    path("clock-display/outlets", clock_display.outlets),
+    path("clock-display/qr", clock_display.qr),
+    path("settings/clock-display", clock_display.settings_view),
     path("attendance/clock", wf.clock),
     path("attendance/my-qr", wf.my_qr),
     path("attendance/scan", wf.scan),

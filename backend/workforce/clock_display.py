@@ -1,0 +1,105 @@
+"""Clock-in display: a public page (/clock-display) for the tablet at each outlet's front desk. No staff account is
+signed in on it: it is unlocked with a password that HQ sets in Settings, then the outlet is chosen and the rotating
+clock-in QR is shown. Each tablet stays unlocked until HQ changes or removes the password."""
+from django.contrib.auth.hashers import check_password, make_password
+from django.core import signing
+from django.core.cache import cache
+from django.utils import timezone
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
+
+from core import audit, conf
+from core.errors import BusinessError
+from core.permissions import HasCap
+
+SALT = "clock-display"
+MAX_AGE = 400 * 24 * 3600
+
+
+class UnlockThrottle(ScopedRateThrottle):
+    scope = "otp"
+
+
+def _setting(key, value):
+    from core.models import SystemSetting
+    SystemSetting.objects.update_or_create(key=key, defaults={"value": value})
+    cache.delete(f"setting:{key}")
+
+
+def _version():
+    try:
+        return int(conf.get("CLOCK_DISPLAY_VERSION") or 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def _outlets():
+    from core.models import Outlet
+    return [{"id": o.pk, "name": o.name} for o in Outlet.objects.filter(is_active=True).order_by("name")]
+
+
+def _check(request):
+    raw = request.headers.get("X-Clock-Display") or ""
+    try:
+        data = signing.loads(raw, salt=SALT, max_age=MAX_AGE)
+    except signing.BadSignature:
+        raise BusinessError("display_locked", "Enter the display password", 401)
+    if not conf.get("CLOCK_DISPLAY_PASSWORD") or data.get("v") != _version():
+        raise BusinessError("display_locked", "The display password was changed. Enter the new one.", 401)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([UnlockThrottle])
+def unlock(request):
+    """{password} -> {token, outlets}. The token keeps this tablet unlocked."""
+    stored = conf.get("CLOCK_DISPLAY_PASSWORD") or ""
+    if not stored:
+        raise BusinessError("display_off", "The clock-in display isn't set up yet. HQ sets its password in Settings.")
+    if not check_password(str(request.data.get("password") or ""), stored):
+        audit.log("clock_display.wrong_password", actor=None, entity="ClockDisplay", entity_id="",
+                  after={"ip": request.META.get("REMOTE_ADDR", "")})
+        raise BusinessError("wrong_password", "Wrong password")
+    audit.log("clock_display.unlock", actor=None, entity="ClockDisplay", entity_id="",
+              after={"ip": request.META.get("REMOTE_ADDR", "")})
+    return Response({"token": signing.dumps({"v": _version()}, salt=SALT), "outlets": _outlets()})
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def outlets(request):
+    _check(request)
+    return Response(_outlets())
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def qr(request):
+    """?outlet=ID -> the live clock-in code for that outlet (same as the signed-in kiosk page)."""
+    from core.models import Outlet
+    from workforce import services
+    _check(request)
+    outlet = Outlet.objects.filter(pk=request.query_params.get("outlet") or 0, is_active=True).first()
+    if outlet is None:
+        raise BusinessError("outlet_required", "Choose which outlet this display is at")
+    win = int(conf.get("KIOSK_QR_WINDOW_SECONDS"))
+    now = timezone.now().timestamp()
+    return Response({"outlet": outlet.pk, "outlet_name": outlet.name, "token": services.kiosk_token(outlet.pk),
+                     "refresh_in": int(win - now % win), "server_time": timezone.now()})
+
+
+@api_view(["GET", "PUT"])
+@permission_classes([HasCap.of("settings.manage")])
+def settings_view(request):
+    """GET -> {enabled}. PUT {password}: set a new password (every tablet must enter it again); "" switches it off."""
+    if request.method == "PUT":
+        pw = str(request.data.get("password") or "")
+        if pw and len(pw) < 6:
+            raise BusinessError("weak_password", "Use at least 6 characters")
+        _setting("CLOCK_DISPLAY_PASSWORD", make_password(pw) if pw else "")
+        _setting("CLOCK_DISPLAY_VERSION", _version() + 1)
+        audit.log("settings.clock_display", actor=request.user, entity="Setting", entity_id="clock_display",
+                  after={"enabled": bool(pw)})          # never the password
+    return Response({"enabled": bool(conf.get("CLOCK_DISPLAY_PASSWORD"))})

@@ -106,11 +106,44 @@ export function Settings() {
         <p className="small muted" style={{ marginTop: 12 }}>Every change is recorded in the audit trail.</p>
       </div>
       <InvoiceBranding />
+      <ClockDisplaySettings />
       <ReferralGift />
       <TrialCredit />
       <PrivacyContact />
       <MonitoringTest />
     </Page>
+  );
+}
+
+/* Public clock-in display: one link for every outlet's tablet, unlocked with this password (no staff login on it). */
+function ClockDisplaySettings() {
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ["clock-display-settings"], queryFn: () => api("/settings/clock-display") });
+  const [pw, setPw] = useState("");
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const url = `${location.origin}/clock-display`;
+  const save = async (password: string) => {
+    setErr(null); setMsg("");
+    try { await api("/settings/clock-display", { method: "PUT", body: { password } }); setPw(""); qc.invalidateQueries({ queryKey: ["clock-display-settings"] });
+      setMsg(password ? "Password saved. Tablets already showing the code must enter the new password." : "Switched off. Tablets stop showing the code."); }
+    catch (e) { setErr(e); }
+  };
+  return (
+    <div className="card col" style={{ maxWidth: 640, marginTop: 16, gap: 8 }}>
+      <h3>Clock-in display</h3>
+      <p className="small muted" style={{ margin: 0 }}>Open this link on the tablet at any outlet's front desk. No staff account is signed in on it: enter this password, choose the outlet, and it shows the rotating clock-in QR. The same link works for every outlet; each tablet remembers its outlet.</p>
+      <div className="row" style={{ gap: 8 }}><code className="grow" style={{ background: "#F4F1EE", padding: "6px 10px", borderRadius: 8 }}>{url}</code>
+        <button className="btn sm" onClick={() => { navigator.clipboard?.writeText(url); setMsg("Link copied."); }}>Copy link</button></div>
+      <div className="small">{data?.enabled ? <Badge tone="green">On</Badge> : <Badge tone="grey">Off — set a password to turn it on</Badge>}</div>
+      <div className="row" style={{ gap: 8, alignItems: "flex-end" }}>
+        <Field label={data?.enabled ? "New password" : "Password"}><input className="input" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="At least 6 characters" /></Field>
+        <button className="btn p" disabled={pw.length < 6} onClick={() => save(pw)}>{data?.enabled ? "Change password" : "Turn on"}</button>
+        {data?.enabled && <button className="btn danger" onClick={() => confirm("Switch off the clock-in display? Every tablet stops showing the code.") && save("")}>Switch off</button>}
+      </div>
+      <ErrorText error={err} />{msg && <div className="note small">{msg}</div>}
+      <p className="small muted" style={{ margin: 0 }}>Changing the password locks every tablet until the new one is entered. Unlocks and wrong attempts are in the audit log.</p>
+    </div>
   );
 }
 
