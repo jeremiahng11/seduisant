@@ -42,6 +42,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
     outlet_name = serializers.CharField(source="outlet.name", read_only=True)
     status_label = serializers.CharField(source="get_status_display", read_only=True)
     client_wallet = serializers.DecimalField(source="client.wallet_balance", max_digits=10, decimal_places=2, read_only=True)
+    client_deposit = serializers.DecimalField(source="client.deposit_balance", max_digits=10, decimal_places=2, read_only=True)
     client_has_app = serializers.SerializerMethodField()
 
     def get_client_has_app(self, a):
@@ -52,7 +53,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
         fields = ["id", "code", "client", "client_name", "client_code", "outlet", "outlet_name", "therapist", "therapist_name",
                   "performer", "performer_name", "room", "start", "end", "status", "status_label", "source", "same_day",
                   "amount_due", "payment_due_at", "paid_at", "standin_requested", "notes", "items", "confirmation",
-                  "cancel_reason", "client_wallet", "client_has_app"]
+                  "cancel_reason", "client_wallet", "client_deposit", "client_has_app"]
 
 
 class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
@@ -183,7 +184,7 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
                 raise BusinessError("forbidden", "Only the outlet desk can record payments", 403)
             method = request.data.get("method", "CARD")
             items = request.data.get("payments") or None
-            if not items and method not in ("CARD", "CASH", "DUITNOW", "EWALLET", "WALLET"):
+            if not items and method not in ("CARD", "CASH", "DUITNOW", "EWALLET", "WALLET", "DEPOSIT"):
                 raise BusinessError("bad_method", "Payment method must be card, cash, DuitNow, e-wallet or wallet")
             return self._act(services.pay_booking, request.user, method, request.data.get("ref", "") or "desk",
                              items=items, rounding=request.data.get("rounding"))

@@ -222,23 +222,24 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const canExceed = can("pricing.approve");
   const comboOf = (l: any) => (l.combo ? (l.it.combos || []).find((c: any) => String(c.id) === String(l.combo)) : null);
   const combosFor = (it: any) => (it.combos || []).filter((c: any) => !c.outlets?.length || c.outlets.includes(Number(outlet)));
-  const canMark = (l: any) => ["SERVICE", "PACKAGE", "PRODUCT"].includes(l.it.t) && !l.promo && !l.combo;
+  const isDep = (l: any) => l.it.t === "SERVICE" && !!l.it.is_deposit;
+  const canMark = (l: any) => ["SERVICE", "PACKAGE", "PRODUCT"].includes(l.it.t) && !l.promo && !l.combo && !isDep(l);
   const isMark = (l: any) => canMark(l) && !!l.mark;
-  const isDisc = (l: any) => discMode && l.it.t !== "CUSTOM" && l.it.t !== "SET" && !l.promo && !l.combo;
+  const isDisc = (l: any) => discMode && l.it.t !== "CUSTOM" && l.it.t !== "SET" && !l.promo && !l.combo && !isDep(l);
   const base = (l: any) => (isMark(l) ? Number(l.markPrice || 0) : Number(l.it.max_price));   // discounts come off this
   const badMark = (l: any) => isMark(l) && !(Number(l.markPrice) >= Number(l.it.max_price));
   const capOf = (l: any) => Number(l.it.discount_cap ?? 0);
   // a discount is entered as a %, as ringgit off (RM), as the price the client pays, or with a voucher
   const hasAmt = (l: any) => l.discAmt !== undefined && l.discAmt !== "" && l.discAmt !== null;
   const pctOf = (l: any) => hasAmt(l) ? (base(l) > 0 ? (Number(l.discAmt) / base(l)) * 100 : 0) : Number(l.disc || 0);
-  const linePrice = (l: any) => l.it.t === "SET" ? Number(l.it.price) : l.combo ? Number(comboOf(l)?.price || 0) : isMark(l) && !isDisc(l) ? Number(l.markPrice || 0)
+  const linePrice = (l: any) => isDep(l) ? Number(l.depAmt || 0) : l.it.t === "SET" ? Number(l.it.price) : l.combo ? Number(comboOf(l)?.price || 0) : isMark(l) && !isDisc(l) ? Number(l.markPrice || 0)
     : isDisc(l) ? (hasAmt(l) ? Math.round((base(l) - Number(l.discAmt)) * 100) / 100 : Math.round(base(l) * (100 - Number(l.disc || 0))) / 100) : Number(l.price || 0);
   const overCap = (l: any) => isDisc(l) && pctOf(l) > capOf(l) + 0.0001;
   // her first trial (paid) can come off a package / course she signs now
   const { data: trials = [] } = useQuery({ queryKey: ["trial-credits", client?.id], enabled: !!client?.id, queryFn: () => api(`/clients/${client.id}/trial-credits`) });
   const trialOf = (l: any) => (l.trial ? (trials as any[]).find((t: any) => t.line_id === l.trial) : null);
   const trialEach = (l: any) => { const t = trialOf(l); return t ? Math.floor((Number(t.amount) / (l.qty || 1)) * 100) / 100 : 0; };
-  const trialOk = (l: any) => ["PACKAGE", "SERVICE"].includes(l.it.t) && !l.combo && !l.promo;
+  const trialOk = (l: any) => ["PACKAGE", "SERVICE"].includes(l.it.t) && !l.combo && !l.promo && !isDep(l);
   const voucherOf = (l: any) => (vouchers as any[]).find((v: any) => String(v.id) === String(l.voucher));
   const badDisc = (l: any) => isDisc(l) && (pctOf(l) < 0 || pctOf(l) >= 100 || (overCap(l) && !canExceed)
     || (!!voucherOf(l) && (Number(l.discAmt) > Number(voucherOf(l).amount) || l.qty !== 1)));
@@ -259,6 +260,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
         ? { item_type: "CUSTOM", description: l.description, unit_price: l.price, qty: l.qty }
         : l.combo ? { item_type: l.it.t, item_id: l.it.id, qty: l.qty, combo_id: Number(l.combo),
           credits: creditsBody(l) }
+        : isDep(l) ? { item_type: "SERVICE", item_id: l.it.id, qty: 1, deposit_amount: l.depAmt }
         : { item_type: l.it.t, item_id: l.it.id, qty: l.qty, ...(isMark(l) ? { markup_price: l.markPrice } : {}), ...(isDisc(l) ? (l.voucher ? { voucher_id: Number(l.voucher), discount_amount: l.discAmt } : hasAmt(l) ? { discount_amount: l.discAmt } : { discount_percent: l.disc || "0" }) : { unit_price: l.promo && discMode && !l.priceTouched ? l.it.max_price : l.price }),
           promo_campaign_id: l.promo || undefined, reason: l.reason, trial_credit_line_id: l.trial || undefined,
           credits: creditsBody(l) })) } });
@@ -269,7 +271,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const [payNow, setPayNow] = useState(false);
   const runPin = useProtected();
   const [bk, setBk] = useState<any>({ on: false, date: isoDate(new Date()), sh: "10", sm: "00", eh: "11", em: "00", therapist: "", sessions: {} });
-  const bookable = lines.filter((l) => l.it.t === "SERVICE" || l.it.t === "PACKAGE");
+  const bookable = lines.filter((l) => (l.it.t === "SERVICE" && !isDep(l)) || l.it.t === "PACKAGE");
   // A treatment bought several times: book only this visit's sessions (1 by default); the rest stay in her balance.
   const nowSessions = (l: any) => l.it.t !== "SERVICE" ? 1 : l.qty > 1 ? Math.min(Number(bk.sessions?.[l.it.id] || 1), l.qty) : l.qty;
   const durMin = bookable.reduce((s, l) => s + Number(l.it.duration_min || l.it.service_duration || 60) * nowSessions(l), 0);
@@ -330,6 +332,14 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
               </div>);
           })}
           {lines.map((l, i) => {
+            if (isDep(l)) return (
+              <div key={i} className="card col" style={{ gap: 8 }}>
+                <div className="row"><b className="grow">{l.it.name} <span className="badge s-bronze">Deposit</span></b><button className="btn sm" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={14} /></button></div>
+                <Field label={`Deposit amount (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" min={0.01} autoFocus value={l.depAmt || ""} placeholder="e.g. 100"
+                  onChange={(e) => upd(i, "depAmt", e.target.value)} style={{ width: 140 }} /></Field>
+                <div className="small muted">Once paid, it goes into her deposit balance{client ? ` (now ${rm(client.deposit_balance || 0)})` : ""}. On her next invoice, use it on the Take payment screen: it's taken off what she pays. Commission is earned when the deposit is used on the treatment, not now.</div>
+                {!client && <div className="error small">Choose the client first: a deposit has to be in her name.</div>}
+              </div>);
             if (l.it.t === "SET") return (
               <div key={i} className="card col" style={{ gap: 8 }}>
                 <div className="row"><b className="grow">{l.it.name} <span className="badge s-bronze">Combo</span></b><button className="btn sm" onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Remove"><Trash2 size={14} /></button></div>
@@ -445,7 +455,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
           <div className="row"><b className="grow">Total</b><b style={{ fontSize: 18 }}>{rm(total)}</b></div>
           <ErrorText error={err} />
           {needsClient && <div className="note warn small">{isInv ? "Choose the client this invoice is for." : "Choose the client buying the package — the sessions go into her account."}</div>}
-          <button className="btn p" disabled={!lines.length || needsClient || (bk.on && client && (!bk.therapist || `${bk.eh}${bk.em}` <= `${bk.sh}${bk.sm}`)) || lines.some((l) => badDisc(l) || badMark(l) || creditProblem(l) || (l.it.t === "CUSTOM" && (!l.description || !(Number(l.price) > 0))))} onClick={submit}>{bk.on && client ? "Create invoice & book" : "Create invoice"}</button>
+          <button className="btn p" disabled={!lines.length || needsClient || (bk.on && client && (!bk.therapist || `${bk.eh}${bk.em}` <= `${bk.sh}${bk.sm}`)) || lines.some((l) => (isDep(l) ? !(Number(l.depAmt) > 0) || !client : badDisc(l) || badMark(l) || creditProblem(l)) || (l.it.t === "CUSTOM" && (!l.description || !(Number(l.price) > 0))))} onClick={submit}>{bk.on && client ? "Create invoice & book" : "Create invoice"}</button>
         </>
       ) : (
         <>
@@ -1453,17 +1463,24 @@ export function PayModal({ inv, onClose, path }: { inv: any; onClose: () => void
   const wallet = Number(inv.client_wallet || 0);
   const [useW, setUseW] = useState("");
   const w = Math.max(0, Math.min(Math.round((Number(useW) || 0) * 100) / 100, wallet, balance));
-  const rest = Math.round((balance - w) * 100) / 100;
-  const setWallet = (v: string) => { setUseW(v); const nw = Math.max(0, Math.min(Number(v) || 0, wallet, balance)); setLines((ls) => ls.length === 1 ? [{ ...ls[0], amount: Math.max(0, balance - nw).toFixed(2) }] : ls); };
+  // her deposit (paid earlier with the Deposit item): taken off what she pays now
+  const deposit = inv.has_deposit_lines ? 0 : Number(inv.client_deposit || 0);
+  const [useD, setUseD] = useState("");
+  const d = Math.max(0, Math.min(Math.round((Number(useD) || 0) * 100) / 100, deposit, Math.max(0, balance - w)));
+  const rest = Math.round((balance - w - d) * 100) / 100;
+  const fitLines = (nw: number, nd: number) => setLines((ls) => ls.length === 1 ? [{ ...ls[0], amount: Math.max(0, balance - nw - nd).toFixed(2) }] : ls);
+  const setWallet = (v: string) => { setUseW(v); fitLines(Math.max(0, Math.min(Number(v) || 0, wallet, balance)), d); };
+  const setDeposit = (v: string) => { setUseD(v); fitLines(w, Math.max(0, Math.min(Number(v) || 0, deposit, balance - w))); };
   const others = rest > 0 ? lines : [];
-  const amount = Math.round((w + others.reduce((a, l) => a + (Number(l.amount) || 0), 0)) * 100) / 100;
+  const amount = Math.round((w + d + others.reduce((a, l) => a + (Number(l.amount) || 0), 0)) * 100) / 100;
   const partial = amount < balance;
   const overWallet = (Number(useW) || 0) > wallet + 0.001;
-  const problem = (overWallet ? `Her wallet has ${rm(wallet)}` : "") || others.map((l) => lineProblem(l, types)).find(Boolean)
+  const overDeposit = (Number(useD) || 0) > deposit + 0.001;
+  const problem = (overWallet ? `Her wallet has ${rm(wallet)}` : "") || (overDeposit ? `Her deposit is ${rm(deposit)}` : "") || others.map((l) => lineProblem(l, types)).find(Boolean)
     || (amount > balance ? `That's more than the ${rm(balance)} due` : partial && !inv.instalments_allowed ? `Payments must add up to ${rm(balance)} (instalments are for packages only)` : "");
   const pay = async () => {
     setErr(null); setBusy(true);
-    try { await api(path || `/invoices/${inv.id}/pay`, { body: { payments: [...(w > 0 ? [{ method: "WALLET", amount: w.toFixed(2) }] : []), ...toBody(others)], rounding: r || undefined } }); onClose(); }
+    try { await api(path || `/invoices/${inv.id}/pay`, { body: { payments: [...(d > 0 ? [{ method: "DEPOSIT", amount: d.toFixed(2) }] : []), ...(w > 0 ? [{ method: "WALLET", amount: w.toFixed(2) }] : []), ...toBody(others)], rounding: r || undefined } }); onClose(); }
     catch (e) { setErr(e); } finally { setBusy(false); }
   };
   return (
@@ -1476,12 +1493,17 @@ export function PayModal({ inv, onClose, path }: { inv: any; onClose: () => void
         {to5 !== 0 && <button type="button" className="btn ghost sm" onClick={() => setRound(to5.toFixed(2))}>Round to nearest 5 sen ({to5 > 0 ? "+" : ""}{to5.toFixed(2)})</button>}
         {r !== 0 && <span className="small muted">{rm(due)} {r > 0 ? "+" : "−"} {rm(Math.abs(r))} rounding</span>}</div>}
       {inv.instalments_allowed && <span className="small muted">Packages can be paid in instalments: enter what she pays today.</span>}
+      {deposit > 0 && <div className="card row" style={{ gap: 8, alignItems: "flex-end", background: "#F3F7F1" }}>
+        <div className="grow small"><b>Deposit paid earlier</b> · {rm(deposit)} available</div>
+        <Field label="Use deposit (RM)"><input className="input" type="number" step="0.01" min={0} max={Math.min(deposit, balance)} value={useD} placeholder="0.00" onChange={(e) => setDeposit(e.target.value)} style={{ width: 110 }} /></Field>
+        <button type="button" className="btn sm p" onClick={() => setDeposit(Math.min(deposit, balance - w).toFixed(2))}>Use {rm(Math.min(deposit, Math.max(0, balance - w)))}</button></div>}
       {wallet > 0 && <div className="card row" style={{ gap: 8, alignItems: "flex-end" }}>
         <div className="grow small"><b>Wallet</b> · {rm(wallet)} available</div>
         <Field label="Use from wallet (RM)"><input className="input" type="number" step="0.01" min={0} max={Math.min(wallet, balance)} value={useW} placeholder="0.00" onChange={(e) => setWallet(e.target.value)} style={{ width: 110 }} /></Field>
         <button type="button" className="btn sm" onClick={() => setWallet(Math.min(wallet, balance).toFixed(2))}>Use {rm(Math.min(wallet, balance))}</button></div>}
-      {rest > 0 ? <>{w > 0 && <div className="small muted">The rest, {rm(rest)}:</div>}<PaymentLines lines={lines} onChange={setLines} balance={rest} /></>
-        : <div className="note small">Paid in full from her wallet. {rm(wallet - w)} will be left in it.</div>}
+      {(d > 0 || w > 0) && <div className="small"><b>{d > 0 && `Deposit −${rm(d)}`}{d > 0 && w > 0 && " · "}{w > 0 && `Wallet −${rm(w)}`}</b> · remaining to pay <b>{rm(rest)}</b></div>}
+      {rest > 0 ? <><PaymentLines lines={lines} onChange={setLines} balance={rest} /></>
+        : <div className="note small">Paid in full{d > 0 ? ` (deposit${w > 0 ? " and wallet" : ""})` : " from her wallet"}.{d > 0 && ` ${rm(deposit - d)} deposit left.`}{w > 0 && ` ${rm(wallet - w)} left in her wallet.`}</div>}
       {partial && inv.instalments_allowed && !problem && <div className="note small">Instalment: sessions unlock in proportion to what's paid; free gifts are given once it's fully paid.</div>}
       {problem && lines.length > 0 && <span className="small" style={{ color: "#A4452C" }}>{problem}</span>}
       <ErrorText error={err} />
@@ -1530,8 +1552,16 @@ function IdAndReferral({ c, onChanged }: { c: any; onChanged: () => void }) {
   const [editCode, setEditCode] = useState<string | null>(null);
   const [err, setErr] = useState<any>(null);
   const save = async (body: any) => { setErr(null); try { await api(`/clients/${c.id}`, { method: "PATCH", body }); setEditIc(null); setEditRef(false); setEditCode(null); setFull(""); onChanged(); } catch (e) { setErr(e); } };
+  const [depOpen, setDepOpen] = useState(false);
+  const { data: dep } = useQuery({ queryKey: ["deposits", c.id], enabled: depOpen, queryFn: () => api(`/clients/${c.id}/deposits`) });
   return (
     <div className="card col" style={{ gap: 6, marginTop: 8 }}>
+      <div className="row small" style={{ gap: 8 }}><span className="grow"><b>Deposit balance:</b> {rm(c.deposit_balance || 0)}<span className="muted"> · paid with the Deposit item, used on her next invoice</span></span>
+        <button className="btn sm ghost" onClick={() => setDepOpen(!depOpen)}>{depOpen ? "Hide" : "History"}</button></div>
+      {depOpen && <table className="t small"><thead><tr><th>When</th><th>What</th><th>Invoice</th><th style={{ textAlign: "right" }}>Amount</th><th style={{ textAlign: "right" }}>Balance</th></tr></thead>
+        <tbody>{(dep?.entries || []).map((e: any, i: number) => <tr key={i}><td>{fmtDateTime(e.at)}</td><td>{e.kind}{e.by && <span className="muted"> · {e.by}</span>}</td><td>{e.invoice || "—"}</td>
+          <td style={{ textAlign: "right", color: Number(e.amount) < 0 ? "#A14A3B" : undefined }}>{Number(e.amount) > 0 ? "+" : ""}{rm(e.amount)}</td><td style={{ textAlign: "right" }}>{rm(e.balance_after)}</td></tr>)}
+          {dep && !dep.entries.length && <tr><td colSpan={5} className="muted">No deposits yet.</td></tr>}</tbody></table>}
       <div className="row small" style={{ gap: 8 }}><span className="grow"><b>Customer code:</b> {c.legacy_code || <span className="muted">none</span>}</span>
         {staffDesk && editCode === null && <button className="btn sm" onClick={() => setEditCode(c.legacy_code || "")}>{c.legacy_code ? "Change" : "Add"}</button>}</div>
       {editCode !== null && <div className="row" style={{ gap: 6 }}><input className="input grow" autoFocus value={editCode} placeholder="e.g. MPJ227" onChange={(e) => setEditCode(e.target.value.toUpperCase())} />

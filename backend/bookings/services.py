@@ -188,7 +188,8 @@ def _invoice_services(inv, by, sessions=None):
             want[int(k)] = int(v)
         except (TypeError, ValueError):
             raise BusinessError("bad_sessions", "Choose how many sessions to book")
-    lines = list(inv.lines.select_related("service", "package__service").order_by("pk"))
+    lines = [l for l in inv.lines.select_related("service", "package__service").order_by("pk")
+             if not (l.service_id and l.service.is_deposit)]          # a deposit isn't a treatment to book
     booked = {}
     for l in lines:
         if l.item_type == InvoiceLine.ItemType.SERVICE and l.qty > 1:

@@ -141,11 +141,11 @@ class ClientSerializer(serializers.ModelSerializer):
     class Meta:
         model = Client
         fields = ["id", "code", "name", "phone", "previous_phones", "has_app_login", "has_password", "tier", "home_outlet", "consultant", "consultant_name", "consultant_match",
-                  "wallet_balance", "points", "skin_notes", "marketing_consent", "relationship", "membership_no",
+                  "wallet_balance", "deposit_balance", "points", "skin_notes", "marketing_consent", "relationship", "membership_no",
                   "date_of_birth", "source", "first_visit", "legacy_consultant", "outstanding", "products_owed",
                   "legacy_code", "gender", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid",
                   "ic_masked", "ic_number", "referred_by", "referred_by_name", "referral_gift"]
-        read_only_fields = ["wallet_balance", "points", "outstanding", "legacy_consultant", "membership_no",
+        read_only_fields = ["wallet_balance", "deposit_balance", "points", "outstanding", "legacy_consultant", "membership_no",
                             "legacy_last_visit", "legacy_total_sales", "legacy_total_paid"]
 
     def get_previous_phones(self, c):
@@ -254,6 +254,17 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         if not (request.user.has_cap("bookings.outlet") or request.user.has_cap("bookings.all")):
             raise BusinessError("forbidden", "Read only", 403)
         return super().partial_update(request, *args, **kwargs)
+
+    @action(detail=True, methods=["get"])
+    def deposits(self, request, pk=None):
+        """Her deposit balance and every change to it (paid, used, refunded, returned)."""
+        from sales.models import DepositEntry
+        c = self.get_object()
+        rows = DepositEntry.objects.filter(client=c).select_related("invoice", "by")[:200]
+        return Response({"balance": str(c.deposit_balance), "entries": [
+            {"at": e.at, "kind": e.get_kind_display(), "amount": str(e.amount), "balance_after": str(e.balance_after),
+             "invoice": e.invoice.code if e.invoice else None, "invoice_id": e.invoice_id,
+             "by": getattr(e.by, "name", "")} for e in rows]})
 
     @action(detail=True, methods=["get"], url_path="trial-credits")
     def trial_credits(self, request, pk=None):

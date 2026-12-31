@@ -129,7 +129,8 @@ def credited_amounts(start, end, staff_ids=None):
     from django.db.models import Prefetch
     cq = LineCredit.objects.all() if staff_ids is None else LineCredit.objects.filter(staff_id__in=staff_ids)
     pays = (Payment.objects.filter(at__gte=start, at__lt=end).exclude(method=Payment.Method.PACKAGE)
-            .select_related("invoice").prefetch_related(Prefetch("invoice__lines__credits", queryset=cq)))
+            .select_related("invoice").prefetch_related(Prefetch("invoice__lines__credits", queryset=cq),
+                                                        "invoice__lines__service"))
     if staff_ids is not None:
         pays = pays.filter(invoice__lines__credits__staff_id__in=staff_ids).distinct()
     for p in pays:
@@ -139,12 +140,16 @@ def credited_amounts(start, end, staff_ids=None):
         if not gross:
             continue
         for l in lines:
+            if l.service_id and l.service.is_deposit:
+                continue        # a deposit earns commission when it's used on the treatment invoice, not now
             part = p.amount * (l.unit_price * l.qty) / gross
             for c in l.credits.all():
                 yield c.staff_id, l, part * c.share / Decimal("100"), p.at
     rls = (RefundLine.objects.filter(refund__at__gte=start, refund__at__lt=end)
-           .select_related("refund", "line__invoice").prefetch_related(Prefetch("line__credits", queryset=cq)))
+           .select_related("refund", "line__invoice", "line__service").prefetch_related(Prefetch("line__credits", queryset=cq)))
     for rl in rls:
+        if rl.line.service_id and rl.line.service.is_deposit:
+            continue
         for c in rl.line.credits.all():
             yield c.staff_id, rl.line, -(rl.amount * c.share / Decimal("100")), rl.refund.at
 

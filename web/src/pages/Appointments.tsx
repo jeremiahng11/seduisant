@@ -189,7 +189,7 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
           <span className="small b" style={{ color: "#A4452C" }}>Unpaid · {rm(a.amount_due)} to pay at the outlet</span>
           <button className="btn p" onClick={() => setPaying(true)}>Take payment</button></>}
         {paying && <PayModal path={`/appointments/${a.id}/pay`} onClose={() => { setPaying(false); onClose(); }}
-          inv={{ id: 0, code: a.code, total: a.amount_due, balance: a.amount_due, client_name: a.client_name, rounding: 0, client_wallet: a.client_wallet }} />}
+          inv={{ id: 0, code: a.code, total: a.amount_due, balance: a.amount_due, client_name: a.client_name, rounding: 0, client_wallet: a.client_wallet, client_deposit: a.client_deposit }} />}
         {["AWAITING_PAYMENT", "CONFIRMED"].includes(a.status) && (
           <>
             <Field label="Move to"><input type="datetime-local" className="input" value={newStart} onChange={(e) => setNewStart(e.target.value)} /></Field>

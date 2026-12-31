@@ -53,6 +53,19 @@ def check_price(item_type, item, unit_price, outlet_id, promo_campaign=None):
     return InvoiceLine.PriceStatus.NEEDS_APPROVAL
 
 
+def _deposit_amount(spec, client):
+    """A deposit line: staff type the amount (e.g. RM 100). It must be for a client, so it can go into her balance."""
+    if client is None:
+        raise BusinessError("deposit_needs_client", "A deposit must be for a client: choose her first")
+    try:
+        amt = Decimal(str(spec.get("deposit_amount") or spec.get("unit_price") or "")).quantize(disc.CENT)
+    except Exception:
+        raise BusinessError("bad_deposit", "Enter the deposit amount, e.g. 100")
+    if amt <= 0 or amt > Decimal("100000"):
+        raise BusinessError("bad_deposit", "Enter a deposit amount above zero")
+    return amt
+
+
 def _markup_price(item, spec):
     """Selling above the listed price (a mark-up): only ever higher than the price, never lower."""
     try:
@@ -258,7 +271,7 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
             total += line.amount
             continue
         item = models[it].objects.get(pk=spec["item_id"])
-        if not item.outlets.filter(pk=outlet.pk).exists():
+        if not getattr(item, "is_deposit", False) and not item.outlets.filter(pk=outlet.pk).exists():
             raise BusinessError("not_at_outlet", f"{item.name} is not sold at {outlet.name}")
         promo = PromoCampaign.objects.filter(pk=spec.get("promo_campaign_id")).first() if spec.get("promo_campaign_id") else None
         combo = voucher = marked = None
@@ -272,6 +285,9 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
             promo = None
         if combo is not None:
             price, status, pct = combo.price, InvoiceLine.PriceStatus.OK, Decimal("0")
+        elif it == "SERVICE" and getattr(item, "is_deposit", False):
+            price, status, pct = _deposit_amount(spec, client), InvoiceLine.PriceStatus.OK, Decimal("0")
+            spec = {**spec, "qty": 1}
         elif staff_pricing and promo is None and spec.get("markup_price") not in (None, ""):
             marked = _markup_price(item, spec)     # the discount, if any, is taken off the marked-up price
             if disc.rule() == "DISCOUNT":
@@ -491,6 +507,10 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
     wallet = sum((a for a, f in parsed if f.get("method") == Payment.Method.WALLET), Decimal("0"))
     if wallet:
         _pay_from_wallet(inv, wallet, by)
+    dep = sum((a for a, f in parsed if f.get("method") == Payment.Method.DEPOSIT), Decimal("0"))
+    if dep:
+        from sales import deposits
+        deposits.use(inv, dep, by)
     made = [Payment.objects.create(invoice=inv, amount=a, **f) for a, f in parsed]
     method = made[0].method if len(made) == 1 else "MIXED"
     provider_ref = ", ".join(payment_types.describe(p) for p in made)[:300]
@@ -517,6 +537,8 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
             .update(status=Appointment.Status.CONFIRMED)
     _issue_packages(inv, by)
     issue_service_sessions(inv, by)
+    from sales import deposits
+    deposits.credit_paid(inv, by)
     if inv.channel == "APP" and inv.appointment_id is None and inv.client_id:
         _fulfil_app_shop(inv, by)
     else:
@@ -662,6 +684,10 @@ def refund(inv, by, *, lines, method, reason, pin=None):
             _take_back_sessions(line, sessions, by)
         if units and line.item_type == InvoiceLine.ItemType.PRODUCT and line.product_id:
             _return_units(inv, line, units, by)
+        if line.item_type == InvoiceLine.ItemType.SERVICE and line.service_id and line.service.is_deposit \
+                and inv.status == Invoice.Status.PAID:
+            from sales import deposits
+            deposits.refund_deposit_line(line, amt, by)     # refused if she has already used it
         RefundLine.objects.create(refund=rf, line=line, amount=amt, return_sessions=sessions, return_units=units)
         InvoiceLine.objects.filter(pk=line.pk).update(refunded=F("refunded") + amt)
         total += amt
@@ -672,7 +698,12 @@ def refund(inv, by, *, lines, method, reason, pin=None):
     rf.save(update_fields=["amount", "is_full"])
     inv.refunded += total
     inv.save(update_fields=["refunded"])
-    if method == Refund.Method.WALLET and inv.client_id:
+    if method == Refund.Method.ORIGINAL and inv.client_id and inv.payments.filter(method=Payment.Method.DEPOSIT).exists():
+        from sales import deposits
+        back = deposits.return_used(inv, total, by)         # the part paid with her deposit goes back into it
+        rf.provider_ref = f"deposit {back}"
+        rf.save(update_fields=["provider_ref"])
+    elif method == Refund.Method.WALLET and inv.client_id:
         from people.models import Client
         Client.objects.filter(pk=inv.client_id).update(wallet_balance=F("wallet_balance") + total)
     elif method == Refund.Method.ORIGINAL and inv.client_id and inv.payments.filter(method=Payment.Method.WALLET).exists():

@@ -91,6 +91,8 @@ class Client(models.Model):
     consultant = models.ForeignKey(StaffProfile, null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="assigned_clients")
     wallet_balance = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"))
+    deposit_balance = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
+                                          help_text="Deposits she paid that haven't been used on an invoice yet")
     # IC / NRIC / passport: kept encrypted; screens show the last 4 characters only
     ic_number_enc = models.TextField(blank=True)
     ic_last4 = models.CharField(max_length=4, blank=True)
