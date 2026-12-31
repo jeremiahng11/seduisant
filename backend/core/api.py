@@ -507,6 +507,10 @@ class UserSerializer(serializers.ModelSerializer):
                                                        queryset=Outlet.objects.all())
     password = serializers.CharField(write_only=True, required=False, min_length=8)
     staff_id = serializers.IntegerField(source="staff_profile.id", read_only=True, default=None)
+    phone_note = serializers.SerializerMethodField()
+
+    def get_phone_note(self, u):
+        return getattr(u, "_phone_note", "")
     access_groups = serializers.PrimaryKeyRelatedField(many=True, required=False,
                                                        queryset=AccessGroup.objects.all())
     leave_entitlements = serializers.ListField(child=serializers.DictField(), write_only=True, required=False)
@@ -521,7 +525,7 @@ class UserSerializer(serializers.ModelSerializer):
         model = User
         fields = ["id", "name", "phone", "email", "staff_code", "role", "outlet", "is_active", "extra_caps",
                   "revoked_caps", "caps", "is_beautician", "password", "staff_id", "leave_entitlements", "mfa_enabled", "access_groups", "previous_phones",
-                  "other_outlets"]
+                  "other_outlets", "phone_note"]
         read_only_fields = ["mfa_enabled"]
         extra_kwargs = {"phone": {"validators": []}}     # checked (after tidying the number) in validate / change
 
@@ -549,8 +553,13 @@ class UserSerializer(serializers.ModelSerializer):
     def validate(self, data):
         if self.instance is None and data.get("phone"):
             p = normalise_phone(data["phone"])
-            if User.objects.filter(phone=p).exists():
-                raise serializers.ValidationError({"phone": f"{p} is already used to sign in by someone else."})
+            clash = User.objects.filter(phone=p).first()
+            if clash and (clash.is_internal or data.get("role") == Role.CLIENT):
+                state = "" if clash.is_active else ", switched off"
+                raise serializers.ValidationError({"phone": f"{p} is already the sign-in number of {clash.name} "
+                                                            f"({clash.get_role_display()}{state}). Open that person in "
+                                                            "Users & Roles instead of adding a new one."})
+            # a client account with this number (e.g. she is also a customer): allowed, see create()
         if data.get("role") == Role.OWNER and self.context["request"].user.role != Role.OWNER:
             raise serializers.ValidationError("Only the Owner can create another Owner")
         return data
@@ -561,6 +570,16 @@ class UserSerializer(serializers.ModelSerializer):
         beautician = spd.get("is_beautician", data.get("role") == Role.STAFF)
         others = spd.get("other_outlets")
         data["phone"] = normalise_phone(data["phone"])
+        note = ""
+        clash = User.objects.filter(phone=data["phone"]).first()
+        if clash is not None and not clash.is_internal:
+            # a client signed up with this number: she keeps it as her contact number (her records stay hers)
+            from people.models import Client
+            clash.phone = f"~{clash.client.code}"[:20] if hasattr(clash, "client") else f"~c{clash.pk}"
+            clash.save(update_fields=["phone"])
+            if hasattr(clash, "client") and not clash.client.contact_phone:
+                Client.objects.filter(pk=clash.client.pk).update(contact_phone=data["phone"])
+            note = f"{clash.name} (client) also used this number; she keeps it as her contact number."
         password = data.pop("password", None)
         ents = data.pop("leave_entitlements", None)
         groups = data.pop("access_groups", None)
@@ -580,7 +599,8 @@ class UserSerializer(serializers.ModelSerializer):
                 wf.set_entitlements(sp, timezone.localdate().year, ents, by=self.context["request"].user)
         audit.log("user.create", entity="User", entity_id=user.pk,
                   after={"name": user.name, "phone": user.phone, "role": user.role, "outlet": user.outlet_id,
-                         "password_set": bool(password), "groups": [g.name for g in groups or []]})
+                         "password_set": bool(password), "groups": [g.name for g in groups or []], "note": note})
+        user._phone_note = note
         return user
 
     def update(self, user, data):

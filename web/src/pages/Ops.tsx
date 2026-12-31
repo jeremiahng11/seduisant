@@ -359,7 +359,8 @@ export function Users() {
       const ents = Object.entries(form.ents || {}).map(([leave_type, days]) => ({ leave_type: Number(leave_type), days }));
       const body = { ...form, outlet: form.outlet || null, staff_profile: undefined, is_beautician: form.is_beautician,
         ents: undefined, leave_entitlements: ents.length ? ents : undefined };
-      if (form.id) await api(`/users/${form.id}`, { method: "PATCH", body }); else await api("/users", { body });
+      if (form.id) await api(`/users/${form.id}`, { method: "PATCH", body });
+      else { const u: any = await api("/users", { body }); if (u?.phone_note) alert(`${u.name} added. ${u.phone_note}`); }
       setForm(null); qc.invalidateQueries({ queryKey: ["users"] }); qc.invalidateQueries({ queryKey: ["leave-team"] });
     } catch (e) { setErr(e); }
   };
