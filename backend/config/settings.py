@@ -225,6 +225,7 @@ SEDUISANT = {
     "KIOSK_QR_GRACE_SECONDS": 3,                # a scan sent just as the code changed still counts
     "STAFF_QR_SECONDS": 30,                     # a staff member's own clock-in QR works for 30 seconds, once
     # Late / leaving early: compared with her rostered shift (or these times when she has no shift that day)
+    "TRIAL_CREDIT_DAYS": 30,                    # a paid first trial can be taken off a package within this many days (0 = any time)
     "REFERRAL_GIFT_SERVICE": "",                # treatment (id) a referred client gets free; "" = no gift
     "REFERRAL_GIFT_DAYS": 90,                   # days she has to use it
     "ATTENDANCE_LATE_GRACE_MIN": 5,             # clocking in more than this after the start counts as late

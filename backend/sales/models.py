@@ -71,6 +71,10 @@ class InvoiceLine(models.Model):
                                      help_text="Price before discount (the item's maximum price, or the marked-up price) at time of sale")
     marked_up_from = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True,
                                          help_text="The item's listed price when staff sold it marked up")
+    trial_credit_from = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="trial_credit_uses",
+                                          help_text="The first-trial line whose price was taken off this one")
+    trial_credit = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
+                                       help_text="Amount taken off this line for the first trial she paid for")
     discount_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0"))
     promo_campaign = models.ForeignKey("catalog.PromoCampaign", null=True, blank=True, on_delete=models.PROTECT,
                                        related_name="+")

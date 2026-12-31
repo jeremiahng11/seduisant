@@ -288,7 +288,12 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
             pct = max(disc.pct_off(item.max_price, price), Decimal("0"))
         marked_from = item.max_price if marked is not None else None
         listed = marked if marked is not None else item.max_price
+        trial_line, trial_amt = None, Decimal("0")
+        if spec.get("trial_credit_line_id") and combo is None:
+            from sales import trial_credit
+            price, trial_amt, trial_line = trial_credit.apply(spec, client, it, price, int(spec.get("qty", 1)))
         line = InvoiceLine.objects.create(invoice=inv, item_type=it, qty=int(spec.get("qty", 1)), unit_price=price,
+                                          trial_credit_from=trial_line, trial_credit=trial_amt,
                                           min_price=item.min_price, max_price=item.max_price, promo_campaign=promo,
                                           list_price=item.max_price * combo.units if combo else listed,
                                           marked_up_from=marked_from,
@@ -308,7 +313,8 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
     audit.log("invoice.create", actor=by, outlet=outlet, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "client": getattr(client, "code", None), "total": total, "status": inv.status,
                      "due_date": due_date, "lines": [{"type": l.item_type, "item": l.item.name, "qty": l.qty,
-                                                      "price": l.unit_price, "listed": l.list_price, "marked_up_from": l.marked_up_from, "combo": l.combo_id, "set": l.product_set_id,
+                                                      "price": l.unit_price, "listed": l.list_price, "marked_up_from": l.marked_up_from,
+                                                      "trial_credit": l.trial_credit, "trial_from": l.trial_credit_from_id, "combo": l.combo_id, "set": l.product_set_id,
                                                       "voucher": l.voucher_id} for l in inv.lines.all()]})
     if needs_approval:
         from core.models import Role, User

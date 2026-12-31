@@ -50,7 +50,7 @@ def _money(v, cur):
 
 
 ZH = {"INVOICE": "发票", "Issued": "开具日期", "Due": "到期日", "BILL TO": "账单对象", "Walk-in client": "散客", "Member": "会员",
-      "Item": "项目", "Qty": "数量", "Unit price": "单价", "Amount": "金额", "less": "减", "discount": "折扣",
+      "Item": "项目", "Qty": "数量", "Unit price": "单价", "Amount": "金额", "less": "减", "discount": "折扣", "less first trial": "扣除首次体验",
       "Rounding": "进位调整", "Total": "总计", "Refunded": "已退款", "PAID": "已付款", "on": "于", "by": "，付款方式：",
       "Thank you.": "谢谢。", "CANCELLED": "已取消", "Nothing to pay.": "无需付款。", "Notes:": "备注：",
       "Terms &amp; Conditions": "条款与条件", "LHDN e-Invoice": "LHDN 电子发票", "e-Invoice no.": "电子发票号码",
@@ -113,6 +113,8 @@ def render(inv, lang="en"):
         if l.discount_percent and l.list_price and l.discount_percent > 0:
             name += (f"<br/><font size=8 color='#6B7075'>{_money(l.list_price, cur)} {L('less')} "
                      f"{l.discount_percent.normalize():f}% {L('discount')}</font>")
+        if l.trial_credit:
+            name += (f"<br/><font size=8 color='#6B7075'>{L('less first trial')} {_money(l.trial_credit, cur)}</font>")
         rows.append([Paragraph(name, base), str(l.qty), _money(l.unit_price, cur), _money(l.amount, cur)])
     if inv.rounding:
         rows.append(["", "", P(L("Rounding"), right), P(_money(inv.rounding, cur), right)])

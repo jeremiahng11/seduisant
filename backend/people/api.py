@@ -245,6 +245,12 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
             raise BusinessError("forbidden", "Read only", 403)
         return super().partial_update(request, *args, **kwargs)
 
+    @action(detail=True, methods=["get"], url_path="trial-credits")
+    def trial_credits(self, request, pk=None):
+        """Paid first trials she can still have taken off a package."""
+        from sales.trial_credit import available
+        return Response(available(self.get_object().pk))
+
     @action(detail=True, methods=["get"])
     def ic(self, request, pk=None):
         """The full IC / passport number, for staff who look after clients. Every look is logged."""
