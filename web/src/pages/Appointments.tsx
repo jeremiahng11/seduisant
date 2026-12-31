@@ -193,16 +193,16 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
         {["AWAITING_PAYMENT", "CONFIRMED"].includes(a.status) && (
           <>
             <Field label="Move to"><input type="datetime-local" className="input" value={newStart} onChange={(e) => setNewStart(e.target.value)} /></Field>
-            <button className="btn" disabled={!newStart} onClick={() => act("Rescheduling", (pin) => api(`/appointments/${a.id}/reschedule`, { body: { start: new Date(newStart).toISOString(), pin } }))}>Reschedule (PIN)</button>
+            <button className="btn" disabled={!newStart} onClick={() => act("Rescheduling", (pin) => api(`/appointments/${a.id}/reschedule`, { body: { start: new Date(newStart).toISOString(), pin } }))}>Reschedule</button>
             {a.therapist && <><Field label="Assign stand-in">
               <select className="input" value={standin} onChange={(e) => setStandin(e.target.value)}>
                 <option value="">Choose beautician…</option>
                 {staff.filter((s) => s.id !== a.therapist).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
             </Field>
-            <button className="btn" disabled={!standin} onClick={() => act("Assigning a stand-in", (pin) => api(`/appointments/${a.id}/standin`, { body: { staff: Number(standin), pin } }))}>Assign stand-in (PIN) — commission moves to the stand-in</button></>}
+            <button className="btn" disabled={!standin} onClick={() => act("Assigning a stand-in", (pin) => api(`/appointments/${a.id}/standin`, { body: { staff: Number(standin), pin } }))}>Assign stand-in — commission moves to the stand-in</button></>}
             <Field label="Cancellation reason"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
-            <button className="btn danger" disabled={!reason} onClick={() => act("Cancelling a booking", (pin) => api(`/appointments/${a.id}/cancel`, { body: { reason, pin } }))}>Cancel booking (PIN)</button>
+            <button className="btn danger" disabled={!reason} onClick={() => act("Cancelling a booking", (pin) => api(`/appointments/${a.id}/cancel`, { body: { reason, pin } }))}>Cancel booking</button>
           </>
         )}
       </div>
@@ -382,7 +382,6 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
         </Field>
       )}
       <Field label="Notes (optional)"><input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. wants to try a facial, consult first" /></Field>
-      {sameDay && <div className="note warn small">Same-day booking — you'll need today's outlet PIN.</div>}
       {mode === "time" && !service && <div className="note small">Booked as <b>treatment to be decided</b>. The time is held for her; add the treatment later with <b>Add treatment &amp; invoice</b> on the booking.</div>}
       <ErrorText error={err} />
       <button className="btn p" style={{ justifyContent: "center", marginTop: "auto" }} disabled={!ready} onClick={submit}>

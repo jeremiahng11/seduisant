@@ -85,6 +85,8 @@ def verify(outlet_id, code, user, action, entity="", entity_id=""):
     attempts = cache.get(lock_key, 0)
     if attempts >= int(conf.get("PIN_MAX_ATTEMPTS")):
         raise BusinessError("pin_locked", "Too many wrong PINs. Try again later or ask HQ.", 423)
+    if not code:        # no PIN typed yet (the screen tries without one first): not a wrong attempt
+        raise BusinessError("pin_invalid", "Enter today's outlet PIN", 403, extra={"pin_required": True})
     pin = DailyPin.objects.filter(outlet_id=outlet_id, date=today()).first()
     if not pin or not code or not check_password(str(code), pin.pin_hash):
         cache.set(lock_key, attempts + 1, int(conf.get("PIN_LOCK_MINUTES")) * 60)

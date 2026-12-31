@@ -245,3 +245,14 @@ def test_change_beautician_no_pin_but_moving_still_needs_it(api, frontdesk, hq, 
     assert r.status_code == 200 and r.data == {"same_day_booking": False, "change_beautician": True, "cancel_or_move": True}
     with pytest.raises(BusinessError):
         bk.reschedule(a, frontdesk, a.start, therapist=cindy.staff_profile)
+
+
+def test_missing_pin_is_not_a_wrong_attempt(db, jb, manager):
+    from django.core.cache import cache
+    from core import pins
+    from core.errors import BusinessError
+    for _ in range(8):
+        with pytest.raises(BusinessError) as e:
+            pins.verify(jb.pk, "", manager, "test")
+        assert e.value.extra.get("pin_required")
+    assert cache.get(f"pinlock:{manager.pk}:{jb.pk}", 0) == 0
