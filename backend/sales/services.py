@@ -53,6 +53,23 @@ def check_price(item_type, item, unit_price, outlet_id, promo_campaign=None):
     return InvoiceLine.PriceStatus.NEEDS_APPROVAL
 
 
+def _markup_price(item, spec):
+    """Selling above the listed price (a mark-up): only ever higher than the price, never lower."""
+    try:
+        price = Decimal(str(spec["markup_price"])).quantize(disc.CENT)
+    except Exception:
+        raise BusinessError("bad_markup", "Enter the marked-up price as a number, e.g. 388")
+    if item.max_price <= 0:
+        raise BusinessError("no_price", f"{item.name} has no price yet. Ask HQ to set its maximum price.")
+    if price < item.max_price:
+        raise BusinessError("markup_below_price", f"A mark-up can only raise the price: {item.name} is "
+                            f"{currency.fmt(item.max_price)}, so enter that or more. To lower it, give a discount.",
+                            extra={"price": str(item.max_price)})
+    if spec.get("voucher_id") or spec.get("discount_percent") not in (None, "", "0", 0) or spec.get("discount_amount") not in (None, ""):
+        raise BusinessError("markup_with_discount", "A line can have a mark-up or a discount, not both")
+    return price
+
+
 def _discounted_price(kind, item, spec, by):
     """Price for a staff invoice line: the maximum price less a discount no bigger than the allowed limit."""
     list_price = item.max_price
@@ -256,6 +273,8 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
             promo = None
         if combo is not None:
             price, status, pct = combo.price, InvoiceLine.PriceStatus.OK, Decimal("0")
+        elif staff_pricing and promo is None and spec.get("markup_price") not in (None, ""):
+            price, status, pct = _markup_price(item, spec), InvoiceLine.PriceStatus.OK, Decimal("0")
         elif staff_pricing and disc.rule() == "DISCOUNT" and promo is None:
             price, pct, voucher = _discounted_price(it, item, spec, by)
             status = InvoiceLine.PriceStatus.OK
@@ -282,7 +301,7 @@ def create_invoice(*, outlet, client, channel, lines, by, appointment=None, due_
     audit.log("invoice.create", actor=by, outlet=outlet, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "client": getattr(client, "code", None), "total": total, "status": inv.status,
                      "due_date": due_date, "lines": [{"type": l.item_type, "item": l.item.name, "qty": l.qty,
-                                                      "price": l.unit_price, "combo": l.combo_id, "set": l.product_set_id,
+                                                      "price": l.unit_price, "listed": l.list_price, "combo": l.combo_id, "set": l.product_set_id,
                                                       "voucher": l.voucher_id} for l in inv.lines.all()]})
     if needs_approval:
         from core.models import Role, User
