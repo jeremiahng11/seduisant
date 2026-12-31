@@ -325,7 +325,7 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
       )}
       <Field label={mode === "time" ? (client && owned.length ? "Treatment (or pick one above)" : "Treatment (optional)") : "Treatment"}>
         <select className="input" value={service} onChange={(e) => pickService(e.target.value)}>
-          <option value="">{mode === "time" ? "Decide later — add it with the invoice" : "Choose…"}</option>
+          <option value="">{mode === "time" ? "Decide later (e.g. first trial) — choose at the outlet" : "Choose…"}</option>
           {services.map((s: any) => <option key={s.id} value={s.id}>{s.name} · {s.duration_min} min{s.normal_price ? ` · ${rm(s.normal_price)}` : ""}</option>)}
         </select>
       </Field>

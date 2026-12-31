@@ -122,3 +122,39 @@ def test_walk_in_has_no_wallet(api, frontdesk, jb, svc):
     r = api(frontdesk).post(f"/api/invoices/{inv['id']}/pay", {"payments": [{"method": "WALLET", "amount": inv["total"]}]},
                             format="json")
     assert r.status_code == 400 and r.data["code"] == "wallet_no_client"
+
+
+# ---------------------------------------------------------------- first trial taken off the package
+def test_first_trial_price_comes_off_the_package(api, frontdesk, hq, tess, jb, svc):
+    from datetime import timedelta as td
+    from sales.models import Invoice
+    trial, course = svc["FC-001"], svc["FC-024"]
+    assert trial.one_per_client
+    c = tess.client
+    t = api(frontdesk).post("/api/invoices", {"outlet": jb.pk, "client": c.pk,
+                                              "lines": [{"item_type": "SERVICE", "item_id": trial.pk, "qty": 1}]}, format="json").data
+    api(frontdesk).post(f"/api/invoices/{t['id']}/pay", {"method": "CASH", "amount": t["total"]}, format="json")
+    paid = D(t["total"])
+    avail = api(frontdesk).get(f"/api/clients/{c.pk}/trial-credits").data
+    assert len(avail) == 1 and D(avail[0]["amount"]) == paid
+    tid = avail[0]["line_id"]
+    # 10 sessions after the trial: the trial price comes off (spread over the sessions)
+    body = {"outlet": jb.pk, "client": c.pk, "lines": [{"item_type": "SERVICE", "item_id": course.pk, "qty": 10,
+                                                        "trial_credit_line_id": tid}]}
+    r = api(frontdesk).post("/api/invoices", body, format="json")
+    assert r.status_code == 201, r.data
+    line = r.data["lines"][0]
+    each = (paid / 10).quantize(D("0.01"))
+    assert D(line["trial_credit"]) == each * 10 and D(line["unit_price"]) == course.max_price - each
+    assert D(r.data["total"]) == course.max_price * 10 - each * 10
+    assert api(frontdesk).get(f"/api/clients/{c.pk}/trial-credits").data == []
+    # only once
+    r2 = api(frontdesk).post("/api/invoices", body, format="json")
+    assert r2.status_code == 400 and r2.data["code"] == "trial_credit_used"
+    # cancelling that invoice frees it again
+    assert api(hq).post(f"/api/invoices/{r.data['id']}/void", {"reason": "Wrong package"}, format="json").status_code == 200
+    assert len(api(frontdesk).get(f"/api/clients/{c.pk}/trial-credits").data) == 1
+    # too long ago (more than 30 days): not offered
+    Invoice.objects.filter(pk=t["id"]).update(paid_at=timezone.now() - td(days=31))
+    assert api(frontdesk).get(f"/api/clients/{c.pk}/trial-credits").data == []
+    assert api(frontdesk).post("/api/invoices", body, format="json").data["code"] == "trial_credit_unavailable"

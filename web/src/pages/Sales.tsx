@@ -71,7 +71,7 @@ export function Pos() {
         <tbody>{data.map((i: any) => (
           <tr key={i.id}><td className="b">{i.code}<div className="small muted">{fmtDateTime(i.created_at)}{i.due_date && ` · due ${i.due_date}`}</div></td>
             <td>{i.client_name || "Walk-in"}{i.sent_at && <div className="small muted">sent {fmtDateTime(i.sent_at)}</div>}</td><td className="small">{i.outlet_name}</td>
-            <td className="small">{i.lines.map((l: any) => <div key={l.id}>{l.qty}× {l.name} @ {rm(l.unit_price)}{Number(l.discount_percent) > 0 && <span className="muted"> ({Number(l.discount_percent)}% off {rm(l.list_price)})</span>}{l.marked_up_from && <span className="muted"> (marked up from {rm(l.marked_up_from)})</span>} {l.price_status !== "OK" && <Badge tone={l.price_status === "NEEDS_APPROVAL" ? "amber" : "plum"}>{l.price_status.replace("_", " ").toLowerCase()}</Badge>}</div>)}</td>
+            <td className="small">{i.lines.map((l: any) => <div key={l.id}>{l.qty}× {l.name} @ {rm(l.unit_price)}{Number(l.discount_percent) > 0 && <span className="muted"> ({Number(l.discount_percent)}% off {rm(l.list_price)})</span>}{l.marked_up_from && <span className="muted"> (marked up from {rm(l.marked_up_from)})</span>}{Number(l.trial_credit) > 0 && <span className="muted"> (less first trial {rm(l.trial_credit)})</span>} {l.price_status !== "OK" && <Badge tone={l.price_status === "NEEDS_APPROVAL" ? "amber" : "plum"}>{l.price_status.replace("_", " ").toLowerCase()}</Badge>}</div>)}</td>
             <td className="num b">{rm(i.total)}{Number(i.refunded) > 0 && <div className="small muted">refunded {rm(i.refunded)}</div>}</td>
             <td>{i.refund_status === "REFUNDED" ? <Badge tone="red">refunded</Badge> : i.refund_status === "PARTLY_REFUNDED" ? <Badge tone="amber">partly refunded</Badge>
               : i.status === "UNPAID" && Number(i.paid_amount) > 0 ? <Badge tone="amber">partly paid</Badge>
@@ -234,6 +234,11 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
   const linePrice = (l: any) => l.it.t === "SET" ? Number(l.it.price) : l.combo ? Number(comboOf(l)?.price || 0) : isMark(l) && !isDisc(l) ? Number(l.markPrice || 0)
     : isDisc(l) ? (hasAmt(l) ? Math.round((base(l) - Number(l.discAmt)) * 100) / 100 : Math.round(base(l) * (100 - Number(l.disc || 0))) / 100) : Number(l.price || 0);
   const overCap = (l: any) => isDisc(l) && pctOf(l) > capOf(l) + 0.0001;
+  // her first trial (paid) can come off a package / course she signs now
+  const { data: trials = [] } = useQuery({ queryKey: ["trial-credits", client?.id], enabled: !!client?.id, queryFn: () => api(`/clients/${client.id}/trial-credits`) });
+  const trialOf = (l: any) => (l.trial ? (trials as any[]).find((t: any) => t.line_id === l.trial) : null);
+  const trialEach = (l: any) => { const t = trialOf(l); return t ? Math.floor((Number(t.amount) / (l.qty || 1)) * 100) / 100 : 0; };
+  const trialOk = (l: any) => ["PACKAGE", "SERVICE"].includes(l.it.t) && !l.combo && !l.promo;
   const voucherOf = (l: any) => (vouchers as any[]).find((v: any) => String(v.id) === String(l.voucher));
   const badDisc = (l: any) => isDisc(l) && (pctOf(l) < 0 || pctOf(l) >= 100 || (overCap(l) && !canExceed)
     || (!!voucherOf(l) && (Number(l.discAmt) > Number(voucherOf(l).amount) || l.qty !== 1)));
@@ -242,7 +247,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
     setIq("");
   };
   const upd = (i: number, k: string, v: any) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
-  const total = lines.reduce((s, l) => s + linePrice(l) * l.qty, 0);
+  const total = lines.reduce((s, l) => s + (linePrice(l) - trialEach(l)) * l.qty, 0);
   const submit = async () => {
     setErr(null);
     try {
@@ -255,7 +260,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
         : l.combo ? { item_type: l.it.t, item_id: l.it.id, qty: l.qty, combo_id: Number(l.combo),
           credits: creditsBody(l) }
         : { item_type: l.it.t, item_id: l.it.id, qty: l.qty, ...(isMark(l) ? { markup_price: l.markPrice } : {}), ...(isDisc(l) ? (l.voucher ? { voucher_id: Number(l.voucher), discount_amount: l.discAmt } : hasAmt(l) ? { discount_amount: l.discAmt } : { discount_percent: l.disc || "0" }) : { unit_price: l.promo && discMode && !l.priceTouched ? l.it.max_price : l.price }),
-          promo_campaign_id: l.promo || undefined, reason: l.reason,
+          promo_campaign_id: l.promo || undefined, reason: l.reason, trial_credit_line_id: l.trial || undefined,
           credits: creditsBody(l) })) } });
       const r = booking && bk.date === isoDate(new Date()) ? await runPin("Same-day booking", go) : await go();
       if (r) setInv(r);
@@ -310,6 +315,20 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
               </div>)}
           </Field>
           {isInv && can("pricing.approve") && <button className="btn sm" style={{ alignSelf: "flex-start" }} onClick={addCustom}><Plus size={14} />Other charge</button>}
+          {client && !lines.length && !forBooking && <div className="small muted">First trial and she hasn't decided the treatment? Book her visit in <b>Appointments → New booking</b> and leave the treatment as "Decide later". Choose it on the booking when she arrives.</div>}
+          {(trials as any[]).map((t: any) => {
+            const on = lines.findIndex((l) => l.trial === t.line_id);
+            const can2 = lines.map((l, i) => [l, i] as [any, number]).filter(([l]) => trialOk(l));
+            return (
+              <div key={t.line_id} className="note small col" style={{ gap: 6 }}>
+                <span><b>First trial paid:</b> {t.service} · {rm(t.amount)} on {fmtDateTime(t.paid_at)} ({t.invoice}){t.use_by && <> · can be used until {t.use_by}</>}. If she signs a package or course now, take it off:</span>
+                {can2.length ? <select className="input" value={on >= 0 ? String(on) : ""} onChange={(e) => {
+                  const idx = e.target.value === "" ? -1 : Number(e.target.value);
+                  setLines(lines.map((l, j) => (j === idx ? { ...l, trial: t.line_id } : l.trial === t.line_id ? { ...l, trial: undefined } : l)));
+                }}><option value="">Don't take it off</option>{can2.map(([l, i]) => <option key={i} value={i}>{l.it.name}{l.qty > 1 ? ` × ${l.qty}` : ""}</option>)}</select>
+                  : <span className="muted">Add the package or treatment sessions she's signing to take it off.</span>}
+              </div>);
+          })}
           {lines.map((l, i) => {
             if (l.it.t === "SET") return (
               <div key={i} className="card col" style={{ gap: 8 }}>
@@ -341,7 +360,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
                     <Field label={`Client pays (${CURRENCY.symbol})`}><input className="input" readOnly value={(linePrice(l) * l.qty).toFixed(2)} style={{ width: 110 }} /></Field>
                   </div>
                   <div className="small muted">{l.qty * (comboOf(l)?.units || 0)} units to hand over.</div>
-                  <CreditSplit l={l} staff={staff} amount={linePrice(l) * l.qty} client={client} onChange={(c) => upd(i, "credits", c)} /></> : <>
+                  <CreditSplit l={l} staff={staff} amount={(linePrice(l) - trialEach(l)) * l.qty} client={client} onChange={(c) => upd(i, "credits", c)} /></> : <>
                 {discMode ? <div className="small muted">Price {rm(l.it.max_price)} · {capOf(l) > 0 ? `you can give up to ${capOf(l)}% off` : "no discount allowed on this item"}{canExceed ? " (you may go beyond it)" : ""}</div>
                   : <div className="small muted">Allowed: {rm(l.it.min_price)} – {rm(l.it.max_price)} · normal {rm(l.it.normal_price)}</div>}
                 {canMark(l) && <div className="row" style={{ gap: 6 }}>
@@ -361,7 +380,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
                     : !isMark(l) && <Field label={`Price (${CURRENCY.symbol})`}><input className="input" type="number" step="0.01" value={l.price} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, price: e.target.value, priceTouched: true } : x)))} /></Field>}
                   <Field label="Qty"><input className="input" type="number" min={1} value={l.qty} onChange={(e) => upd(i, "qty", Number(e.target.value))} style={{ width: 70 }} /></Field>
                 </div>
-                <CreditSplit l={l} staff={staff} amount={linePrice(l) * l.qty} client={client} onChange={(c) => upd(i, "credits", c)} />
+                <CreditSplit l={l} staff={staff} amount={(linePrice(l) - trialEach(l)) * l.qty} client={client} onChange={(c) => upd(i, "credits", c)} />
                 {isDisc(l) && vouchers.filter((v: any) => v.scope === "ANY" || v.scope === l.it.t).length > 0 && <Field label="Voucher">
                   <select className="input" value={l.voucher || ""} onChange={(e) => {
                     const v = (vouchers as any[]).find((x: any) => String(x.id) === e.target.value);
@@ -378,6 +397,7 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
                   setLines(lines.map((x, j) => (j === i ? { ...x, promo: e.target.value, ...(hit ? { price: hit.promo_price, priceTouched: true } : {}) } : x)));
                 }}>
                   <option value="">None</option>{promos.filter((p: any) => p.live && p.items.some((x: any) => x[({ SERVICE: "service", PACKAGE: "package", PRODUCT: "product" } as any)[l.it.t]] === l.it.id)).map((p: any) => <option key={p.id} value={p.id}>{p.name} · {rm(p.items.find((x: any) => x[({ SERVICE: "service", PACKAGE: "package", PRODUCT: "product" } as any)[l.it.t]] === l.it.id)?.promo_price)}</option>)}</select></Field>
+                {trialOf(l) && <div className="small" style={{ color: "#4E7A51" }}>Less first trial {rm(trialEach(l) * l.qty)}{l.qty > 1 && ` (${rm(trialEach(l))} off each)`}: she pays {rm((linePrice(l) - trialEach(l)) * l.qty)} for this line.</div>}
                 {above && !isMark(l) && <div className="error">Above the maximum price. Use Mark up to sell above it.</div>}
                 {badMark(l) && <div className="error">A mark-up can only raise the price: enter {rm(l.it.max_price)} or more. To give a lower price, switch back to the listed price and give a discount.</div>}
                 {isMark(l) && !badMark(l) && Number(l.markPrice) > Number(l.it.max_price) && <div className="small muted">Marked up {rm(Number(l.markPrice) - Number(l.it.max_price))} ({Math.round((Number(l.markPrice) / Number(l.it.max_price) - 1) * 1000) / 10}%) above {rm(l.it.max_price)}.{isDisc(l) && <> Any discount is taken off {rm(l.markPrice)}.</>}</div>}</>}

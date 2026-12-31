@@ -107,9 +107,30 @@ export function Settings() {
       </div>
       <InvoiceBranding />
       <ReferralGift />
+      <TrialCredit />
       <PrivacyContact />
       <MonitoringTest />
     </Page>
+  );
+}
+
+/* How long after paying for a first trial it can still be taken off a package. */
+function TrialCredit() {
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ["trial-credit-settings"], queryFn: () => api("/settings/trial-credit") });
+  const [d, setD] = useState<string | null>(null);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState<any>(null);
+  return (
+    <div className="card col" style={{ maxWidth: 640, marginTop: 16, gap: 8 }}>
+      <h3>First trial → package</h3>
+      <p className="small muted" style={{ margin: 0 }}>When a client who paid for a first trial (a treatment marked "one per client") signs a package or a course of sessions, staff can take the trial price off it, once. This sets how long after the trial that's allowed.</p>
+      <div className="row" style={{ gap: 8, alignItems: "flex-end" }}>
+        <Field label="Days after the trial (0 = any time)"><input className="input" type="number" min={0} max={365} style={{ width: 100 }} value={d ?? data?.days ?? 30} onChange={(e) => setD(e.target.value)} /></Field>
+        <button className="btn p" disabled={d === null} onClick={async () => { setErr(null); setMsg(""); try { await api("/settings/trial-credit", { method: "PUT", body: { days: Number(d) } }); setD(null); qc.invalidateQueries({ queryKey: ["trial-credit-settings"] }); setMsg("Saved."); } catch (e) { setErr(e); } }}>Save</button>
+      </div>
+      <ErrorText error={err} />{msg && <div className="note small">{msg}</div>}
+    </div>
   );
 }
 
