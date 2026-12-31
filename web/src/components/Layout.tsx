@@ -76,6 +76,9 @@ function PinProvider({ children }: { children: ReactNode }) {
 
   const run: Runner = async (label, fn) => {
     if (can("bookings.all", "refund.direct")) return fn(undefined);
+    // try without a PIN first: HQ may have switched the PIN off for this kind of action (e.g. same-day booking,
+    // change of beautician). Only if the server asks for one does the PIN box open.
+    try { return await fn(undefined); } catch (e: any) { if (!e?.data?.pin_required) throw e; }
     setPin(""); setErr(null); setRequested(false); setState({ label });
     return new Promise((resolve) => (pending.current = { fn, resolve }));
   };
