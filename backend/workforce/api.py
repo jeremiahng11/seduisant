@@ -377,7 +377,10 @@ class DeviceViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     serializer_class = _S
 
     def get_queryset(self):
-        qs = Device.objects.select_related("user")
+        qs = Device.objects.select_related("user").order_by("-created_at")
+        if self.request.query_params.get("waiting") in ("1", "true"):
+            # phones waiting for approval (not the long list of every approved phone)
+            qs = qs.filter(approved=False, approved_by__isnull=True, user__is_active=True)
         u = self.request.user
         return qs if u.has_cap("attendance.all") else qs.filter(user__outlet_id=u.outlet_id)
 

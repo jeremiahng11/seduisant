@@ -203,7 +203,7 @@ export function Attendance() {
   const today = isoDate(new Date());
   const { data: events = [] } = useQuery({ queryKey: ["clock", today], queryFn: () => list(`/attendance?at__date=${today}&limit=500`), refetchInterval: 20000 });
   const { data: corr = [] } = useQuery({ queryKey: ["corr"], queryFn: () => list("/attendance-corrections?limit=50") });
-  const { data: devices = [] } = useQuery({ queryKey: ["devices"], queryFn: () => list("/devices?limit=200") });
+  const { data: devices = [] } = useQuery({ queryKey: ["devices"], queryFn: () => list("/devices?waiting=1&limit=200"), refetchInterval: 20000 });
   const blocked = events.filter((e: any) => e.result === "BLOCKED");
   const [find, setFind] = useState("");
   const decide = async (id: number, approve: boolean) => { await api(`/attendance-corrections/${id}/decide`, { body: { approve } }); qc.invalidateQueries({ queryKey: ["corr"] }); };

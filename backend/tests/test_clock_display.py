@@ -65,3 +65,15 @@ def test_display_unlock_renews_itself(api, owner, jb):
     old = signing.dumps({"v": signing.loads(tok, salt="clock-display")["v"]}, salt="clock-display")
     q = anon.get("/api/clock-display/qr", {"outlet": jb.pk}, HTTP_X_CLOCK_DISPLAY=old)
     assert q.status_code == 200 and q.data.get("display_token")
+
+
+def test_phones_waiting_list_is_not_lost_among_approved_phones(api, owner, cindy):
+    from core.models import User
+    from workforce.models import Device
+    # lots of approved phones (other staff), then one new phone waiting
+    for i in range(230):
+        u = User.objects.create_user(f"+6011999{i:05d}", name=f"Staff {i}", role="STAFF")
+        Device.objects.create(user=u, device_hash=f"h{i}", label="First phone", approved=True)
+    Device.objects.create(user=cindy, device_hash="new-one", label="New phone", approved=False)
+    rows = api(owner).get("/api/devices", {"waiting": 1, "limit": 200}).data["results"]
+    assert [r["user"] for r in rows] == [cindy.pk]
