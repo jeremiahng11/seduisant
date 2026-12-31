@@ -98,9 +98,57 @@ def verify(outlet_id, code, user, action, entity="", entity_id=""):
     return True
 
 
+# Booking actions whose PIN HQ can switch on or off in Settings → Daily PIN rules.
+OPTIONAL = {
+    "same_day_booking": "PIN_SAME_DAY_BOOKING",
+    "change_beautician": "PIN_CHANGE_BEAUTICIAN",
+    "assign_standin": "PIN_CHANGE_BEAUTICIAN",
+    "cancel": "PIN_CANCEL_OR_MOVE",
+    "reschedule": "PIN_CANCEL_OR_MOVE",
+}
+
+
+def pin_needed(action):
+    key = OPTIONAL.get(action)
+    return True if key is None else bool(conf.get(key))
+
+
 def authorise(user, outlet_id, pin, direct_cap, action, entity="", entity_id=""):
-    """Protected action gate: users with `direct_cap` (HQ) pass; everyone else needs today's PIN."""
+    """Protected action gate: users with `direct_cap` (HQ) pass; everyone else needs today's PIN (unless HQ has
+    switched the PIN off for this kind of action; the caller has already checked the user may do it at all)."""
     if user.has_cap(direct_cap):
         return "direct"
+    if not pin_needed(action):
+        return "no_pin"
     verify(outlet_id, pin, user, action, entity, entity_id)
     return "pin"
+
+
+def rules_api():
+    from rest_framework.decorators import api_view, permission_classes
+    from rest_framework.response import Response
+
+    from core.permissions import HasCap
+    names = {"same_day_booking": "PIN_SAME_DAY_BOOKING", "change_beautician": "PIN_CHANGE_BEAUTICIAN",
+             "cancel_or_move": "PIN_CANCEL_OR_MOVE"}
+
+    @api_view(["GET", "PUT"])
+    @permission_classes([HasCap.of("settings.manage", "pins.hold")])
+    def view(request):
+        """Which booking actions need the outlet's daily PIN (HQ never needs it)."""
+        from core.models import SystemSetting
+        before = {k: bool(conf.get(v)) for k, v in names.items()}
+        if request.method == "PUT":
+            for k, key in names.items():
+                if k in request.data:
+                    SystemSetting.objects.update_or_create(key=key, defaults={"value": bool(request.data[k])})
+                    cache.delete(f"setting:{key}")
+            after = {k: bool(conf.get(v)) for k, v in names.items()}
+            audit.log("settings.pin_rules", actor=request.user, entity="Setting", entity_id="pin_rules",
+                      before=before, after=after)
+            return Response(after)
+        return Response(before)
+    return view
+
+
+pin_rules = rules_api()

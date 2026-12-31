@@ -46,6 +46,25 @@ export function Reviews() {
 }
 
 /* ---------------- Daily PIN ---------------- */
+/* Which booking actions need the daily PIN at the outlets (HQ never needs it). */
+function PinRules() {
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ["pin-rules"], queryFn: () => api("/settings/pin-rules") });
+  const [err, setErr] = useState<any>(null);
+  const set = async (k: string, v: boolean) => { setErr(null); try { await api("/settings/pin-rules", { method: "PUT", body: { [k]: v } }); qc.invalidateQueries({ queryKey: ["pin-rules"] }); } catch (e) { setErr(e); } };
+  const rows: [string, string][] = [["same_day_booking", "Booking an appointment for today"], ["change_beautician", "Changing the beautician (or assigning a stand-in)"],
+    ["cancel_or_move", "Cancelling or moving a booking"]];
+  if (!data) return null;
+  return (
+    <div className="card col" style={{ gap: 6, marginBottom: 16 }}>
+      <b>When outlets need the PIN for bookings</b>
+      {rows.map(([k, label]) => <label key={k} className="row small" style={{ gap: 8 }}><input type="checkbox" checked={!!data[k]} onChange={(e) => set(k, e.target.checked)} />{label}<span className="muted">— {data[k] ? "PIN needed" : "no PIN"}</span></label>)}
+      <span className="small muted">Only staff allowed to book at the outlet can do these either way, and every change is in the audit log. Refunds, voids and other protected actions always need the PIN.</span>
+      <ErrorText error={err} />
+    </div>
+  );
+}
+
 export function Pins() {
   const { can } = useAuth();
   return can("pins.hold") ? <PinControl /> : <PinRequestPage />;
@@ -65,6 +84,7 @@ function PinControl() {
   const decide = async (id: number, approve: boolean) => { await api(`/pin-requests/${id}/decide`, { body: { approve } }); qc.invalidateQueries({ queryKey: ["pinreqs"] }); };
   return (
     <Page title="Daily PIN Control" sub="One 4-digit PIN per outlet, new every midnight. Outlets don't hold it — they request it and you send it.">
+      <PinRules />
       <div className="grid g2">
         <div className="col">
           {outlets.map((o: any) => (

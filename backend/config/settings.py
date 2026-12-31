@@ -227,6 +227,9 @@ SEDUISANT = {
     # Late / leaving early: compared with her rostered shift (or these times when she has no shift that day)
     "CLOCK_DISPLAY_PASSWORD": "",              # hashed; set in Settings. "" = the public clock-in display is off
     "CLOCK_DISPLAY_VERSION": 1,                 # bumped when the password changes: every tablet enters it again
+    "PIN_SAME_DAY_BOOKING": False,             # outlet staff need the daily PIN to book for today
+    "PIN_CHANGE_BEAUTICIAN": False,            # ... to change the beautician / assign a stand-in
+    "PIN_CANCEL_OR_MOVE": True,                # ... to cancel or move a booking
     "TRIAL_CREDIT_DAYS": 30,                    # a paid first trial can be taken off a package within this many days (0 = any time)
     "REFERRAL_GIFT_SERVICE": "",                # treatment (id) a referred client gets free; "" = no gift
     "REFERRAL_GIFT_DAYS": 90,                   # days she has to use it

@@ -502,7 +502,10 @@ def reschedule(appt, by, new_start, pin=None, therapist=None):
     appt = Appointment.objects.select_for_update().get(pk=appt.pk)
     if appt.status not in (S.AWAITING_PAYMENT, S.CONFIRMED):
         raise BusinessError("cannot_change", "This booking can no longer be changed")
-    how = _staff_change_allowed(by, appt, pin, "reschedule")
+    # only the beautician changes (same time): that's a change of beautician, not a move
+    only_doer = (therapist is not None and therapist != appt.therapist
+                 and timezone.localtime(new_start) == timezone.localtime(appt.start))
+    how = _staff_change_allowed(by, appt, pin, "change_beautician" if only_doer else "reschedule")
     new_start = timezone.localtime(new_start)
     if by.role == Role.CLIENT and new_start.date() <= timezone.localdate():
         raise BusinessError("no_same_day", "Same-day bookings are made by the outlet")
