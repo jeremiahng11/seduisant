@@ -1,9 +1,9 @@
 import { RecordLeave, ShiftEditor, TeamLeave } from "./Extra";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import { ChevronLeft, ChevronRight, Download, MonitorSmartphone, Upload } from "lucide-react";
-import { CURRENCY, api, download, fmtDateTime, fmtMins, fmtTime, isoDate, list, LOC } from "../api";
+import { CURRENCY, api, download, fmtDateTime, fmtMins, fmtTime, isoDate, list, LOC, publicApi } from "../api";
 import { useAuth } from "../auth";
 import { SelectOutlet } from "../components/Layout";
 import { Avatar, Badge, ErrorText, Field, matches, Modal, Page, SearchBox } from "../components/ui";
@@ -335,60 +335,111 @@ function AttendanceDay() {
 }
 
 /** Full-screen front-desk tablet page showing the rotating clock-in QR. */
-export function Kiosk() {
-  const { me, can } = useAuth();
-  const hq = can("bookings.all");
+/* The big clock + rotating QR, shared by the signed-in kiosk page and the public clock-in display. */
+function KioskFace({ load, title, side, footer }: { load: (() => Promise<any>) | null; title?: string; side?: any; footer?: any }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [left, setLeft] = useState(30);
   const [now, setNow] = useState(new Date());
   const [err, setErr] = useState("");
   const [name, setName] = useState("");
-  // HQ / admin (no outlet of their own) choose which outlet this tablet is at; remembered on this tablet
-  const [outlet, setOutlet] = useState<string>(() => new URLSearchParams(location.search).get("outlet") || (() => { try { return localStorage.getItem("kiosk_outlet") || ""; } catch { return ""; } })());
-  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets"), enabled: hq });
-  const use = me?.outlet ? String(me.outlet) : outlet;
   useEffect(() => {
-    if (!use) return;
+    const tick = setInterval(() => { setNow(new Date()); setLeft((l) => Math.max(0, l - 1)); }, 1000);
+    if (!load) return () => clearInterval(tick);
     let timer: any, alive = true;
-    const load = async () => {
+    const go = async () => {
       try {
-        const r = await api(`/attendance/kiosk?outlet=${use}`);
+        const r = await load();
         if (!alive) return;
         setErr(""); setName(r.outlet_name || "");
         if (canvas.current) await QRCode.toCanvas(canvas.current, r.token, { width: 380, margin: 1, color: { dark: "#2B3238" } });
         setLeft(r.refresh_in);
-        timer = setTimeout(load, Math.max(1, r.refresh_in) * 1000);
+        timer = setTimeout(go, Math.max(1, r.refresh_in) * 1000);
       } catch (e: any) {
         if (!alive) return;
-        setErr(e?.message || "Couldn't load the clock-in code"); timer = setTimeout(load, 10000);
+        setErr(e?.message || "Couldn't load the clock-in code"); timer = setTimeout(go, 10000);
       }
     };
-    load();
-    const tick = setInterval(() => { setNow(new Date()); setLeft((l) => Math.max(0, l - 1)); }, 1000);
+    go();
     return () => { alive = false; clearTimeout(timer); clearInterval(tick); };
-  }, [use]);
-  const pick = (v: string) => { setOutlet(v); try { localStorage.setItem("kiosk_outlet", v); } catch { /* */ } };
+  }, [load]);
   return (
-    <div style={{ height: "100%", background: "linear-gradient(150deg,#2B3238,#3E4850 60%,#5B4A3E)", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", gap: 64, padding: 40, flexWrap: "wrap" }}>
+    <div style={{ height: "100%", minHeight: "100vh", background: "linear-gradient(150deg,#2B3238,#3E4850 60%,#5B4A3E)", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", gap: 64, padding: 40, flexWrap: "wrap", boxSizing: "border-box" }}>
       <div>
         <img src="/logo-white.png" alt="" style={{ height: 54 }} />
         <div style={{ marginTop: 40, color: "#D8B48A", letterSpacing: ".12em", fontWeight: 600 }}>STAFF CLOCK-IN{name ? ` · ${name.toUpperCase()}` : ""}</div>
         <div style={{ fontSize: 110, fontWeight: 300, lineHeight: 1 }}>{now.toLocaleTimeString(LOC, { hour: "2-digit", minute: "2-digit", hour12: false })}</div>
         <div style={{ color: "#C9CFD3", fontSize: 18 }}>{now.toLocaleDateString(LOC, { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</div>
-        {hq && !me?.outlet && <select value={outlet} onChange={(e) => pick(e.target.value)}
-          style={{ marginTop: 24, padding: "8px 12px", borderRadius: 10, border: "none", fontSize: 15, color: "#2B3238", background: "#fff" }}>
-          <option value="">Which outlet is this tablet at?</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>}
+        {side}
       </div>
       <div style={{ textAlign: "center", maxWidth: 440 }}>
-        {!use ? <div style={{ background: "rgba(255,255,255,.08)", borderRadius: 28, padding: 40, fontSize: 18 }}>
-          {hq ? "Choose the outlet this tablet is at (on the left) to show its clock-in code." : "Your account isn't attached to an outlet. Ask HQ to set your outlet in Users & Roles."}</div> : <>
+        {!load ? (title ? <div style={{ background: "rgba(255,255,255,.08)", borderRadius: 28, padding: 40, fontSize: 18 }}>{title}</div> : null) : <>
           <div style={{ background: "#fff", borderRadius: 28, padding: 26, display: err ? "none" : "block" }}><canvas ref={canvas} /></div>
           {err && <div style={{ background: "rgba(255,255,255,.08)", borderRadius: 28, padding: 40, fontSize: 18 }}>{err}</div>}
-          <div style={{ marginTop: 18, fontSize: 17 }}>Staff scan this in the staff app · <b>seduisant-admin.onrender.com/staff → Clock</b></div>
+          <div style={{ marginTop: 18, fontSize: 17 }}>Staff scan this in the staff app · <b>{location.host}/staff → Clock</b></div>
           <div style={{ marginTop: 8, color: "#B9C1C6" }}>Code refreshes in {left}s — photos of it stop working</div></>}
+        {footer}
       </div>
     </div>
   );
+}
+
+const CD_TOKEN = "clock_display_token", CD_OUTLET = "clock_display_outlet";
+const ls = { get: (k: string) => { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+  set: (k: string, v: string) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch { /* */ } } };
+
+/* Public clock-in display (/clock-display): no account signed in. Unlocked with the password HQ sets in Settings,
+   then the outlet is chosen once; the tablet remembers both until HQ changes the password. */
+export function ClockDisplay() {
+  const [token, setToken] = useState(() => ls.get(CD_TOKEN));
+  const [outlet, setOutlet] = useState(() => ls.get(CD_OUTLET));
+  const [outlets, setOutlets] = useState<any[]>([]);
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const lock = (msg = "") => { ls.set(CD_TOKEN, ""); setToken(""); setErr(msg); };
+  useEffect(() => {
+    if (!token || outlet) return;
+    publicApi("/clock-display/outlets", { headers: { "X-Clock-Display": token } }).then(setOutlets).catch((e: any) => e?.status === 401 ? lock(e.message) : setErr(e?.message || ""));
+  }, [token, outlet]); // eslint-disable-line react-hooks/exhaustive-deps
+  const load = useMemo(() => (token && outlet ? async () => {
+    try { return await publicApi(`/clock-display/qr?outlet=${outlet}`, { headers: { "X-Clock-Display": token } }); }
+    catch (e: any) { if (e?.status === 401) lock(e.message); if (e?.code === "outlet_required") { ls.set(CD_OUTLET, ""); setOutlet(""); } throw e; }
+  } : null), [token, outlet]); // eslint-disable-line react-hooks/exhaustive-deps
+  const unlock = async () => {
+    setBusy(true); setErr("");
+    try { const r = await publicApi("/clock-display/unlock", { body: { password: pw } }); ls.set(CD_TOKEN, r.token); setToken(r.token); setOutlets(r.outlets); setPw(""); }
+    catch (e: any) { setErr(e?.message || "Couldn't unlock"); } finally { setBusy(false); }
+  };
+  const pick = (id: string) => { ls.set(CD_OUTLET, id); setOutlet(id); };
+  const card: any = { background: "rgba(255,255,255,.08)", borderRadius: 28, padding: 32, textAlign: "left", display: "flex", flexDirection: "column", gap: 12, minWidth: 320 };
+  if (!token) return <KioskFace load={null} side={null} footer={
+    <div style={card}><b style={{ fontSize: 20 }}>Clock-in display</b><span style={{ color: "#C9CFD3" }}>Enter the display password (set by HQ in Settings).</span>
+      <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && pw && unlock()} placeholder="Password"
+        style={{ padding: "12px 14px", borderRadius: 12, border: "none", fontSize: 18 }} />
+      {err && <span style={{ color: "#F2B8A8" }}>{err}</span>}
+      <button disabled={!pw || busy} onClick={unlock} style={{ padding: "12px 14px", borderRadius: 12, border: "none", fontSize: 17, fontWeight: 600, background: "#D8B48A", color: "#2B3238", cursor: "pointer" }}>{busy ? "Checking…" : "Unlock"}</button></div>} />;
+  if (!outlet) return <KioskFace load={null} side={null} footer={
+    <div style={card}><b style={{ fontSize: 20 }}>Which outlet is this display at?</b>
+      {outlets.map((o: any) => <button key={o.id} onClick={() => pick(String(o.id))} style={{ padding: "12px 14px", borderRadius: 12, border: "none", fontSize: 17, textAlign: "left", background: "#fff", color: "#2B3238", cursor: "pointer" }}>{o.name}</button>)}
+      {!outlets.length && <span style={{ color: "#C9CFD3" }}>{err || "Loading outlets…"}</span>}</div>} />;
+  return <KioskFace load={load} footer={<button onClick={() => { ls.set(CD_OUTLET, ""); setOutlet(""); lock(); }}
+    style={{ marginTop: 28, background: "none", border: "none", color: "#8E979D", fontSize: 13, cursor: "pointer", textDecoration: "underline" }}>Change outlet (needs the password)</button>} />;
+}
+
+export function Kiosk() {
+  const { me, can } = useAuth();
+  const hq = can("bookings.all");
+  // HQ / admin (no outlet of their own) choose which outlet this tablet is at; remembered on this tablet
+  const [outlet, setOutlet] = useState<string>(() => new URLSearchParams(location.search).get("outlet") || (() => { try { return localStorage.getItem("kiosk_outlet") || ""; } catch { return ""; } })());
+  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets"), enabled: hq });
+  const use = me?.outlet ? String(me.outlet) : outlet;
+  const load = useMemo(() => (use ? () => api(`/attendance/kiosk?outlet=${use}`) : null), [use]);
+  const pick = (v: string) => { setOutlet(v); try { localStorage.setItem("kiosk_outlet", v); } catch { /* */ } };
+  return <KioskFace load={load}
+    title={hq ? "Choose the outlet this tablet is at (on the left) to show its clock-in code." : "Your account isn't attached to an outlet. Ask HQ to set your outlet in Users & Roles."}
+    side={hq && !me?.outlet && <select value={outlet} onChange={(e) => pick(e.target.value)}
+      style={{ marginTop: 24, padding: "8px 12px", borderRadius: 10, border: "none", fontSize: 15, color: "#2B3238", background: "#fff" }}>
+      <option value="">Which outlet is this tablet at?</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>} />;
 }
 
 /* ---------------- Approvals (leave, extra hours, time-off) ---------------- */

@@ -19,7 +19,7 @@ import { Scan } from "./pages/Scan";
 import { ClientHistoryPage, Clients, Pos, Pricing } from "./pages/Sales";
 import { PaymentSetup } from "./pages/PaymentSetup";
 import Access from "./pages/Access";
-import { Approvals, Attendance, HrSettings, Kiosk, Roster } from "./pages/People";
+import { Approvals, Attendance, ClockDisplay, HrSettings, Kiosk, Roster } from "./pages/People";
 import { Commission, Payroll } from "./pages/Money";
 import { EInvoices } from "./pages/EInvoice";
 import { Clock, ExtraHours, MyClients, MyCommission, MyDay, MyLeave, MyPayslips } from "./pages/Mine";
@@ -74,6 +74,7 @@ loadConfig().then(() => ReactDOM.createRoot(document.getElementById("root")!).re
               <Route path="payslips" element={<MyPayslips />} />
             </Route>
             <Route path="/kiosk" element={<Guard><Kiosk /></Guard>} />
+            <Route path="/clock-display" element={<ClockDisplay />} />
             <Route element={<Guard><Layout /></Guard>}>
               <Route index element={<Home />} />
               <Route path="appointments" element={<Need caps={["bookings.all", "bookings.outlet"]}><Appointments /></Need>} />

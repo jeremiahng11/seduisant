@@ -172,7 +172,7 @@ CORS_ALLOWED_ORIGIN_REGEXES = [r"^https://seduisant-(admin|app)(-[a-z0-9]+)*\.on
 from corsheaders.defaults import default_headers  # noqa: E402
 
 # The apps identify the device on every request (clock-in device check, audit trail).
-CORS_ALLOW_HEADERS = (*default_headers, "x-device-id")
+CORS_ALLOW_HEADERS = (*default_headers, "x-device-id", "x-clock-display")
 CORS_PREFLIGHT_MAX_AGE = 86400
 
 # --- Celery (background worker + scheduler) ---
@@ -225,6 +225,8 @@ SEDUISANT = {
     "KIOSK_QR_GRACE_SECONDS": 3,                # a scan sent just as the code changed still counts
     "STAFF_QR_SECONDS": 30,                     # a staff member's own clock-in QR works for 30 seconds, once
     # Late / leaving early: compared with her rostered shift (or these times when she has no shift that day)
+    "CLOCK_DISPLAY_PASSWORD": "",              # hashed; set in Settings. "" = the public clock-in display is off
+    "CLOCK_DISPLAY_VERSION": 1,                 # bumped when the password changes: every tablet enters it again
     "TRIAL_CREDIT_DAYS": 30,                    # a paid first trial can be taken off a package within this many days (0 = any time)
     "REFERRAL_GIFT_SERVICE": "",                # treatment (id) a referred client gets free; "" = no gift
     "REFERRAL_GIFT_DAYS": 90,                   # days she has to use it
