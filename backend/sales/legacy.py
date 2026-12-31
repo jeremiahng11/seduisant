@@ -172,7 +172,7 @@ def _report(kind):
 
 
 ORDER = ["customers", "customer_listing", "services", "inventory", "price_list", "service_prices", "promos", "products_owed", "services_owed",
-         "balances", "vouchers", "hist_sale", "hist_payment", "hist_redemption", "hist_treatment", "hist_appointment",
+         "balances", "vouchers", "cash_wallet", "pending_products", "hist_sale", "hist_payment", "hist_redemption", "hist_treatment", "hist_appointment",
          "hist_manual", "hist_cross_redemption", "hist_cross_invoice", "hist_statement", "staff"]
 LABEL = {"customers": "Customer Creation", "services": "Service Listing", "products_owed": "Product Owed to Customer",
          "services_owed": "Service Value Owed to Customer", "staff": "Staff template",
@@ -181,7 +181,8 @@ LABEL = {"customers": "Customer Creation", "services": "Service Listing", "produ
          "service_prices": "Service price list (min / price / service points)",
          "promos": "Promo Listing (packages)", "balances": "Treatment sessions owed (Pending Redemption + Service Owed)",
          "pending": "Pending Service Redemption", "owed_xlsx": "Service Owed to Customer",
-         "vouchers": "Credit Voucher Balance (wallets)", "hist_sale": "Sales Detailed (history)",
+         "vouchers": "Credit Voucher Balance (wallets)", "cash_wallet": "Cash Wallet Balance (wallets)",
+         "pending_products": "Pending Product Redemption", "hist_sale": "Sales Detailed (history)",
          "hist_payment": "Payment Detailed (history)", "hist_redemption": "Customer Redemption (history)",
          "hist_treatment": "Service Activity by Customer (history)", "hist_appointment": "Appointments Detailed (history)",
          "hist_manual": "Customer Manual Transactions (history)",
@@ -326,13 +327,19 @@ def import_customers(raw, by, report):
     phones_seen, shared = {}, []
     for n, r in enumerate(data, start=1):
         code, name = _split_customer(col(r, "Customer"))
+        mem = _blank(col(r, "Membership #"))[:30]
+        client = (Client.objects.select_related("user").filter(membership_no=mem).first() if mem else None) \
+            or (Client.objects.select_related("user").filter(code=code).first() if code else None)
+        if client:
+            code = client.code
+        elif not code or Client.objects.filter(code=code).exists():
+            code = mem        # newer clients have no short code in their name: the membership number is used
         if not code:
             report["skipped"] += 1
-            report["problems"].append(f"Row {n}: no client code in '{col(r, 'Customer')}'")
+            report["problems"].append(f"Row {n}: no client code or membership number for '{col(r, 'Customer')}'")
             continue
         outlet = _outlet(col(r, "Outlet"), report)
         phone = _phone(col(r, "Contact #1"))
-        client = Client.objects.select_related("user").filter(code=code).first()
         login_phone = phone
         if phone:
             other = User.objects.filter(phone=phone).exclude(pk=client.user_id if client else None).first()
@@ -398,6 +405,8 @@ def import_customers(raw, by, report):
 def import_products_owed(raw, by, report):
     from catalog.models import Product
     from sales.models import ProductOwed
+    from sales.legacy_group import require_full
+    require_full(raw, "Product Owed to Customer")
     head, rows = _rows_after_header(raw, "Trans #")
     if ProductOwed.objects.filter(source="migration", collected__gt=0).exists():
         raise ValueError("Some migrated items have already been collected in the new system, so this report "
@@ -597,6 +606,8 @@ def import_services_owed(raw, by, report):
     Re-importing replaces earlier migrated balances, unless sessions have already been used from them."""
     from catalog.models import Category, Service
     from people.models import PackageBalance, SessionLedger
+    from sales.legacy_group import require_full
+    require_full(raw, "Service Value Owed")
     head, rows = _rows_after_header(raw, "Trans #")
     ix = {k.strip(): i for i, k in enumerate(head)}
 

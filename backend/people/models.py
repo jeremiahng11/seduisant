@@ -109,6 +109,10 @@ class Client(models.Model):
     legacy_created_at = models.DateTimeField(null=True, blank=True)
     legacy_total_sales = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
     legacy_total_paid = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
+    legacy_voucher_balance = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
+                                                 help_text="Credit voucher balance brought over (part of the wallet)")
+    legacy_cash_wallet = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"),
+                                             help_text="Cash wallet balance brought over (part of the wallet)")
     outstanding = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"),
                                       help_text="Amount the client still owes (from the previous system)")
     gender = models.CharField(max_length=10, blank=True)
@@ -168,7 +172,7 @@ class SessionLedger(models.Model):
 
 class LegacyRecord(models.Model):
     """Read-only history carried over from the previous system (sales, payments, treatments, bookings...).
-    Re-importing a report replaces all records of its kind."""
+    Re-importing a report replaces all records of its kind (or, for a report of a date range, those in its dates)."""
 
     class Kind(models.TextChoices):
         SALE = "SALE", "Sale"

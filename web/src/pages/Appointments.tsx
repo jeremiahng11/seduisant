@@ -183,6 +183,7 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
       <ErrorText error={err} />
       <div className="col">
         {a.status === "CONFIRMED" && isToday && <button className="btn" onClick={() => act("Check in", () => api(`/appointments/${a.id}/checkin`, { body: {} }))}>Check in client</button>}
+        {a.status === "CONFIRMED" && new Date(a.start) <= new Date() && <button className="btn" onClick={() => { if (confirm("Mark this client as a no-show? Her package sessions are kept for another booking.")) act("Marking no-show", () => api(`/appointments/${a.id}/no-show`, { body: {} })); }}>Mark no-show (sessions kept)</button>}
         {(a.status === "AWAITING_PAYMENT" || (!a.paid_at && Number(a.amount_due) > 0 && !["CANCELLED", "RELEASED", "NO_SHOW"].includes(a.status))) && <>
           <span className="small b" style={{ color: "#A4452C" }}>Unpaid · {rm(a.amount_due)} to pay at the outlet</span>
           <button className="btn p" onClick={() => setPaying(true)}>Take payment</button></>}
