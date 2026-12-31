@@ -180,6 +180,7 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
             {a.confirmation.dispute_reason && <><br />Dispute: “{a.confirmation.dispute_reason}”</>}</div>
         </div>
       )}
+      {a.status === "AWAITING_CLIENT" && <DeskConfirm a={a} onDone={onClose} />}
       <ErrorText error={err} />
       <div className="col">
         {a.status === "CONFIRMED" && isToday && <button className="btn" onClick={() => act("Check in", () => api(`/appointments/${a.id}/checkin`, { body: {} }))}>Check in client</button>}
@@ -188,7 +189,7 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
           <span className="small b" style={{ color: "#A4452C" }}>Unpaid · {rm(a.amount_due)} to pay at the outlet</span>
           <button className="btn p" onClick={() => setPaying(true)}>Take payment</button></>}
         {paying && <PayModal path={`/appointments/${a.id}/pay`} onClose={() => { setPaying(false); onClose(); }}
-          inv={{ id: 0, code: a.code, total: a.amount_due, balance: a.amount_due, client_name: a.client_name, rounding: 0 }} />}
+          inv={{ id: 0, code: a.code, total: a.amount_due, balance: a.amount_due, client_name: a.client_name, rounding: 0, client_wallet: a.client_wallet }} />}
         {["AWAITING_PAYMENT", "CONFIRMED"].includes(a.status) && (
           <>
             <Field label="Move to"><input type="datetime-local" className="input" value={newStart} onChange={(e) => setNewStart(e.target.value)} /></Field>
@@ -206,6 +207,25 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
         )}
       </div>
     </Drawer>
+  );
+}
+
+/* The client confirms her treatment at the counter (no app yet, e.g. a first trial): she keys in the last 4 digits of
+   her mobile number. Recorded by the front desk or manager, never the beautician who did it. */
+function DeskConfirm({ a, onDone }: { a: any; onDone: () => void }) {
+  const { can, me } = useAuth();
+  const [d, setD] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const mine = a.therapist && me?.staff_id && (a.performer || a.therapist) === me.staff_id;
+  if (!can("bookings.outlet", "bookings.all") || mine) return null;
+  return (
+    <div className="note small col" style={{ gap: 6 }}>
+      <b>Waiting for the client to confirm{a.client_has_app ? " in her app" : ""}</b>
+      <span>{a.client_has_app ? "If she's still here, she can confirm at the counter instead:" : "She has no app yet (e.g. a first trial). If she's here, she can confirm at the counter:"} hand her the screen and ask her to key in the last 4 digits of her mobile number. The beautician's service points then count.</span>
+      <div className="row" style={{ gap: 6 }}><input className="input" inputMode="numeric" maxLength={4} style={{ width: 90, letterSpacing: 4 }} placeholder="••••" value={d} onChange={(e) => setD(e.target.value.replace(/\D/g, ""))} />
+        <button className="btn p" disabled={d.length !== 4} onClick={async () => { setErr(null); try { await api(`/appointments/${a.id}/client-confirm-desk`, { body: { phone_last4: d } }); onDone(); } catch (e) { setErr(e); } }}>Client confirms</button></div>
+      <ErrorText error={err} />
+    </div>
   );
 }
 

@@ -1380,6 +1380,7 @@ export function Clients() {
             {canAssign && <> <button className="btn sm" onClick={() => setAssignFor([sel.id])}>{sel.consultant_name ? "Change" : "Assign"} consultant…</button></>}
             {sel.first_visit && <> · First visit {sel.first_visit}</>}{sel.source && <> · Found us via {sel.source}</>}
           </div>
+          <IdAndReferral c={sel} onChanged={() => { qc.invalidateQueries({ queryKey: ["client", sel.id] }); qc.invalidateQueries({ queryKey: ["pkgs", sel.id] }); }} />
           <ClientBills clientId={sel.id} />
           {balPay && <BalancePayment client={sel} balance={balPay.balance} onClose={(done) => { setBalPay(null); if (done) {
             qc.invalidateQueries({ queryKey: ["client", sel.id] }); qc.invalidateQueries({ queryKey: ["pkgs", sel.id] });
@@ -1428,13 +1429,21 @@ export function PayModal({ inv, onClose, path }: { inv: any; onClose: () => void
   useEffect(() => { if (types.length && !lines.length) setLines([newLine(types, balance.toFixed(2))]); }, [types.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<any>(null);
-  const amount = Math.round(lines.reduce((a, l) => a + (Number(l.amount) || 0), 0) * 100) / 100;
+  // her wallet (credit vouchers, cash wallet, refunds): part or all of the bill
+  const wallet = Number(inv.client_wallet || 0);
+  const [useW, setUseW] = useState("");
+  const w = Math.max(0, Math.min(Math.round((Number(useW) || 0) * 100) / 100, wallet, balance));
+  const rest = Math.round((balance - w) * 100) / 100;
+  const setWallet = (v: string) => { setUseW(v); const nw = Math.max(0, Math.min(Number(v) || 0, wallet, balance)); setLines((ls) => ls.length === 1 ? [{ ...ls[0], amount: Math.max(0, balance - nw).toFixed(2) }] : ls); };
+  const others = rest > 0 ? lines : [];
+  const amount = Math.round((w + others.reduce((a, l) => a + (Number(l.amount) || 0), 0)) * 100) / 100;
   const partial = amount < balance;
-  const problem = lines.map((l) => lineProblem(l, types)).find(Boolean)
+  const overWallet = (Number(useW) || 0) > wallet + 0.001;
+  const problem = (overWallet ? `Her wallet has ${rm(wallet)}` : "") || others.map((l) => lineProblem(l, types)).find(Boolean)
     || (amount > balance ? `That's more than the ${rm(balance)} due` : partial && !inv.instalments_allowed ? `Payments must add up to ${rm(balance)} (instalments are for packages only)` : "");
   const pay = async () => {
     setErr(null); setBusy(true);
-    try { await api(path || `/invoices/${inv.id}/pay`, { body: { payments: toBody(lines), rounding: r || undefined } }); onClose(); }
+    try { await api(path || `/invoices/${inv.id}/pay`, { body: { payments: [...(w > 0 ? [{ method: "WALLET", amount: w.toFixed(2) }] : []), ...toBody(others)], rounding: r || undefined } }); onClose(); }
     catch (e) { setErr(e); } finally { setBusy(false); }
   };
   return (
@@ -1446,7 +1455,12 @@ export function PayModal({ inv, onClose, path }: { inv: any; onClose: () => void
         {to5 !== 0 && <button type="button" className="btn ghost sm" onClick={() => setRound(to5.toFixed(2))}>Round to nearest 5 sen ({to5 > 0 ? "+" : ""}{to5.toFixed(2)})</button>}
         {r !== 0 && <span className="small muted">{rm(due)} {r > 0 ? "+" : "−"} {rm(Math.abs(r))} rounding</span>}</div>}
       {inv.instalments_allowed && <span className="small muted">Packages can be paid in instalments: enter what she pays today.</span>}
-      <PaymentLines lines={lines} onChange={setLines} balance={balance} />
+      {wallet > 0 && <div className="card row" style={{ gap: 8, alignItems: "flex-end" }}>
+        <div className="grow small"><b>Wallet</b> · {rm(wallet)} available</div>
+        <Field label="Use from wallet (RM)"><input className="input" type="number" step="0.01" min={0} max={Math.min(wallet, balance)} value={useW} placeholder="0.00" onChange={(e) => setWallet(e.target.value)} style={{ width: 110 }} /></Field>
+        <button type="button" className="btn sm" onClick={() => setWallet(Math.min(wallet, balance).toFixed(2))}>Use {rm(Math.min(wallet, balance))}</button></div>}
+      {rest > 0 ? <>{w > 0 && <div className="small muted">The rest, {rm(rest)}:</div>}<PaymentLines lines={lines} onChange={setLines} balance={rest} /></>
+        : <div className="note small">Paid in full from her wallet. {rm(wallet - w)} will be left in it.</div>}
       {partial && inv.instalments_allowed && !problem && <div className="note small">Instalment: sessions unlock in proportion to what's paid; free gifts are given once it's fully paid.</div>}
       {problem && lines.length > 0 && <span className="small" style={{ color: "#A4452C" }}>{problem}</span>}
       <ErrorText error={err} />
@@ -1456,11 +1470,47 @@ export function PayModal({ inv, onClose, path }: { inv: any; onClose: () => void
   );
 }
 
+/* Find an existing client by name, phone or code (e.g. who referred her). */
+function ClientFinder({ value, onPick, exclude }: { value: any; onPick: (c: any) => void; exclude?: number }) {
+  const [q, setQ] = useState("");
+  const { data: found = [] } = useQuery({ queryKey: ["client-find", q], enabled: q.trim().length >= 2, queryFn: () => list(`/clients?limit=8&q=${encodeURIComponent(q.trim())}`) });
+  if (value) return <div className="row" style={{ gap: 8 }}><b className="grow">{value.name} <span className="muted small">{value.code}</span></b><button type="button" className="btn sm" onClick={() => onPick(null)}>Change</button></div>;
+  return (<div className="col" style={{ gap: 4 }}>
+    <input className="input" value={q} placeholder="Name, phone or client code" onChange={(e) => setQ(e.target.value)} />
+    {found.filter((c: any) => c.id !== exclude).map((c: any) => <button type="button" key={c.id} className="btn ghost sm" style={{ justifyContent: "flex-start" }} onClick={() => { onPick(c); setQ(""); }}>{c.name} <span className="muted small">&nbsp;{c.code} · {c.phone}</span></button>)}
+  </div>);
+}
+
+/* IC number (masked; full only on request, logged) and who referred her / her referral gift. */
+function IdAndReferral({ c, onChanged }: { c: any; onChanged: () => void }) {
+  const { can } = useAuth();
+  const staffDesk = can("bookings.outlet", "bookings.all");
+  const [full, setFull] = useState("");
+  const [editIc, setEditIc] = useState<string | null>(null);
+  const [editRef, setEditRef] = useState(false);
+  const [err, setErr] = useState<any>(null);
+  const save = async (body: any) => { setErr(null); try { await api(`/clients/${c.id}`, { method: "PATCH", body }); setEditIc(null); setEditRef(false); setFull(""); onChanged(); } catch (e) { setErr(e); } };
+  return (
+    <div className="card col" style={{ gap: 6, marginTop: 8 }}>
+      <div className="row small" style={{ gap: 8 }}><span className="grow"><b>IC / NRIC:</b> {full || c.ic_masked || <span className="muted">not given</span>}</span>
+        {staffDesk && c.ic_masked && !full && <button className="btn sm ghost" onClick={async () => { try { setFull((await api(`/clients/${c.id}/ic`)).ic_number); } catch (e) { setErr(e); } }}>Show</button>}
+        {staffDesk && editIc === null && <button className="btn sm" onClick={() => setEditIc("")}>{c.ic_masked ? "Change" : "Add"}</button>}</div>
+      {editIc !== null && <div className="row" style={{ gap: 6 }}><input className="input grow" autoFocus value={editIc} placeholder="900101-01-1234 or passport no." onChange={(e) => setEditIc(e.target.value)} />
+        <button className="btn sm p" onClick={() => save({ ic_number: editIc })}>Save</button><button className="btn sm" onClick={() => setEditIc(null)}>Cancel</button></div>}
+      <div className="row small" style={{ gap: 8 }}><span className="grow"><b>Referred by:</b> {c.referred_by_name || <span className="muted">nobody</span>}</span>
+        {staffDesk && !editRef && <button className="btn sm" onClick={() => setEditRef(true)}>{c.referred_by ? "Change" : "Set"}</button>}</div>
+      {editRef && <ClientFinder value={null} exclude={c.id} onPick={(r) => r && save({ referred_by: r.id })} />}
+      {c.referral_gift && <div className="note small">Referral gift: <b>{c.referral_gift.service}</b> · {c.referral_gift.sessions_left ? "not used yet" : "used"}{c.referral_gift.expires && ` · use by ${c.referral_gift.expires}`}. It's in her packages: book it from there.</div>}
+      <ErrorText error={err} />
+    </div>
+  );
+}
+
 /* Staff add a new client: walk-in, phone enquiry, someone who isn't on the app yet. */
 function AddClient({ onClose, onOpen }: { onClose: () => void; onOpen: (id: number) => void }) {
   const { me, can } = useAuth() as any;
   const [f, setF] = useState<any>({ name: "", phone: "", gender: "Female", date_of_birth: "", email: "", source: "Walk-in",
-    home_outlet: me?.outlet || "", consultant: "", marketing_consent: false, app_password: true, skin_notes: "" });
+    home_outlet: me?.outlet || "", consultant: "", marketing_consent: false, app_password: true, skin_notes: "", ic_number: "", referred_by: null as any });
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<any>(null);
@@ -1469,7 +1519,7 @@ function AddClient({ onClose, onOpen }: { onClose: () => void; onOpen: (id: numb
   const set = (k: string, v: any) => setF({ ...f, [k]: v });
   const save = async () => {
     setErr(null); setBusy(true);
-    try { setDone(await api("/clients", { body: { ...f, consultant: f.consultant || null, home_outlet: f.home_outlet || null } })); }
+    try { setDone(await api("/clients", { body: { ...f, consultant: f.consultant || null, home_outlet: f.home_outlet || null, referred_by: f.referred_by?.id || null } })); }
     catch (e: any) { setErr(e); } finally { setBusy(false); }
   };
   if (done) return (
@@ -1489,7 +1539,10 @@ function AddClient({ onClose, onOpen }: { onClose: () => void; onOpen: (id: numb
         <Field label="Gender"><select className="input" value={f.gender} onChange={(e) => set("gender", e.target.value)}><option>Female</option><option>Male</option><option value="">Not given</option></select></Field>
         <Field label="Date of birth (optional)"><input className="input" type="date" value={f.date_of_birth} onChange={(e) => set("date_of_birth", e.target.value)} /></Field>
       </div>
-      <Field label="Email (optional)"><input className="input" value={f.email} onChange={(e) => set("email", e.target.value)} /></Field>
+      <div className="grid g2">
+        <Field label="Email (optional)"><input className="input" value={f.email} onChange={(e) => set("email", e.target.value)} /></Field>
+        <Field label="IC / NRIC or passport (optional)"><input className="input" value={f.ic_number} placeholder="900101-01-1234" onChange={(e) => set("ic_number", e.target.value)} /></Field>
+      </div>
       <div className="grid g2">
         {can("bookings.all") && <Field label="Home outlet"><select className="input" value={f.home_outlet} onChange={(e) => setF({ ...f, home_outlet: e.target.value, consultant: "" })}>
           <option value="">Choose…</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>}
@@ -1498,6 +1551,7 @@ function AddClient({ onClose, onOpen }: { onClose: () => void; onOpen: (id: numb
         <Field label="How she found us"><select className="input" value={f.source} onChange={(e) => set("source", e.target.value)}>
           {["Walk-in", "Referral", "Facebook", "Instagram", "TikTok", "Google", "Roadshow", "Other"].map((x) => <option key={x}>{x}</option>)}</select></Field>
       </div>
+      {f.source === "Referral" && <Field label="Referred by (existing client)"><ClientFinder value={f.referred_by} onPick={(c) => set("referred_by", c)} /></Field>}
       <Field label="Skin notes (optional)"><textarea className="input" rows={2} value={f.skin_notes} onChange={(e) => set("skin_notes", e.target.value)} /></Field>
       <label className="row small"><input type="checkbox" checked={f.app_password} onChange={(e) => set("app_password", e.target.checked)} /> Give her an app password now</label>
       <label className="row small"><input type="checkbox" checked={f.marketing_consent} onChange={(e) => set("marketing_consent", e.target.checked)} /> She agrees to receive promotions (PDPA)</label>

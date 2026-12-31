@@ -91,6 +91,12 @@ class Client(models.Model):
     consultant = models.ForeignKey(StaffProfile, null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="assigned_clients")
     wallet_balance = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0"))
+    # IC / NRIC / passport: kept encrypted; screens show the last 4 characters only
+    ic_number_enc = models.TextField(blank=True)
+    ic_last4 = models.CharField(max_length=4, blank=True)
+    ic_hash = models.CharField(max_length=64, blank=True, db_index=True, help_text="To spot the same IC on two clients")
+    referred_by = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="referrals",
+                                    help_text="The client who referred her")
     points = models.IntegerField(default=0)
     skin_notes = models.TextField(blank=True)
     marketing_consent = models.BooleanField(default=False)

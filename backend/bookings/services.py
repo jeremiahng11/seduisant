@@ -652,6 +652,34 @@ def client_confirm(appt, user):
     return appt
 
 
+@transaction.atomic
+def client_confirm_at_desk(appt, by, phone_last4):
+    """The client confirms her treatment in person at the outlet (e.g. a first trial with no app yet). Recorded by
+    the front desk or a manager, not by the beautician who did it; the client keys in the last 4 digits of her
+    mobile number as her confirmation. Service points then count, as with an app confirmation."""
+    appt = Appointment.objects.select_for_update().select_related("client__user").get(pk=appt.pk)
+    if by.role == Role.CLIENT or not (by.has_cap("bookings.all") or (by.has_cap("bookings.outlet")
+                                                                     and by.outlet_id == appt.outlet_id)):
+        raise BusinessError("forbidden", "Only the front desk, the outlet manager or HQ can record this", 403)
+    doer = appt.doer
+    if doer is not None and doer.user_id == by.pk:
+        raise BusinessError("not_by_beautician", "The beautician who did the treatment can't confirm it for the client. "
+                                                 "Ask the front desk or the manager.", 403)
+    c = TreatmentConfirmation.objects.select_for_update().filter(appointment=appt).first()
+    if c is None or c.status != TreatmentConfirmation.Status.AWAITING_CLIENT:
+        raise BusinessError("not_awaiting", "The beautician hasn't marked this treatment done yet")
+    phone = appt.client.contact_phone if appt.client.user.phone.startswith("~") else appt.client.user.phone
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    if len(digits) < 4 or "".join(ch for ch in phone_last4 if ch.isdigit()) != digits[-4:]:
+        raise BusinessError("wrong_digits", "Those aren't the last 4 digits of her mobile number")
+    c.status, c.client_confirmed_at = TreatmentConfirmation.Status.VERIFIED, timezone.now()
+    c.save(update_fields=["status", "client_confirmed_at"])
+    _finalise(appt)
+    audit.log("treatment.client_confirm_desk", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
+              after={"client": appt.client.code, "beautician": doer.pk if doer else None})
+    return appt
+
+
 def _notify_reviewers(appt, title, body):
     for u in User.objects.filter(Q(role=Role.OUTLET_MANAGER, outlet=appt.outlet) | Q(role=Role.HR_ADMIN),
                                  is_active=True):

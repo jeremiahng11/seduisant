@@ -106,9 +106,41 @@ export function Settings() {
         <p className="small muted" style={{ marginTop: 12 }}>Every change is recorded in the audit trail.</p>
       </div>
       <InvoiceBranding />
+      <ReferralGift />
       <PrivacyContact />
       <MonitoringTest />
     </Page>
+  );
+}
+
+/* The free treatment a referred client gets in her own account. */
+function ReferralGift() {
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ["referral-settings"], queryFn: () => api("/settings/referral") });
+  const { data: services = [] } = useQuery({ queryKey: ["services-all"], queryFn: () => list("/services?limit=2000") });
+  const [f, setF] = useState<any>(null);
+  const [q, setQ] = useState("");
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const v = f ?? { service: data?.service ?? null, days: data?.days ?? 90 };
+  const name = (services as any[]).find((x: any) => x.id === v.service)?.name || (v.service === data?.service ? data?.service_name : "");
+  const save = async () => {
+    setErr(null); setMsg("");
+    try { await api("/settings/referral", { method: "PUT", body: { service: v.service, days: Number(v.days) } }); setF(null); qc.invalidateQueries({ queryKey: ["referral-settings"] }); setMsg("Saved."); }
+    catch (e) { setErr(e); }
+  };
+  const hits = q.trim().length >= 2 ? (services as any[]).filter((x: any) => `${x.name} ${x.sku}`.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 8) : [];
+  return (
+    <div className="card col" style={{ maxWidth: 640, marginTop: 16, gap: 8 }}>
+      <h3>Referral gift</h3>
+      <p className="small muted" style={{ margin: 0 }}>When a new client is registered as <b>referred by</b> an existing client (on her profile, or when adding her with "How she found us: Referral"), she gets this treatment free, once, in her own account. It shows in her packages and she books it like any package session. Leave it empty to give nothing.</p>
+      <div className="row" style={{ gap: 8 }}><span className="grow">Free treatment: <b>{name || "none"}</b></span>{v.service && <button className="btn sm" onClick={() => setF({ ...v, service: null })}>Remove</button>}</div>
+      <input className="input" placeholder="Search the menu to choose a treatment…" value={q} onChange={(e) => setQ(e.target.value)} />
+      {hits.map((x: any) => <button key={x.id} className="btn ghost sm" style={{ justifyContent: "flex-start" }} onClick={() => { setF({ ...v, service: x.id }); setQ(""); }}>{x.name} <span className="muted small">&nbsp;{x.sku}</span></button>)}
+      <Field label="She has this many days to use it (0 = no expiry)"><input className="input" type="number" min={0} max={730} style={{ width: 100 }} value={v.days} onChange={(e) => setF({ ...v, days: e.target.value })} /></Field>
+      <ErrorText error={err} />{msg && <div className="note small">{msg}</div>}
+      <div><button className="btn p" disabled={!f} onClick={save}>Save</button></div>
+    </div>
   );
 }
 

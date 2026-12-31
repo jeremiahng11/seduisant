@@ -482,6 +482,9 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
         raise BusinessError("amount_mismatch", f"The balance to pay is {currency.fmt(remaining)}")
     if amount < remaining and not _package_only(inv):
         raise BusinessError("amount_mismatch", f"Pay the full {currency.fmt(remaining)}. Instalments are for packages only.")
+    wallet = sum((a for a, f in parsed if f.get("method") == Payment.Method.WALLET), Decimal("0"))
+    if wallet:
+        _pay_from_wallet(inv, wallet, by)
     made = [Payment.objects.create(invoice=inv, amount=a, **f) for a, f in parsed]
     method = made[0].method if len(made) == 1 else "MIXED"
     provider_ref = ", ".join(payment_types.describe(p) for p in made)[:300]
@@ -519,6 +522,22 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
     audit.log("invoice.paid", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "method": method, "amount": amount, "ref": provider_ref})
     return inv
+
+
+def _pay_from_wallet(inv, amount, by):
+    """Take part or all of the bill from the client's wallet balance (credit vouchers, cash wallet, refunds)."""
+    from people.models import Client
+    if not inv.client_id:
+        raise BusinessError("wallet_no_client", "A walk-in has no wallet. Choose the client on the invoice first.")
+    c = Client.objects.select_for_update().get(pk=inv.client_id)
+    if amount > c.wallet_balance:
+        raise BusinessError("wallet_short", f"Her wallet has {currency.fmt(c.wallet_balance)}. Pay the rest another way.",
+                            extra={"wallet_balance": str(c.wallet_balance)})
+    before = c.wallet_balance
+    c.wallet_balance -= amount
+    c.save(update_fields=["wallet_balance"])
+    audit.log("wallet.pay", actor=by, outlet=inv.outlet_id, entity="Client", entity_id=c.pk,
+              before={"wallet": before}, after={"wallet": c.wallet_balance, "paid": amount, "invoice": inv.code})
 
 
 def mark_paid(inv, method, amount, provider_ref="", by=None):
@@ -650,6 +669,15 @@ def refund(inv, by, *, lines, method, reason, pin=None):
     if method == Refund.Method.WALLET and inv.client_id:
         from people.models import Client
         Client.objects.filter(pk=inv.client_id).update(wallet_balance=F("wallet_balance") + total)
+    elif method == Refund.Method.ORIGINAL and inv.client_id and inv.payments.filter(method=Payment.Method.WALLET).exists():
+        # paid (partly) from her wallet: that part goes back into the wallet
+        from django.db.models import Sum
+        from people.models import Client
+        from_wallet = inv.payments.filter(method=Payment.Method.WALLET).aggregate(s=Sum("amount"))["s"] or 0
+        back = min(total, from_wallet)
+        Client.objects.filter(pk=inv.client_id).update(wallet_balance=F("wallet_balance") + back)
+        rf.provider_ref = f"wallet {back}"
+        rf.save(update_fields=["provider_ref"])
     elif method == Refund.Method.ORIGINAL:
         # Paid online through Stripe → the money goes back through Stripe automatically. Paid at the desk (cash,
         # terminal) → staff hand it back the same way, as before.
