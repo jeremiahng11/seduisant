@@ -101,6 +101,12 @@ class ClientSerializer(serializers.ModelSerializer):
         b = gift_of(c)
         return {"id": b.pk, "service": b.service.name, "sessions_left": b.sessions_left, "expires": b.expires} if b else None
 
+    def validate_legacy_code(self, v):
+        from people.client_code import check_free, normalise
+        v = normalise(v)
+        check_free(v, self.instance.pk if self.instance else None)
+        return v
+
     def validate_referred_by(self, v):
         if v is not None and self.instance is not None and v.pk == self.instance.pk:
             raise serializers.ValidationError("A client can't refer herself")
@@ -121,7 +127,11 @@ class ClientSerializer(serializers.ModelSerializer):
                                         extra={"client_id": clash.pk})
                 audit.log("client.ic_set" if instance.ic_hash else "client.ic_clear", actor=req.user, entity="Client",
                           entity_id=instance.pk, after={"last4": instance.ic_last4, "changed": had})
+            before_code = instance.legacy_code
             obj = super().update(instance, validated)
+            if obj.legacy_code != before_code:
+                audit.log("client.code", actor=req.user, entity="Client", entity_id=obj.pk,
+                          before={"code": before_code}, after={"code": obj.legacy_code})
             if obj.referred_by_id != before_ref:
                 audit.log("client.referred_by", actor=req.user, entity="Client", entity_id=obj.pk,
                           before={"referred_by": before_ref}, after={"referred_by": obj.referred_by_id})
@@ -136,7 +146,7 @@ class ClientSerializer(serializers.ModelSerializer):
                   "legacy_code", "gender", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid",
                   "ic_masked", "ic_number", "referred_by", "referred_by_name", "referral_gift"]
         read_only_fields = ["wallet_balance", "points", "outstanding", "legacy_consultant", "membership_no",
-                            "legacy_code", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid"]
+                            "legacy_last_visit", "legacy_total_sales", "legacy_total_paid"]
 
     def get_previous_phones(self, c):
         return [{"phone": h.phone, "used_until": h.used_until, "changed_by": getattr(h.changed_by, "name", "")}
@@ -397,7 +407,10 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         email = (d.get("email") or "").strip()[:254]
         referrer = Client.objects.filter(pk=d.get("referred_by")).first() if d.get("referred_by") else None
         from people import ic as IC
+        from people.client_code import check_free, normalise as norm_code
         IC.normalise(d.get("ic_number"))            # a wrong format is refused before anything is saved
+        cust_code = norm_code(d.get("customer_code"))
+        check_free(cust_code)
         with transaction.atomic():
             user = User.objects.create_user(phone, name=name[:120], role=Role.CLIENT, email=email)
             code = f"C{_s.token_hex(3).upper()}"
@@ -407,7 +420,7 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
                 user=user, code=code, home_outlet_id=outlet_id or None, consultant=consultant,
                 gender=(d.get("gender") or "")[:10], date_of_birth=dob, source=(d.get("source") or "Walk-in")[:30],
                 marketing_consent=bool(d.get("marketing_consent")), skin_notes=(d.get("skin_notes") or "")[:2000],
-                first_visit=timezone.localdate(), referred_by=referrer)
+                first_visit=timezone.localdate(), referred_by=referrer, legacy_code=cust_code)
             if d.get("ic_number"):
                 clash = IC.set_ic(c, d["ic_number"])
                 if clash:
@@ -423,7 +436,7 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
                 user.save(update_fields=["password", "must_change_password"])
             audit.log("client.create", actor=u, outlet=outlet_id, entity="Client", entity_id=c.pk,
                       after={"code": c.code, "name": name, "phone": phone[:4] + "…" + phone[-3:],
-                             "app_password": bool(temp), "ic_last4": c.ic_last4, "referred_by": c.referred_by_id})
+                             "app_password": bool(temp), "customer_code": cust_code, "ic_last4": c.ic_last4, "referred_by": c.referred_by_id})
             if referrer:
                 from people.referral import maybe_give_gift
                 maybe_give_gift(c, u)
@@ -479,6 +492,13 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
                     total += n
                     done.append({"name": it["name"], "staff": sp.user.name, "clients": n})
         return Response({"linked": total, "rows": done})
+
+    @action(detail=False, methods=["get"], url_path="suggest-code")
+    def suggest_code(self, request):
+        """?outlet=&name= -> the next customer code in that outlet's pattern (e.g. MPJ228)."""
+        from people.client_code import suggest
+        return Response({"code": suggest(request.query_params.get("outlet") or request.user.outlet_id,
+                                         request.query_params.get("name", ""))})
 
     @action(detail=False, methods=["get"], url_path="owing", permission_classes=[HasCap.of("sales.pos", "reports.group")])
     def owing(self, request):

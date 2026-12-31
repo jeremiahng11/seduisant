@@ -158,3 +158,26 @@ def test_first_trial_price_comes_off_the_package(api, frontdesk, hq, tess, jb, s
     Invoice.objects.filter(pk=t["id"]).update(paid_at=timezone.now() - td(days=31))
     assert api(frontdesk).get(f"/api/clients/{c.pk}/trial-credits").data == []
     assert api(frontdesk).post("/api/invoices", body, format="json").data["code"] == "trial_credit_unavailable"
+
+
+# ---------------------------------------------------------------- customer code
+def test_customer_code_set_suggested_unique_and_editable(api, frontdesk, tess, jb):
+    for i, code in enumerate(["JBA010", "JBJ226", "JBJ227", "JBB044"]):
+        u = type(tess).objects.create_user(f"+6012300{i:04d}", name=f"Old {i}", role="CLIENT")
+        Client.objects.create(user=u, code=f"OLD{i}", legacy_code=code, home_outlet=jb)
+    s = api(frontdesk).get("/api/clients/suggest-code", {"outlet": jb.pk, "name": "Joyce Lim"}).data["code"]
+    assert s == "JBJ228"
+    assert api(frontdesk).get("/api/clients/suggest-code", {"outlet": jb.pk, "name": "Kelly"}).data["code"] == "JBK001"
+    r = api(frontdesk).post("/api/clients", {"name": "Joyce Lim", "phone": "0127001234", "home_outlet": jb.pk,
+                                             "customer_code": "jbj228"}, format="json")
+    assert r.status_code == 201 and r.data["legacy_code"] == "JBJ228"
+    r = api(frontdesk).post("/api/clients", {"name": "Joyce Two", "phone": "0127001235", "customer_code": "JBJ228"}, format="json")
+    assert r.status_code == 409 and r.data["code"] == "code_exists"
+    # change it on the profile (audited); can't take someone else's
+    c = tess.client
+    assert api(frontdesk).patch(f"/api/clients/{c.pk}", {"legacy_code": "JBJ227"}, format="json").status_code == 409
+    r = api(frontdesk).patch(f"/api/clients/{c.pk}", {"legacy_code": "JBT001"}, format="json")
+    assert r.status_code == 200 and r.data["legacy_code"] == "JBT001"
+    assert AuditLog.objects.filter(action="client.code", entity_id=str(c.pk)).exists()
+    # findable by it
+    assert any(x["id"] == c.pk for x in api(frontdesk).get("/api/clients", {"q": "JBT001"}).data["results"])

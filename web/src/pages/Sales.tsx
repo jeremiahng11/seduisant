@@ -1527,10 +1527,16 @@ function IdAndReferral({ c, onChanged }: { c: any; onChanged: () => void }) {
   const [full, setFull] = useState("");
   const [editIc, setEditIc] = useState<string | null>(null);
   const [editRef, setEditRef] = useState(false);
+  const [editCode, setEditCode] = useState<string | null>(null);
   const [err, setErr] = useState<any>(null);
-  const save = async (body: any) => { setErr(null); try { await api(`/clients/${c.id}`, { method: "PATCH", body }); setEditIc(null); setEditRef(false); setFull(""); onChanged(); } catch (e) { setErr(e); } };
+  const save = async (body: any) => { setErr(null); try { await api(`/clients/${c.id}`, { method: "PATCH", body }); setEditIc(null); setEditRef(false); setEditCode(null); setFull(""); onChanged(); } catch (e) { setErr(e); } };
   return (
     <div className="card col" style={{ gap: 6, marginTop: 8 }}>
+      <div className="row small" style={{ gap: 8 }}><span className="grow"><b>Customer code:</b> {c.legacy_code || <span className="muted">none</span>}</span>
+        {staffDesk && editCode === null && <button className="btn sm" onClick={() => setEditCode(c.legacy_code || "")}>{c.legacy_code ? "Change" : "Add"}</button>}</div>
+      {editCode !== null && <div className="row" style={{ gap: 6 }}><input className="input grow" autoFocus value={editCode} placeholder="e.g. MPJ227" onChange={(e) => setEditCode(e.target.value.toUpperCase())} />
+        <button className="btn sm ghost" onClick={async () => { try { setEditCode((await api(`/clients/suggest-code?outlet=${c.home_outlet || ""}&name=${encodeURIComponent(c.name)}`)).code || editCode); } catch (e) { setErr(e); } }}>Suggest</button>
+        <button className="btn sm p" onClick={() => save({ legacy_code: editCode })}>Save</button><button className="btn sm" onClick={() => setEditCode(null)}>Cancel</button></div>}
       <div className="row small" style={{ gap: 8 }}><span className="grow"><b>IC / NRIC:</b> {full || c.ic_masked || <span className="muted">not given</span>}</span>
         {staffDesk && c.ic_masked && !full && <button className="btn sm ghost" onClick={async () => { try { setFull((await api(`/clients/${c.id}/ic`)).ic_number); } catch (e) { setErr(e); } }}>Show</button>}
         {staffDesk && editIc === null && <button className="btn sm" onClick={() => setEditIc("")}>{c.ic_masked ? "Change" : "Add"}</button>}</div>
@@ -1549,7 +1555,14 @@ function IdAndReferral({ c, onChanged }: { c: any; onChanged: () => void }) {
 function AddClient({ onClose, onOpen }: { onClose: () => void; onOpen: (id: number) => void }) {
   const { me, can } = useAuth() as any;
   const [f, setF] = useState<any>({ name: "", phone: "", gender: "Female", date_of_birth: "", email: "", source: "Walk-in",
-    home_outlet: me?.outlet || "", consultant: "", marketing_consent: false, app_password: true, skin_notes: "", ic_number: "", referred_by: null as any });
+    home_outlet: me?.outlet || "", consultant: "", marketing_consent: false, app_password: true, skin_notes: "", ic_number: "", referred_by: null as any, customer_code: "" });
+  const [codeTouched, setCodeTouched] = useState(false);
+  useEffect(() => {   // suggest the next customer code in her outlet's pattern (e.g. MPJ228) until staff type their own
+    if (codeTouched || !f.name.trim() || !f.home_outlet) return;
+    const t = setTimeout(() => api(`/clients/suggest-code?outlet=${f.home_outlet}&name=${encodeURIComponent(f.name.trim())}`)
+      .then((r: any) => !codeTouched && setF((x: any) => ({ ...x, customer_code: r.code || "" }))).catch(() => {}), 400);
+    return () => clearTimeout(t);
+  }, [f.name, f.home_outlet, codeTouched]); // eslint-disable-line react-hooks/exhaustive-deps
   const [err, setErr] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<any>(null);
@@ -1578,6 +1591,9 @@ function AddClient({ onClose, onOpen }: { onClose: () => void; onOpen: (id: numb
         <Field label="Gender"><select className="input" value={f.gender} onChange={(e) => set("gender", e.target.value)}><option>Female</option><option>Male</option><option value="">Not given</option></select></Field>
         <Field label="Date of birth (optional)"><input className="input" type="date" value={f.date_of_birth} onChange={(e) => set("date_of_birth", e.target.value)} /></Field>
       </div>
+      <Field label="Customer code"><input className="input" value={f.customer_code} placeholder="e.g. MPJ227"
+        onChange={(e) => { setCodeTouched(true); set("customer_code", e.target.value.toUpperCase()); }} />
+        <span className="small muted" style={{ textTransform: "none", letterSpacing: 0, fontWeight: 400 }}>{codeTouched ? "Your own code." : f.customer_code ? "Suggested from her outlet's codes — change it if needed." : "Fills in a suggestion once the name and home outlet are chosen."}</span></Field>
       <div className="grid g2">
         <Field label="Email (optional)"><input className="input" value={f.email} onChange={(e) => set("email", e.target.value)} /></Field>
         <Field label="IC / NRIC or passport (optional)"><input className="input" value={f.ic_number} placeholder="900101-01-1234" onChange={(e) => set("ic_number", e.target.value)} /></Field>
