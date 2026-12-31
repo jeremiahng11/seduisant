@@ -15,12 +15,15 @@ export class ApiError extends Error {
   }
 }
 
+// This phone's id for staff clock-in (one registered phone per staff member). Kept in storage and in a cookie, so
+// a browser clearing one of them doesn't make her own phone look like a new one.
 function deviceId() {
-  let id = localStorage.getItem("device_id");
-  if (!id) {
-    id = crypto.randomUUID();
-    localStorage.setItem("device_id", id);
-  }
+  let id = "";
+  try { id = localStorage.getItem("device_id") || ""; } catch { /* */ }
+  if (!id) id = (document.cookie.match(/(?:^|; )sdid=([^;]+)/) || [])[1] || "";
+  if (!id) id = crypto.randomUUID();
+  try { localStorage.setItem("device_id", id); } catch { /* */ }
+  document.cookie = `sdid=${id}; max-age=${400 * 86400}; path=/; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
   return id;
 }
 
