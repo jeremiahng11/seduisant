@@ -83,13 +83,58 @@ class ClientSerializer(serializers.ModelSerializer):
     has_app_login = serializers.SerializerMethodField()
     has_password = serializers.SerializerMethodField()
     products_owed = serializers.SerializerMethodField()
+    ic_masked = serializers.SerializerMethodField()
+    ic_number = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    referred_by_name = serializers.SerializerMethodField()
+    referral_gift = serializers.SerializerMethodField()
+
+    def get_ic_masked(self, c):
+        from people.ic import masked
+        return masked(c)
+
+    def get_referred_by_name(self, c):
+        r = c.referred_by
+        return f"{r.user.name} ({r.code})" if r else None
+
+    def get_referral_gift(self, c):
+        from people.referral import gift_of
+        b = gift_of(c)
+        return {"id": b.pk, "service": b.service.name, "sessions_left": b.sessions_left, "expires": b.expires} if b else None
+
+    def validate_referred_by(self, v):
+        if v is not None and self.instance is not None and v.pk == self.instance.pk:
+            raise serializers.ValidationError("A client can't refer herself")
+        return v
+
+    def update(self, instance, validated):
+        from people import ic as IC
+        from people.referral import maybe_give_gift
+        raw = validated.pop("ic_number", None)
+        before_ref = instance.referred_by_id
+        req = self.context["request"]
+        with transaction.atomic():
+            if raw is not None:
+                had = bool(instance.ic_hash)
+                clash = IC.set_ic(instance, raw)
+                if clash:
+                    raise BusinessError("ic_exists", f"This IC already belongs to {clash.user.name} ({clash.code})", 409,
+                                        extra={"client_id": clash.pk})
+                audit.log("client.ic_set" if instance.ic_hash else "client.ic_clear", actor=req.user, entity="Client",
+                          entity_id=instance.pk, after={"last4": instance.ic_last4, "changed": had})
+            obj = super().update(instance, validated)
+            if obj.referred_by_id != before_ref:
+                audit.log("client.referred_by", actor=req.user, entity="Client", entity_id=obj.pk,
+                          before={"referred_by": before_ref}, after={"referred_by": obj.referred_by_id})
+                maybe_give_gift(obj, req.user)
+        return obj
 
     class Meta:
         model = Client
         fields = ["id", "code", "name", "phone", "previous_phones", "has_app_login", "has_password", "tier", "home_outlet", "consultant", "consultant_name", "consultant_match",
                   "wallet_balance", "points", "skin_notes", "marketing_consent", "relationship", "membership_no",
                   "date_of_birth", "source", "first_visit", "legacy_consultant", "outstanding", "products_owed",
-                  "legacy_code", "gender", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid"]
+                  "legacy_code", "gender", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid",
+                  "ic_masked", "ic_number", "referred_by", "referred_by_name", "referral_gift"]
         read_only_fields = ["wallet_balance", "points", "outstanding", "legacy_consultant", "membership_no",
                             "legacy_code", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid"]
 
@@ -138,7 +183,7 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         u = self.request.user
         from django.db.models import Prefetch
         from core.models import PhoneHistory
-        qs = Client.objects.select_related("user", "consultant__user").prefetch_related(
+        qs = Client.objects.select_related("user", "consultant__user", "referred_by__user").prefetch_related(
             "products_owed", Prefetch("user__phone_history", queryset=PhoneHistory.objects.select_related("changed_by")))
         from people.visibility import outlet_q, own_q, scope_for
         scope = scope_for(u)
@@ -199,6 +244,16 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         if not (request.user.has_cap("bookings.outlet") or request.user.has_cap("bookings.all")):
             raise BusinessError("forbidden", "Read only", 403)
         return super().partial_update(request, *args, **kwargs)
+
+    @action(detail=True, methods=["get"])
+    def ic(self, request, pk=None):
+        """The full IC / passport number, for staff who look after clients. Every look is logged."""
+        if not (request.user.has_cap("bookings.outlet") or request.user.has_cap("bookings.all")):
+            raise BusinessError("forbidden", "Only the front desk, outlet managers and HQ can see the full IC", 403)
+        from people.ic import reveal
+        c = self.get_object()
+        audit.log("client.ic_view", actor=request.user, entity="Client", entity_id=c.pk, after={"last4": c.ic_last4})
+        return Response({"ic_number": reveal(c)})
 
     @action(detail=True, methods=["get"])
     def packages(self, request, pk=None):
@@ -334,6 +389,9 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
             except ValueError:
                 raise BusinessError("bad_date", "Date of birth looks wrong")
         email = (d.get("email") or "").strip()[:254]
+        referrer = Client.objects.filter(pk=d.get("referred_by")).first() if d.get("referred_by") else None
+        from people import ic as IC
+        IC.normalise(d.get("ic_number"))            # a wrong format is refused before anything is saved
         with transaction.atomic():
             user = User.objects.create_user(phone, name=name[:120], role=Role.CLIENT, email=email)
             code = f"C{_s.token_hex(3).upper()}"
@@ -343,7 +401,13 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
                 user=user, code=code, home_outlet_id=outlet_id or None, consultant=consultant,
                 gender=(d.get("gender") or "")[:10], date_of_birth=dob, source=(d.get("source") or "Walk-in")[:30],
                 marketing_consent=bool(d.get("marketing_consent")), skin_notes=(d.get("skin_notes") or "")[:2000],
-                first_visit=timezone.localdate())
+                first_visit=timezone.localdate(), referred_by=referrer)
+            if d.get("ic_number"):
+                clash = IC.set_ic(c, d["ic_number"])
+                if clash:
+                    raise BusinessError("ic_exists", f"This IC already belongs to {clash.user.name} ({clash.code}). "
+                                                     "Search for her instead.", 409, extra={"client_id": clash.pk})
+                c.save(update_fields=["ic_number_enc", "ic_last4", "ic_hash"])
             temp = ""
             if d.get("app_password"):
                 alphabet = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
@@ -353,7 +417,10 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
                 user.save(update_fields=["password", "must_change_password"])
             audit.log("client.create", actor=u, outlet=outlet_id, entity="Client", entity_id=c.pk,
                       after={"code": c.code, "name": name, "phone": phone[:4] + "…" + phone[-3:],
-                             "app_password": bool(temp)})
+                             "app_password": bool(temp), "ic_last4": c.ic_last4, "referred_by": c.referred_by_id})
+            if referrer:
+                from people.referral import maybe_give_gift
+                maybe_give_gift(c, u)
         out = self.get_serializer(Client.objects.select_related("user", "consultant__user").get(pk=c.pk)).data
         return Response({**out, "temporary_password": temp}, status=201)
 

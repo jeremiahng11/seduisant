@@ -41,13 +41,18 @@ class AppointmentSerializer(serializers.ModelSerializer):
     performer_name = serializers.CharField(source="performer.user.name", default=None, read_only=True)
     outlet_name = serializers.CharField(source="outlet.name", read_only=True)
     status_label = serializers.CharField(source="get_status_display", read_only=True)
+    client_wallet = serializers.DecimalField(source="client.wallet_balance", max_digits=10, decimal_places=2, read_only=True)
+    client_has_app = serializers.SerializerMethodField()
+
+    def get_client_has_app(self, a):
+        return not a.client.user.phone.startswith("~") and a.client.user.has_usable_password()
 
     class Meta:
         model = Appointment
         fields = ["id", "code", "client", "client_name", "client_code", "outlet", "outlet_name", "therapist", "therapist_name",
                   "performer", "performer_name", "room", "start", "end", "status", "status_label", "source", "same_day",
                   "amount_due", "payment_due_at", "paid_at", "standin_requested", "notes", "items", "confirmation",
-                  "cancel_reason"]
+                  "cancel_reason", "client_wallet", "client_has_app"]
 
 
 class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
@@ -222,6 +227,10 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
     @action(detail=True, methods=["post"], url_path="beautician-confirm")
     def beautician_confirm(self, request, pk=None):
         return self._act(services.beautician_confirm, request.user)
+
+    @action(detail=True, methods=["post"], url_path="client-confirm-desk")
+    def client_confirm_desk(self, request, pk=None):
+        return self._act(services.client_confirm_at_desk, request.user, str(request.data.get("phone_last4", "")))
 
     @action(detail=True, methods=["post"], url_path="client-confirm")
     def client_confirm(self, request, pk=None):

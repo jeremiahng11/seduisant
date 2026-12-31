@@ -63,13 +63,15 @@ class InvoiceSerializer(serializers.ModelSerializer):
     client_code = serializers.CharField(source="client.code", default=None)
     outlet_name = serializers.CharField(source="outlet.name")
     einvoice = serializers.SerializerMethodField()
+    client_wallet = serializers.DecimalField(source="client.wallet_balance", max_digits=10, decimal_places=2,
+                                             default=None, read_only=True)
 
     class Meta:
         model = Invoice
         fields = ["id", "code", "outlet", "outlet_name", "client", "client_name", "client_code", "appointment", "channel",
                   "status", "currency", "total", "refunded", "created_at", "paid_at", "due_date", "notes", "sent_at",
                   "payment_method", "rounding", "lines", "einvoice", "paid_online", "paid_amount", "balance", "refund_status",
-                  "instalments_allowed", "payments"]
+                  "instalments_allowed", "payments", "client_wallet"]
 
     paid_online = serializers.SerializerMethodField()
     balance = serializers.SerializerMethodField()
