@@ -49,7 +49,8 @@ class StaffViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upda
             "qualified_services").filter(user__is_active=True)
         outlet = self.request.query_params.get("outlet")
         if outlet:
-            qs = qs.filter(user__outlet_id=outlet)
+            from people.outlets import staff_at
+            qs = qs.filter(staff_at(outlet)).distinct()
         return qs.order_by("user__name")
 
     def partial_update(self, request, *args, **kwargs):
@@ -201,7 +202,8 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
 
     @action(detail=True, methods=["get"])
     def packages(self, request, pk=None):
-        return Response(PackageBalanceSerializer(self.get_object().packages.select_related("service"), many=True).data)
+        return Response(PackageBalanceSerializer(self.get_object().packages.select_related("service__category", "package")
+                                                 .order_by("-created_at"), many=True).data)
 
     @action(detail=True, methods=["get"])
     def history(self, request, pk=None):
@@ -546,7 +548,17 @@ def legacy_bookings(request):
 
 
 class PackageBalanceSerializer(serializers.ModelSerializer):
+    sessions_booked = serializers.SerializerMethodField()
+    sessions_free = serializers.SerializerMethodField()
     service_name = serializers.CharField(source="service.name", read_only=True)
+    service_code = serializers.CharField(source="service.sku", read_only=True, default="")
+    category = serializers.CharField(source="service.category.name", read_only=True, default="")
+    duration_min = serializers.IntegerField(source="service.duration_min", read_only=True, default=None)
+    package_name = serializers.CharField(source="package.name", read_only=True, default="")
+    bought = serializers.SerializerMethodField()
+
+    def get_bought(self, bal):
+        return bal.sold_at or bal.created_at
     money = serializers.SerializerMethodField()
 
     def get_money(self, bal):
@@ -557,7 +569,16 @@ class PackageBalanceSerializer(serializers.ModelSerializer):
     class Meta:
         model = PackageBalance
         fields = ["id", "service", "service_name", "package", "sessions_total", "sessions_left", "sessions_locked",
-                  "expires", "source", "value", "client_owing", "price", "reference", "note", "sold_at", "money"]
+                  "expires", "source", "value", "client_owing", "price", "reference", "note", "sold_at", "money",
+                  "sessions_booked", "sessions_free", "service_code", "category", "duration_min", "package_name", "bought"]
+
+    def get_sessions_booked(self, bal):
+        from bookings.services import booked_sessions
+        return booked_sessions(bal)
+
+    def get_sessions_free(self, bal):
+        """Sessions she can still book (left, minus ones already booked for upcoming visits)."""
+        return max(bal.sessions_left - self.get_sessions_booked(bal), 0)
 
 
 class ShiftSerializer(serializers.ModelSerializer):
@@ -565,6 +586,7 @@ class ShiftSerializer(serializers.ModelSerializer):
     leave_type = serializers.CharField(source="leave_request.leave_type.name", read_only=True, default=None)
     leave_code = serializers.CharField(source="leave_request.leave_type.code", read_only=True, default=None)
     leave_status = serializers.CharField(source="leave_request.status", read_only=True, default=None)
+    outlet_name = serializers.CharField(source="outlet.name", read_only=True, default=None)
 
     class Meta:
         model = Shift
@@ -578,7 +600,15 @@ class ShiftViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         u = self.request.user
-        qs = Shift.objects.select_related("staff__user", "leave_request__leave_type")
+        qs = Shift.objects.select_related("staff__user", "leave_request__leave_type", "outlet")
+        at = self.request.query_params.get("at")
+        if at:
+            # the roster of an outlet: its shifts, plus where its staff (incl. those who also work here) are on other days
+            from people.outlets import staff_at
+            if not (u.has_cap("staff.manage") or (u.has_cap("staff.outlet") and str(u.outlet_id) == str(at))):
+                at = u.outlet_id
+            ids = StaffProfile.objects.filter(staff_at(at)).values("pk")
+            return qs.filter(Q(outlet_id=at) | Q(staff_id__in=ids))
         if u.has_cap("staff.manage"):
             return qs
         if u.has_cap("staff.outlet"):

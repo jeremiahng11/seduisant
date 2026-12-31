@@ -37,7 +37,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
     confirmation = ConfirmationSerializer(read_only=True)
     client_name = serializers.CharField(source="client.user.name", read_only=True)
     client_code = serializers.CharField(source="client.code", read_only=True)
-    therapist_name = serializers.CharField(source="therapist.user.name", read_only=True)
+    therapist_name = serializers.CharField(source="therapist.user.name", read_only=True, default="Beautician to be assigned")
     performer_name = serializers.CharField(source="performer.user.name", default=None, read_only=True)
     outlet_name = serializers.CharField(source="outlet.name", read_only=True)
     status_label = serializers.CharField(source="get_status_display", read_only=True)
@@ -93,7 +93,7 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
         if start is None:
             raise BusinessError("bad_start", "Invalid start time")
         appt = services.create_booking(
-            client=client, outlet=Outlet.objects.get(pk=d["outlet"]), therapist=StaffProfile.objects.get(pk=d["therapist"]),
+            client=client, outlet=Outlet.objects.get(pk=d["outlet"]), therapist=StaffProfile.objects.get(pk=d["therapist"]) if d.get("therapist") else None,
             start=start, items=d.get("items") or [], by=u, pin=d.get("pin"), standin_requested=bool(d.get("standin_requested")),
             notes=d.get("notes", ""), end=parse_datetime(d["end"]) if d.get("end") else None)
         return Response(self.get_serializer(appt).data, status=201)
@@ -136,7 +136,7 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
                          "client": a.client.user.name, "client_code": a.client.code,
                          "phone": (a.client.user.phone if full and not (a.client.user.phone or "").startswith("~") else ""),
                          "treatments": [i.service.name for i in a.items.all()],
-                         "beautician": a.doer.user.name, "beautician_id": a.doer.pk,
+                         "beautician": a.doer.user.name if a.doer else "Pending", "beautician_id": a.doer.pk if a.doer else None,
                          "unpaid": bool((a.amount_due and not a.paid_at) or inv_due),
                          "amount_due": str(a.amount_due if a.amount_due and not a.paid_at else
                                            sum((i.total - i.paid_amount for i in inv_due), 0)),
@@ -207,6 +207,13 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
             return Response(self.get_serializer(Appointment.objects.get(pk=appt.pk)).data)
         return self._act(services.assign_standin, StaffProfile.objects.get(pk=request.data["staff"]), request.user,
                          request.data.get("pin"))
+
+    @action(detail=True, methods=["post"], url_path="assign-beautician")
+    def assign_beautician(self, request, pk=None):
+        th = StaffProfile.objects.select_related("user").filter(pk=request.data.get("therapist"), user__is_active=True).first()
+        if th is None:
+            raise BusinessError("therapist_required", "Choose the beautician")
+        return self._act(services.assign_beautician, request.user, th)
 
     @action(detail=True, methods=["post"], url_path="beautician-confirm")
     def beautician_confirm(self, request, pk=None):

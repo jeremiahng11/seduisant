@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
-import { api, fmtDateTime, fmtTime, isoDate, list, rm, STATUS } from "../api";
+import { api, fmtDateTime, fmtTime, isoDate, list, LOC, rm, STATUS } from "../api";
 import { useAuth } from "../auth";
 import { SelectOutlet, useProtected } from "../components/Layout";
 import { Avatar, Drawer, ErrorText, Field, Page, SearchBox, Status } from "../components/ui";
@@ -43,7 +43,10 @@ export default function Appointments() {
   const shift = (n: number) => { const d = new Date(day); d.setDate(d.getDate() + n); setDay(isoDate(d)); };
   const refresh = () => qc.invalidateQueries({ queryKey: ["appts"] });
   const visible = appts.filter((a: any) => !["CANCELLED", "RELEASED"].includes(a.status));
-  const colW = Math.max(180, Math.floor(1000 / Math.max(staff.length, 1)));
+  // Bookings with the beautician still pending get their own column, first.
+  const cols = useMemo(() => [...(visible.some((a: any) => !(a.performer || a.therapist)) ? [{ id: PENDING, name: "Beautician pending" }] : []), ...staff],
+    [visible, staff]);
+  const colW = Math.max(180, Math.floor(1000 / Math.max(cols.length, 1)));
   // drag on a beautician's column to pick a time range (15-minute steps); a single click books an hour
   const [sel, setSel] = useState<{ staff: number; a: number; b: number } | null>(null);
   const [prefill, setPrefill] = useState<any>(null);
@@ -53,7 +56,7 @@ export default function Appointments() {
     const a = Math.min(sel.a, sel.b), b = Math.max(sel.a, sel.b) + 15;
     const end = b - a <= 15 ? a + 60 : b;
     const at = (m: number) => `${String(OPEN + Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-    setPrefill({ staff: sel.staff, date: day, from: at(a), to: at(Math.min(end, (CLOSE - OPEN) * 60)) });
+    setPrefill({ staff: sel.staff === PENDING ? "pending" : sel.staff, date: day, from: at(a), to: at(Math.min(end, (CLOSE - OPEN) * 60)) });
     setSel(null);
   };
   const [find, setFind] = useState("");
@@ -91,9 +94,9 @@ export default function Appointments() {
         </div>
         <div className="cal">
           <div className="cal-head" style={{ paddingLeft: 56 }}>
-            {staff.map((s: any) => (
+            {cols.map((s: any) => (
               <div key={s.id} style={{ width: colW, padding: "10px 12px", borderLeft: "1px solid var(--line)" }} className="row">
-                <Avatar name={s.name} /><div><div className="b">{s.name}</div><div className="small muted">{s.group_name || s.position}</div></div>
+                <Avatar name={s.name} /><div><div className="b">{s.name}</div><div className="small muted">{s.id === PENDING ? "Assign from the booking" : s.group_name || s.position}</div></div>
               </div>
             ))}
           </div>
@@ -101,14 +104,14 @@ export default function Appointments() {
             {Array.from({ length: CLOSE - OPEN }, (_, i) => (
               <div key={i} className="hour" style={{ top: i * H }}><span>{String(OPEN + i).padStart(2, "0")}:00</span></div>
             ))}
-            {staff.map((s: any) => (
+            {cols.map((s: any) => (
               <div key={s.id} className="cal-col" style={{ width: colW, cursor: "cell", userSelect: "none" }} title="Click or drag to book"
                 onMouseDown={(e) => { if (e.button === 0) { const m = minsAt(e); setSel({ staff: s.id, a: m, b: m }); } }}
                 onMouseMove={(e) => { if (sel && sel.staff === s.id) { const m = minsAt(e); if (m !== sel.b) setSel({ ...sel, b: m }); } }}
                 onMouseUp={finishSel} onMouseLeave={() => sel && sel.staff === s.id && finishSel()}>
                 {sel && sel.staff === s.id && <div style={{ position: "absolute", left: 4, right: 4, top: Math.min(sel.a, sel.b) / 60 * H,
                   height: (Math.abs(sel.b - sel.a) + 15) / 60 * H, background: "rgba(139,90,43,.18)", border: "1px dashed #8B5A2B", borderRadius: 6, pointerEvents: "none" }} />}
-                {visible.filter((a: any) => (a.performer || a.therapist) === s.id).map((a: any) => {
+                {visible.filter((a: any) => s.id === PENDING ? !(a.performer || a.therapist) : (a.performer || a.therapist) === s.id).map((a: any) => {
                   const st = new Date(a.start), en = new Date(a.end);
                   const top = (st.getHours() + st.getMinutes() / 60 - OPEN) * H;
                   const h = Math.max(28, ((en.getTime() - st.getTime()) / 3600000) * H - 4);
@@ -162,7 +165,13 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
             <td><span className={`badge ${i.sp_status === "ELIGIBLE" ? "s-green" : i.sp_status === "REJECTED" ? "s-red" : "s-grey"}`}>SP {i.sp_status.toLowerCase()}</span></td></tr>
         ))}
       </tbody></table>
-      <div className="small">Beautician: <b>{a.therapist_name}</b>{a.performer_name && <> · Stand-in: <b>{a.performer_name}</b></>}{a.standin_requested && <span className="badge s-plum" style={{ marginLeft: 6 }}>Client asked for a stand-in</span>}</div>
+      {!a.therapist && !["CANCELLED", "RELEASED", "NO_SHOW", "COMPLETED"].includes(a.status) && (
+        <div className="note warn small col" style={{ gap: 6 }}><b>Beautician pending</b>
+          <div className="row" style={{ gap: 6 }}><select className="input grow" value={standin} onChange={(e) => setStandin(e.target.value)}>
+            <option value="">Choose beautician…</option>{staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
+            <button className="btn p" disabled={!standin} onClick={async () => { setErr(null); try { await api(`/appointments/${a.id}/assign-beautician`, { body: { therapist: Number(standin) } }); onClose(); } catch (e) { setErr(e); } }}>Assign</button></div>
+        </div>)}
+      <div className="small">Beautician: <b>{a.therapist ? a.therapist_name : "Pending"}</b>{a.performer_name && <> · Stand-in: <b>{a.performer_name}</b></>}{a.standin_requested && <span className="badge s-plum" style={{ marginLeft: 6 }}>Client asked for a stand-in</span>}</div>
       {a.status === "AWAITING_PAYMENT" && <div className="note warn small">Awaiting payment of <b>{rm(a.amount_due)}</b>. {a.payment_due_at && <>Released if unpaid by {fmtDateTime(a.payment_due_at)}.</>}</div>}
       {a.confirmation && (
         <div className="note small">
@@ -183,13 +192,13 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
           <>
             <Field label="Move to"><input type="datetime-local" className="input" value={newStart} onChange={(e) => setNewStart(e.target.value)} /></Field>
             <button className="btn" disabled={!newStart} onClick={() => act("Rescheduling", (pin) => api(`/appointments/${a.id}/reschedule`, { body: { start: new Date(newStart).toISOString(), pin } }))}>Reschedule (PIN)</button>
-            <Field label="Assign stand-in">
+            {a.therapist && <><Field label="Assign stand-in">
               <select className="input" value={standin} onChange={(e) => setStandin(e.target.value)}>
                 <option value="">Choose beautician…</option>
                 {staff.filter((s) => s.id !== a.therapist).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
             </Field>
-            <button className="btn" disabled={!standin} onClick={() => act("Assigning a stand-in", (pin) => api(`/appointments/${a.id}/standin`, { body: { staff: Number(standin), pin } }))}>Assign stand-in (PIN) — commission moves to the stand-in</button>
+            <button className="btn" disabled={!standin} onClick={() => act("Assigning a stand-in", (pin) => api(`/appointments/${a.id}/standin`, { body: { staff: Number(standin), pin } }))}>Assign stand-in (PIN) — commission moves to the stand-in</button></>}
             <Field label="Cancellation reason"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
             <button className="btn danger" disabled={!reason} onClick={() => act("Cancelling a booking", (pin) => api(`/appointments/${a.id}/cancel`, { body: { reason, pin } }))}>Cancel booking (PIN)</button>
           </>
@@ -201,6 +210,8 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
 
 const TIMES = Array.from({ length: (CLOSE - OPEN) * 12 + 1 }, (_, i) => `${String(OPEN + Math.floor(i / 12)).padStart(2, "0")}:${String((i % 12) * 5).padStart(2, "0")}`);
 const addMin = (t: string, m: number) => { const [h, mm] = t.split(":").map(Number); const x = Math.min(h * 60 + mm + m, CLOSE * 60); return `${String(Math.floor(x / 60)).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`; };
+
+const PENDING = -1;
 
 export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string; staff: any[]; prefill?: any; onClose: () => void }) {
   const run = useProtected();
@@ -224,7 +235,15 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
     queryFn: () => api(`/availability?outlet=${outlet}&service=${service}&date=${day}`),
   });
   const sameDay = day === isoDate(new Date());
-  const usable = useMemo(() => pkgs.filter((p: any) => String(p.service) === service && p.sessions_left > 0), [pkgs, service]);
+  const usable = useMemo(() => pkgs.filter((p: any) => String(p.service) === service && (p.sessions_free ?? p.sessions_left) > 0), [pkgs, service]);
+  // Treatments she has already bought, with sessions still to book: shown first, like the old system's "Purchased services".
+  const owned = useMemo(() => pkgs.filter((p: any) => p.sessions_left + p.sessions_locked > 0)
+    .sort((a: any, b: any) => (b.sessions_free > 0 ? 1 : 0) - (a.sessions_free > 0 ? 1 : 0)), [pkgs]);
+  const [ownedQ, setOwnedQ] = useState("");
+  const pickOwned = (p: any) => {
+    setService(String(p.service)); setBalance(String(p.id)); setSlot(null);
+    if (p.duration_min && mode === "time" && !prefill?.to) setTo(addMin(from, p.duration_min));
+  };
   const svc = services.find((s: any) => String(s.id) === service);
   const pickService = (v: string) => {
     setService(v); setSlot(null); setBalance("");
@@ -234,12 +253,13 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
   const iso = (t: string) => new Date(`${day}T${t}:00`).toISOString();
   const badRange = mode === "time" && to <= from;
   const ready = !!client && !!therapist && (mode === "time" ? !badRange : !!slot && !!service);
+  const th = therapist === "pending" ? null : Number(therapist);
   const submit = async () => {
     setErr(null);
     const items = service ? [{ service_id: Number(service), ...(balance ? { package_balance_id: Number(balance) } : {}) }] : [];
     const body = mode === "time"
-      ? { client: client.id, outlet: Number(outlet), therapist: Number(therapist), start: iso(from), end: iso(to), items, notes }
-      : { client: client.id, outlet: Number(outlet), therapist: Number(therapist), start: slot.start, items, notes };
+      ? { client: client.id, outlet: Number(outlet), therapist: th, start: iso(from), end: iso(to), items, notes }
+      : { client: client.id, outlet: Number(outlet), therapist: th, start: slot.start, items, notes };
     try {
       const r = sameDay ? await run("Same-day booking", (pin) => api("/appointments", { body: { ...body, pin } })) : await api("/appointments", { body });
       if (r) onClose();
@@ -259,7 +279,30 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
       )}
       <div className="tabs"><button className={mode === "time" ? "on" : ""} onClick={() => setMode("time")}>Choose the time</button>
         <button className={mode === "slot" ? "on" : ""} onClick={() => setMode("slot")}>Find a free slot</button></div>
-      <Field label={mode === "time" ? "Treatment (optional)" : "Treatment"}>
+      {client && owned.length > 0 && (
+        <div className="card" style={{ padding: 10 }}>
+          <div className="row" style={{ marginBottom: 6 }}><b className="grow">Her purchased treatments</b>
+            {owned.length > 5 && <input className="input" style={{ width: 170 }} placeholder="Search…" value={ownedQ} onChange={(e) => setOwnedQ(e.target.value)} />}</div>
+          <div style={{ maxHeight: 260, overflow: "auto" }}>
+            <table className="table small"><thead><tr><th>Bought</th><th>Treatment</th><th>Expiry</th><th style={{ textAlign: "right" }}>Can book</th><th style={{ textAlign: "right" }}>Booked</th><th style={{ textAlign: "right" }}>Used</th></tr></thead>
+              <tbody>{owned.filter((p: any) => !ownedQ || `${p.service_name} ${p.service_code} ${p.package_name} ${p.reference}`.toLowerCase().includes(ownedQ.toLowerCase())).map((p: any) => {
+                const free = p.sessions_free ?? p.sessions_left, on = balance === String(p.id);
+                const used = Math.max(p.sessions_total - p.sessions_left - p.sessions_locked, 0);
+                return (
+                  <tr key={p.id} onClick={() => free > 0 && pickOwned(p)} style={{ cursor: free > 0 ? "pointer" : "default", background: on ? "var(--blush)" : undefined, opacity: free > 0 ? 1 : 0.55 }}>
+                    <td>{p.bought ? new Date(p.bought).toLocaleDateString(LOC, { day: "2-digit", month: "short", year: "numeric" }) : "—"}<div className="muted">{p.reference}</div></td>
+                    <td><b>{p.service_name}</b><div className="muted">{[p.service_code, p.category, p.package_name || p.note].filter(Boolean).join(" · ")}</div></td>
+                    <td>{p.expires || "No expiry"}</td>
+                    <td style={{ textAlign: "right" }}><b>{free}</b>{p.sessions_locked > 0 && <div className="muted">+{p.sessions_locked} locked</div>}</td>
+                    <td style={{ textAlign: "right" }}>{p.sessions_booked || 0}</td>
+                    <td style={{ textAlign: "right" }}>{used}</td>
+                  </tr>);
+              })}</tbody></table>
+          </div>
+          <div className="small muted" style={{ marginTop: 4 }}>Tap one to book a session from it. A session is only used up when the treatment is done and confirmed. Locked sessions unlock as she pays.</div>
+        </div>
+      )}
+      <Field label={mode === "time" ? (client && owned.length ? "Treatment (or pick one above)" : "Treatment (optional)") : "Treatment"}>
         <select className="input" value={service} onChange={(e) => pickService(e.target.value)}>
           <option value="">{mode === "time" ? "Decide later — add it with the invoice" : "Choose…"}</option>
           {services.map((s: any) => <option key={s.id} value={s.id}>{s.name} · {s.duration_min} min{s.normal_price ? ` · ${rm(s.normal_price)}` : ""}</option>)}
@@ -269,7 +312,7 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
         <Field label="Use package session">
           <select className="input" value={balance} onChange={(e) => setBalance(e.target.value)}>
             <option value="">No — new purchase {svc?.normal_price && `(${rm(svc.normal_price)})`}</option>
-            {usable.map((p: any) => <option key={p.id} value={p.id}>{p.service_name} · {p.sessions_left} of {p.sessions_total} left</option>)}
+            {usable.map((p: any) => <option key={p.id} value={p.id}>{p.service_name} · {p.sessions_free ?? p.sessions_left} to book of {p.sessions_total}{p.reference ? ` · ${p.reference}` : ""}</option>)}
           </select>
         </Field>
       )}
@@ -280,7 +323,9 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
           <Field label="To"><select className="input" value={to} onChange={(e) => setTo(e.target.value)}>{TIMES.filter((t) => t > from).map((t) => <option key={t}>{t}</option>)}</select></Field>
         </div>
         <Field label="Beautician"><select className="input" value={therapist} onChange={(e) => setTherapist(e.target.value)}>
-          <option value="">Choose…</option>{staff.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
+          <option value="">Choose…</option><option value="pending">Pending — assign later</option>
+          {staff.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
+        {therapist === "pending" && <div className="small muted" style={{ marginTop: -8 }}>The booking shows in the "Beautician pending" column. Assign her from the booking before the treatment.</div>}
       </> : service && (
         <div className="row wrap" style={{ gap: 6 }}>
           {(av?.slots || []).map((s: any) => (

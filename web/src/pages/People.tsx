@@ -58,12 +58,12 @@ export function Roster() {
   const { data: staff = [] } = useQuery({ queryKey: ["staff", outlet], enabled: !!outlet, queryFn: () => listAll(`/staff?outlet=${outlet}`) });
   const { data: shifts = [], isLoading } = useQuery({
     queryKey: ["shifts", outlet, isoDate(range[0]), isoDate(range[1])], enabled: !!outlet,
-    queryFn: () => listAll(`/shifts?outlet=${outlet}&date__gte=${isoDate(range[0])}&date__lte=${isoDate(range[1])}`),
+    queryFn: () => listAll(`/shifts?at=${outlet}&date__gte=${isoDate(range[0])}&date__lte=${isoDate(range[1])}`),
   });
   // staff from other outlets rostered here (stand-ins) also appear
   const [find, setFind] = useState("");
   const everyone = [...staff];
-  shifts.forEach((sh: any) => { if (!everyone.find((p) => p.id === sh.staff)) everyone.push({ id: sh.staff, name: sh.staff_name, visiting: true }); });
+  shifts.forEach((sh: any) => { if (String(sh.outlet) === String(outlet) && !everyone.find((p) => p.id === sh.staff)) everyone.push({ id: sh.staff, name: sh.staff_name, visiting: true }); });
   const people = everyone.filter((p: any) => matches({ n: p.name, c: p.staff_code, pos: p.position }, find));
   const [err, setErr] = useState<any>(null);
   const [cell, setCell] = useState<any>(null);
@@ -84,7 +84,9 @@ export function Roster() {
   const title = view === "day" ? range[0].toLocaleDateString(LOC, { weekday: "long", day: "numeric", month: "long", year: "numeric" })
     : view === "week" ? `${range[0].toLocaleDateString(LOC, { day: "numeric", month: "short" })} – ${range[1].toLocaleDateString(LOC, { day: "numeric", month: "short", year: "numeric" })}`
     : range[0].toLocaleDateString(LOC, { month: "long", year: "numeric" });
-  const shiftOf = (p: any, d: Date) => shifts.find((x: any) => x.staff === p.id && x.date === isoDate(d));
+  // her shift here that day; otherwise where she works that day (another outlet), shown greyed
+  const shiftOf = (p: any, d: Date) => shifts.find((x: any) => x.staff === p.id && x.date === isoDate(d) && String(x.outlet) === String(outlet))
+    || shifts.find((x: any) => x.staff === p.id && x.date === isoDate(d));
   const label = (sh: any, short = false) => {
     if (!sh) return "—";
     if (sh.kind === "LEAVE") {
@@ -141,6 +143,9 @@ export function Roster() {
                 <tr key={p.id}><td style={{ position: "sticky", left: 0, background: "#fff", zIndex: 1, whiteSpace: "nowrap" }}><div className="row"><Avatar name={p.name} size={26} /><b>{p.name}</b></div></td>
                   {days.map((d) => {
                     const sh = shiftOf(p, d);
+                    const away = sh && String(sh.outlet) !== String(outlet) && sh.kind !== "LEAVE" && sh.kind !== "OFF";
+                    if (away) return <td key={d.toISOString()} style={{ textAlign: "center", padding: view === "month" ? 2 : 6 }}>
+                      <span className="badge s-grey" title={`Working at ${sh.outlet_name} that day`} style={{ fontSize: view === "month" ? 10 : 11, whiteSpace: "nowrap" }}>@ {view === "month" ? (sh.outlet_name || "").split(" ").pop() : sh.outlet_name}</span></td>;
                     const tone = sh ? (sh.kind === "LEAVE" ? (sh.leave_status === "PENDING" ? "amber" : sh.leave_code === "MC" ? "plum" : "red") : KINDS[sh.kind][1]) : "grey";
                     return <td key={d.toISOString()} style={{ textAlign: "center", padding: view === "month" ? 2 : 6, background: isToday(d) ? "#FBF6F2" : undefined }}>
                       <button className={`badge s-${tone}`} title={sh ? label(sh) : "Not rostered"} style={{ border: "none", cursor: "pointer", padding: view === "month" ? "5px 3px" : "7px 10px", fontSize: view === "month" ? 11 : undefined, whiteSpace: "nowrap" }}

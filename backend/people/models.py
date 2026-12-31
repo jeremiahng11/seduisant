@@ -16,6 +16,8 @@ class StaffProfile(models.Model):
     user = models.OneToOneField("core.User", on_delete=models.CASCADE, related_name="staff_profile")
     position = models.CharField(max_length=60, blank=True)
     is_beautician = models.BooleanField(default=True, help_text="Performs treatments (also for managers)")
+    other_outlets = models.ManyToManyField("core.Outlet", blank=True, related_name="visiting_staff",
+                                           help_text="Outlets she also works at (her main outlet is user.outlet)")
     commission_group = models.ForeignKey(CommissionGroup, null=True, blank=True, on_delete=models.SET_NULL,
                                          related_name="members")
     team_leader = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="team")

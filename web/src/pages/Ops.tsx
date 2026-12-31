@@ -407,6 +407,14 @@ export function Users() {
                 {g.name}{g.description && <span className="muted"> · {g.description}</span>}</label>))}</div></Field>}
           <Field label="Outlet"><select className="input" value={form.outlet} onChange={(e) => setForm({ ...form, outlet: e.target.value })}>
             <option value="">HQ / all outlets</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>
+          {form.outlet && form.role !== "CLIENT" && <Field label="Also works at (optional)">
+            <div className="row wrap" style={{ gap: 10 }}>{outlets.filter((o: any) => String(o.id) !== String(form.outlet)).map((o: any) => (
+              <label key={o.id} className="row small" style={{ gap: 6 }}>
+                <input type="checkbox" checked={(form.other_outlets || []).includes(o.id)}
+                  onChange={() => setForm({ ...form, other_outlets: (form.other_outlets || []).includes(o.id) ? form.other_outlets.filter((x: number) => x !== o.id) : [...(form.other_outlets || []), o.id] })} />
+                {o.name}</label>))}</div>
+            <span className="small muted">Her main outlet stays the one above (pay, leave approval, her manager). She appears in the calendar, roster and clock-in of these outlets too. Anyone rostered at another outlet also shows there for that week, even without ticking it.</span>
+          </Field>}
           <label className="row note"><Toggle on={!!form.is_beautician} onChange={(v) => setForm({ ...form, is_beautician: v })} /><span><b>Also performs treatments</b><br /><span className="small muted">Gets her own schedule, clients and commission — sees only her own figures.</span></span></label>
           {form.id && <label className="row"><Toggle on={form.is_active} onChange={(v) => setForm({ ...form, is_active: v })} />Account active</label>}
           {form.id && form.role !== "CLIENT" && <MfaRow user={form} />}

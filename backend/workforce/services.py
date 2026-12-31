@@ -44,7 +44,7 @@ def evaluate_claim(staff, appointment):
     day = timezone.localtime(appointment.start).date()
     out = dict(date=day, extra_minutes=0, credit_hours=Decimal("0"), reason="")
 
-    if appointment.doer.pk != staff.pk:
+    if appointment.doer is None or appointment.doer.pk != staff.pk:
         return {**out, "status": ExtraHoursClaim.Status.INELIGIBLE,
                 "reason": "Appointment is not assigned to you"}
     shift = Shift.objects.filter(staff=staff, date=day, kind__in=[Shift.Kind.WORK, Shift.Kind.STAND_IN]).first()
@@ -251,8 +251,8 @@ def clock_by_scan(scanner, outlet, token, kind=None, ip=None):
         raise BusinessError("bad_code", "That staff member isn't active")
     if staff.user_id == scanner.pk:
         raise BusinessError("own_code", "You can't scan your own code. Another manager or the front desk scans it.")
-    rostered = Shift.objects.filter(staff=staff, date=timezone.localdate(), outlet=outlet).exists()
-    if staff.user.outlet_id != outlet.pk and not rostered and not scanner.has_cap("attendance.all"):
+    from people.outlets import works_at
+    if not works_at(staff, outlet.pk) and not scanner.has_cap("attendance.all"):
         raise BusinessError("not_this_outlet", f"{staff.user.name} isn't from {outlet.name} or rostered here today")
     kind = (kind or next_kind(staff)).upper()
     if kind not in ClockEvent.Kind.values:

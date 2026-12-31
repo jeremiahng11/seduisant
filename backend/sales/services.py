@@ -324,6 +324,52 @@ def _package_only(inv):
     return bool(lines) and all(l.item_type == InvoiceLine.ItemType.PACKAGE for l in lines)
 
 
+OUTLET_SESSIONS = "Bought at the outlet"
+
+
+def issue_service_sessions(inv, by, booked=None):
+    """A treatment bought more than once (e.g. 5 × Eye Treatment) goes into the client's balance, like a package:
+    each visit books one (or more) sessions, and a session is only used up when the treatment is done and
+    confirmed. Until the invoice is paid, only the sessions booked with it can be used; the rest unlock on payment.
+    booked: {service_id: sessions booked with this invoice}. Returns {line_id: balance}."""
+    if inv.client_id is None or inv.channel == "APP" or inv.status == Invoice.Status.VOID:
+        return {}
+    paid = inv.status == Invoice.Status.PAID
+    booked = dict(booked or {})
+    out = {}
+    for line in inv.lines.filter(item_type=InvoiceLine.ItemType.SERVICE, qty__gt=1).select_related("service").order_by("pk"):
+        bal = PackageBalance.objects.select_for_update().filter(invoice_line=line, note=OUTLET_SESSIONS).first()
+        if bal is None:
+            n = min(int(booked.pop(line.service_id, 0) or 0), line.qty)
+            usable = line.qty if paid else n
+            bal = PackageBalance.objects.create(
+                client=inv.client, service=line.service, sessions_total=line.qty, sessions_left=usable,
+                sessions_locked=line.qty - usable, invoice_line=line, reference=inv.code, note=OUTLET_SESSIONS,
+                client_owing=Decimal("0") if paid else line.amount)
+            if usable:
+                SessionLedger.objects.create(balance=bal, delta=usable, kind=SessionLedger.Kind.PURCHASE, by=by)
+        elif paid and (bal.sessions_locked or bal.client_owing):
+            unlock = bal.sessions_locked
+            bal.sessions_left += unlock
+            bal.sessions_locked, bal.client_owing = 0, Decimal("0")
+            bal.save(update_fields=["sessions_left", "sessions_locked", "client_owing"])
+            if unlock:
+                SessionLedger.objects.create(balance=bal, delta=unlock, kind=SessionLedger.Kind.PURCHASE, by=by)
+        out[line.pk] = bal
+    return out
+
+
+def void_service_sessions(inv, by):
+    """A cancelled (unpaid) invoice: its unused treatment sessions go too."""
+    for bal in PackageBalance.objects.select_for_update().filter(invoice_line__invoice=inv, note=OUTLET_SESSIONS):
+        gone = bal.sessions_left + bal.sessions_locked
+        if gone:
+            bal.sessions_left = bal.sessions_locked = 0
+            bal.client_owing = Decimal("0")
+            bal.save(update_fields=["sessions_left", "sessions_locked", "client_owing"])
+            SessionLedger.objects.create(balance=bal, delta=-gone, kind=SessionLedger.Kind.ADJUST, by=by)
+
+
 def _issue_packages(inv, by):
     """Package sessions for what has been paid so far. Paying in instalments unlocks sessions as the client pays;
     the free treatments and gifts that come with a package are given once it is fully paid."""
@@ -435,6 +481,7 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
         Appointment.objects.filter(pk=inv.appointment_id, status=Appointment.Status.AWAITING_PAYMENT) \
             .update(status=Appointment.Status.CONFIRMED)
     _issue_packages(inv, by)
+    issue_service_sessions(inv, by)
     if inv.channel == "APP" and inv.appointment_id is None and inv.client_id:
         _fulfil_app_shop(inv, by)
     else:
@@ -482,7 +529,7 @@ def full_refund_lines(inv, back_in_stock=True):
         if amt <= 0:
             continue
         spec = {"line_id": l.pk, "amount": amt}
-        if l.item_type == InvoiceLine.ItemType.PACKAGE:
+        if l.item_type in (InvoiceLine.ItemType.PACKAGE, InvoiceLine.ItemType.SERVICE):
             spec["return_sessions"] = sum(b.sessions_left + b.sessions_locked
                                           for b in PackageBalance.objects.filter(invoice_line=l))
         elif l.item_type == InvoiceLine.ItemType.PRODUCT and back_in_stock and str(back_in_stock).lower() not in ("0", "false"):
@@ -560,7 +607,7 @@ def refund(inv, by, *, lines, method, reason, pin=None):
             raise BusinessError("bad_amount", f"Refund for line {line.pk} exceeds what was paid")
         sessions = int(spec.get("return_sessions") or 0)
         units = int(spec.get("return_units") or 0)
-        if sessions and line.item_type == InvoiceLine.ItemType.PACKAGE:
+        if sessions and line.item_type in (InvoiceLine.ItemType.PACKAGE, InvoiceLine.ItemType.SERVICE):
             _take_back_sessions(line, sessions, by)
         if units and line.item_type == InvoiceLine.ItemType.PRODUCT and line.product_id:
             _return_units(inv, line, units, by)

@@ -42,10 +42,13 @@ class LineSerializer(serializers.ModelSerializer):
         return line.item.name
 
     def get_sessions_unused(self, line):
-        if line.item_type != InvoiceLine.ItemType.PACKAGE:
+        if line.item_type not in (InvoiceLine.ItemType.PACKAGE, InvoiceLine.ItemType.SERVICE):
             return None
         from people.models import PackageBalance
-        return sum(b.sessions_left + b.sessions_locked for b in PackageBalance.objects.filter(invoice_line=line))
+        bals = PackageBalance.objects.filter(invoice_line=line)
+        if line.item_type == InvoiceLine.ItemType.SERVICE and not bals.exists():
+            return None
+        return sum(b.sessions_left + b.sessions_locked for b in bals)
 
     def get_units_returned(self, line):
         return sum(r.return_units for r in line.refund_lines.all())
@@ -178,6 +181,8 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
             inv = services.create_invoice(outlet=outlet, client=client, channel="POS", lines=d.get("lines") or [],
                                           by=request.user, due_date=due, notes=d.get("notes", ""), staff_pricing=True)
             b = d.get("booking")
+            if not b and not d.get("appointment"):
+                services.issue_service_sessions(inv, request.user)     # 5 × a treatment: her balance (locked until paid)
             if b:
                 # book the treatment slot together with the invoice (paid at the outlet with the invoice)
                 from bookings.services import book_for_invoice
@@ -185,11 +190,12 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
                 from django.utils.dateparse import parse_datetime
                 th = StaffProfile.objects.select_related("user").filter(pk=b.get("therapist"), user__is_active=True).first()
                 start, end = parse_datetime(str(b.get("start", ""))), parse_datetime(str(b.get("end", "")))
-                if not th:
+                if b.get("therapist") and not th:
                     raise BusinessError("therapist_required", "Choose the beautician for the booking")
                 if not start or not end:
                     raise BusinessError("bad_time", "Choose the booking date, start and end time")
-                book_for_invoice(inv, th, start, end, request.user, pin=b.get("pin"), notes=b.get("notes", ""))
+                book_for_invoice(inv, th, start, end, request.user, pin=b.get("pin"), notes=b.get("notes", ""),
+                                 sessions=b.get("sessions"))
                 inv.refresh_from_db()
             elif d.get("appointment"):
                 # the invoice for a booking made before she chose her treatment
@@ -285,6 +291,7 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
         before = inv.status
         inv.status = Invoice.Status.VOID
         inv.save(update_fields=["status"])
+        services.void_service_sessions(inv, request.user)
         audit.log("invoice.void", entity="Invoice", entity_id=inv.pk, outlet=inv.outlet_id,
                   before={"status": before}, after={"status": "VOID", "reason": reason[:200], "code": inv.code})
         return Response(InvoiceSerializer(inv).data)
