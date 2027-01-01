@@ -31,6 +31,17 @@ class PricedItem(models.Model):
                                                  "empty = the company limit for this kind of item")
     outlets = models.ManyToManyField("core.Outlet", blank=True, related_name="+",
                                      help_text="Outlets where this item is sold")
+    # commission treatment — Rate A/B qualification vs commission amounts
+    class CommissionMode(models.TextChoices):
+        NORMAL = "NORMAL", "Normal commission (Rate A + Rate B)"
+        OWN = "OWN", "Its own commission rate"
+        NONE = "NONE", "No commission"
+
+    counts_to_target = models.BooleanField(default=True, help_text="Its sales count towards personal and outlet sales "
+                                                                   "targets (Rate A / Rate B qualification)")
+    commission_mode = models.CharField(max_length=6, choices=CommissionMode.choices, default=CommissionMode.NORMAL)
+    own_commission_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True,
+                                              help_text="% paid on its sales when it has its own commission rate")
     is_active = models.BooleanField(default=True)
     updated_at = models.DateTimeField(auto_now=True)
 

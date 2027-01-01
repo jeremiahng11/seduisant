@@ -35,10 +35,12 @@ export function Commission() {
     <Page title="Commission & service point rules" sub="Rates only — payout amounts are confidential and live under Payroll (Owner).">
       <div className="note" style={{ marginBottom: 16 }}>
         <div><b>How it's calculated each month</b> (on customer payments received in the month, not invoice totals)<br />
-          <b>Rate A – Basic commission:</b> below her personal sales target → Sales × below-target rate; target reached → Target × achieved rate<br />
-          <b>Rate B – Extra sales bonus:</b> (Sales − Target) × the tier rate for her total sales<br />
+          <b>Total valid sales</b> (items that count towards the target, including own-rate items) decide which rates she qualifies for.<br />
+          <b>Rate A – Basic commission:</b> Salon sales × below-target rate, or × achieved rate once total valid sales reach her target<br />
+          <b>Rate B – Extra sales bonus:</b> Salon sales × the tier rate for her total valid sales (target reached)<br />
+          <b>Own-rate items</b> (set per item under Services & Pricing → Commission): their sales × the item's own rate, paid separately. Salon sales exclude them.<br />
           <b>Service points</b> = Normal SP entitlement × 100% when the target is reached, otherwise × the below-target %. Not prorated by days.<br />
-          <span className="small muted">Example: target RM15,000, sales RM22,500 → Rate A 15,000 × 5% = RM750; Rate B 7,500 × 1.8% = RM135; total RM885. Service points count only for treatments confirmed by both beautician and client.</span></div>
+          <span className="small muted">Example: target RM18,000; salon RM17,000 + Yuan Wei Chicken RM3,000 (own 5%) = valid RM20,000 → Rate A 17,000 × 5% = RM850; Rate B 17,000 × tier %; chicken 3,000 × 5% = RM150. Service points count only for treatments confirmed by both beautician and client.</span></div>
       </div>
       <CommissionPlans staff={staff} />
       <ManagerCommissions staff={staff} />
@@ -196,7 +198,7 @@ function ManagerCommissions({ staff }: { staff: any[] }) {
     <div className="card flush" style={{ marginBottom: 16 }}>
       <div className="card-head"><h3>Manager commission (outlet sales)</h3><span className="small muted">Separate from her personal commission and service points</span></div>
       <div className="small muted" style={{ padding: "0 16px 8px" }}><b>Type A</b>: Total outlet sales × rate · <b>Type B</b>: (Total outlet sales − her personal sales) × rate.
-        Sales = customer payments received at the outlet in the month, less refunds. The rate comes from the tier her outlet's achievement (% of the outlet target) falls in; with no tiers, the commission rate.</div>
+        Sales = customer payments received at the outlet in the month, less refunds. Achievement uses valid sales (items counting towards targets); the rate is paid on salon sales (own-rate items excluded). The rate comes from the tier her outlet's achievement (% of the outlet target) falls in; with no tiers, the commission rate.</div>
       <table className="t"><thead><tr><th>Manager</th><th>Type</th><th>Outlet</th><th className="num">Outlet target</th><th className="num">Commission rate</th><th>Achievement tiers</th><th /></tr></thead>
         <tbody>{rows.length === 0 && <tr><td colSpan={7} className="muted small">No managers set up yet.</td></tr>}
           {rows.map((m: any) => <tr key={m.id} style={{ opacity: m.active ? 1 : 0.5 }}><td>{m.staff_name}{!m.active && " · off"}</td><td><Badge tone={m.kind === "A" ? "plum" : "bronze"}>Type {m.kind}</Badge></td><td>{m.outlet_name}</td>
@@ -213,7 +215,8 @@ function ManagerCommissions({ staff }: { staff: any[] }) {
       {pv && <Modal title={`${pv.name} · ${pv.month}/${pv.year} so far`} onClose={() => setPv(null)}>
         {pv.commission === undefined ? <div className="muted">Her manager commission is switched off.</div> : <table className="t small"><tbody>
           <tr><td>Outlet</td><td className="num">{pv.outlet} (Type {pv.kind})</td></tr>
-          <tr><td>Outlet sales (payments received)</td><td className="num">{rm(pv.outlet_sales)}</td></tr>
+          <tr><td>Outlet valid sales (sets achievement)</td><td className="num">{rm(pv.outlet_sales)}</td></tr>
+          <tr><td>Outlet salon sales (excl. own-rate items)</td><td className="num">{rm(pv.salon_sales)}</td></tr>
           {pv.kind === "B" && <tr><td>Less her personal sales</td><td className="num">−{rm(pv.personal_sales)}</td></tr>}
           <tr><td>Commissionable sales</td><td className="num">{rm(pv.base)}</td></tr>
           <tr><td>Achievement</td><td className="num">{pv.achievement ? `${Number(pv.achievement)}% of ${rm(pv.target)}` : "no target"}</td></tr>
@@ -306,18 +309,19 @@ function PlanForm({ plan, onClose }: { plan: any; onClose: (saved: boolean) => v
 }
 
 function PlanCalculator() {
-  const [f, setF] = useState({ sales: "22500", target: "15000", normal_sp: "100" });
+  const [f, setF] = useState({ sales: "17000", own_sales: "3000", own_rate: "5", target: "18000", normal_sp: "100" });
   const { data } = useQuery({ queryKey: ["plan-calc", f], queryFn: () => api("/commission/plan-calculator", { body: f }) });
   return (
     <div className="card col">
       <h3>Calculator (standard plan)</h3>
       <div className="grid g3">
-        {Object.entries({ sales: "Payments received (RM)", target: "Personal target (RM)", normal_sp: "Normal SP" }).map(([k, l]) => (
+        {Object.entries({ sales: "Salon sales received (RM)", own_sales: "Own-rate item sales (RM)", own_rate: "Own rate %", target: "Personal target (RM)", normal_sp: "Normal SP" }).map(([k, l]) => (
           <Field key={k} label={l}><input className="input" value={(f as any)[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></Field>))}
       </div>
       {data && <div className="row wrap">
         <Badge tone={data.target_achieved ? "green" : "amber"}>{data.target_achieved ? "Target achieved" : "Below target"}</Badge>
         <span>Rate A <b>{rm(data.rate_a)}</b></span><span>Rate B <b>{rm(data.rate_b)}</b>{Number(data.tier_rate) ? <span className="small muted"> ({Number(data.tier_rate)}%)</span> : null}</span>
+        {Number(data.own) ? <span>Own-rate items <b>{rm(data.own)}</b></span> : null}<span className="small muted">valid sales {rm(data.valid)}</span>
         <span>Total <b style={{ fontSize: 18 }}>{rm(data.total)}</b></span><span>Service points <b>{data.service_points}</b></span></div>}
     </div>
   );

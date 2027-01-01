@@ -65,7 +65,11 @@ def build(sal: SalaryProfile, year, month):
             if stmt.commission_b:
                 lines.append({"label": "Extra sales bonus (Rate B)", "amount": str(D(stmt.commission_b)), "type": "earning"})
         else:
-            lines.append({"label": "Commission", "amount": str(D(stmt.commission)), "type": "earning"})
+            lines.append({"label": "Commission", "amount": str(D(stmt.commission) - D(stmt.independent_commission or 0)),
+                          "type": "earning"})
+        if stmt.independent_commission:
+            lines.append({"label": "Commission on own-rate items", "amount": str(D(stmt.independent_commission)),
+                          "type": "earning"})
         if stmt.tl_override:
             lines.append({"label": "Team-leader override", "amount": str(D(stmt.tl_override)), "type": "earning"})
     from compensation.models import ManagerCommissionStatement

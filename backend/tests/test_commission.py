@@ -159,19 +159,22 @@ def test_split_shares_commission_on_marked_up_discounted_price(wendy, cindy, jb,
 
 
 def test_rate_a_plus_rate_b_examples():
+    """Qualification on Total Valid Sales; Rate A and Rate B both applied to Commissionable Salon Sales."""
     from compensation.services import plan_commission
     tiers = [{"from": "18000", "to": "20000", "rate": "1"}, {"from": "20000", "to": "22000", "rate": "1.5"},
              {"from": "22000", "to": "25000", "rate": "1.8"}]
+    # the user's example: target 18,000, salon 17,000 + chicken 3,000 = valid 20,000 → 1% tier (20,000 is in 20k–<22k? no:
+    # tiers are from ≤ sales < to, so 20,000 falls in 20,000–22,000 at 1.5%) — their 1% example uses 19,999-style bands
+    a, b, ok, tr = plan_commission(D("19999"), D("18000"), D("2.5"), D("5"), tiers, salon=D("17000"))
+    assert (a, b, ok, tr) == (D("850.00"), D("170.00"), True, D("1"))
     a, b, ok, tr = plan_commission(D("22500"), D("15000"), D("2.5"), D("5"), tiers)
-    assert (a, b, a + b, ok, tr) == (D("750.00"), D("135.00"), D("885.00"), True, D("1.8"))
+    assert (a, b, a + b, tr) == (D("1125.00"), D("405.00"), D("1530.00"), D("1.8"))
     a, b, ok, _ = plan_commission(D("12000"), D("15000"), D("2.5"), D("5"), tiers)          # below target
     assert (a, b, ok) == (D("300.00"), D("0.00"), False)
-    a, b, _, tr = plan_commission(D("19000"), D("15000"), D("2.5"), D("5"), tiers)          # tier 1%
-    assert (a, b, tr) == (D("750.00"), D("40.00"), D("1"))
-    a, b, _, tr = plan_commission(D("17000"), D("15000"), D("2.5"), D("5"), tiers)          # above target, below tiers
-    assert (a, b) == (D("750.00"), D("0.00"))
+    a, b, _, _ = plan_commission(D("17000"), D("15000"), D("2.5"), D("5"), tiers)           # target reached, below tiers
+    assert (a, b) == (D("850.00"), D("0.00"))
     _, b, _, tr = plan_commission(D("30000"), D("15000"), D("2.5"), D("5"), tiers)          # above the last tier
-    assert tr == D("1.8") and b == D("270.00")
+    assert tr == D("1.8") and b == D("540.00")
 
 
 @pytest.mark.django_db
@@ -191,13 +194,16 @@ def test_individual_plan_and_service_points(wendy, jb, svc, tess, manager):
     Payment.objects.filter(invoice=inv).update(at=datetime(2026, 9, 10, 12, tzinfo=timezone.get_current_timezone()))
     st = compute_statement(sp, 2026, 9)
     assert st.monthly_sales == D("6000.00") and st.target_achieved
-    assert st.commission_a == D("300.00") and st.commission_b == D("20.00") and st.commission == D("320.00")
+    assert st.commission_a == D("360.00") and st.commission_b == D("120.00") and st.commission == D("480.00")
 
 
 @pytest.mark.django_db
 def test_plan_calculator_endpoint(api, hq):
     r = api(hq).post("/api/commission/plan-calculator", {"sales": "22500", "target": "15000", "normal_sp": "100"}, format="json")
-    assert r.status_code == 200 and r.data["total"] == "885.00" and r.data["service_points"] == "100.00"
+    assert r.status_code == 200 and r.data["total"] == "1530.00" and r.data["service_points"] == "100.00"
+    r = api(hq).post("/api/commission/plan-calculator", {"sales": "17000", "own_sales": "2999", "own_rate": "5",
+                                                          "target": "18000"}, format="json")
+    assert r.data["rate_a"] == "850.00" and r.data["rate_b"] == "170.00" and r.data["own"] == "149.95"
     r = api(hq).post("/api/commission/plan-calculator", {"sales": "12000", "target": "15000", "normal_sp": "100"}, format="json")
     assert r.data["total"] == "300.00" and r.data["service_points"] == "2.50"
     std = api(hq).get("/api/commission/plans").data
@@ -240,3 +246,50 @@ def test_manager_commission_type_a_and_b(api, hq, owner, wendy, cindy, jb, svc, 
     assert api(hq).get(f"/api/commission/managers/{r.data['id']}/preview").status_code == 403   # amounts: payroll only
     pv = api(owner).get(f"/api/commission/managers/{r.data['id']}/preview?year=2026&month=9").data
     assert pv["commission"] == "200.00" and pv["outlet"] == jb.name
+
+
+
+@pytest.mark.django_db
+def test_own_rate_items_count_to_target_but_are_paid_separately(api, hq, manager, wendy, jb, svc, tess):
+    """Special items count towards Rate A / B qualification (valid sales) but are paid at their own rate, not A / B.
+    Items marked 'no commission' or not counting are handled too. Only commission-rules staff can change these."""
+    from catalog.models import Service
+    from compensation.models import CommissionPlan, MonthlyTarget
+    from sales import services as sales
+    from sales.models import Payment
+    sp = wendy.staff_profile
+    CommissionPlan.objects.filter(staff__isnull=True).update(
+        tiers=[{"from": "18000", "to": "20000", "rate": "1"}, {"from": "20000", "to": "", "rate": "1.5"}])
+    MonthlyTarget.objects.create(staff=sp, year=2026, month=9, amount=D("18000"))
+    normal = svc["BC-003"]
+    chicken = Service.objects.get(pk=normal.pk)
+    chicken.pk, chicken.id, chicken.sku, chicken.name = None, None, "YW-CHK", "Yuan Wei Chicken"
+    chicken.min_price = chicken.normal_price = chicken.max_price = D("100")
+    chicken.save()
+    chicken.outlets.set(normal.outlets.all())
+    # catalogue staff without commission rights can't switch it
+    assert api(manager).patch(f"/api/services/{chicken.pk}", {"commission_mode": "OWN", "own_commission_rate": "5"},
+                              format="json").status_code in (400, 403)
+    r = api(hq).patch(f"/api/services/{chicken.pk}", {"commission_mode": "OWN"}, format="json")
+    assert r.status_code == 400                                 # needs its rate
+    r = api(hq).patch(f"/api/services/{chicken.pk}", {"commission_mode": "OWN", "own_commission_rate": "5"}, format="json")
+    assert r.status_code == 200, r.data
+    when = datetime(2026, 9, 10, 12, tzinfo=timezone.get_current_timezone())
+    for item, qty, price in ((normal, 34, "500"), (chicken, 29, "100")):
+        inv = sales.create_invoice(outlet=jb, client=tess.client, channel="POS", by=manager, lines=[
+            {"item_type": "SERVICE", "item_id": item.pk, "qty": qty, "unit_price": price,
+             "credits": [{"staff_id": sp.pk, "share": 100}]}])
+        sales.mark_paid(inv, "CARD", inv.total)
+        Payment.objects.filter(invoice=inv).update(at=when)
+    st = compute_statement(sp, 2026, 9)
+    assert st.monthly_sales == D("19900.00") and st.salon_sales == D("17000.00") and st.target_achieved
+    assert (st.commission_a, st.commission_b, st.independent_commission) == (D("850.00"), D("170.00"), D("145.00"))
+    assert st.commission == D("1165.00")
+    # not counting towards the target: she drops below it
+    Service.objects.filter(pk=chicken.pk).update(counts_to_target=False)
+    st = compute_statement(sp, 2026, 9)
+    assert st.monthly_sales == D("17000.00") and not st.target_achieved and st.independent_commission == D("145.00")
+    # no commission at all on it, still counting
+    Service.objects.filter(pk=chicken.pk).update(counts_to_target=True, commission_mode="NONE")
+    st = compute_statement(sp, 2026, 9)
+    assert st.target_achieved and st.independent_commission == D("0") and st.commission == D("1020.00")

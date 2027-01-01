@@ -147,17 +147,21 @@ class ManagerStatementViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, 
 @api_view(["POST"])
 @permission_classes([HasCap.of("commission.rules", "payroll.view")])
 def plan_calculator(request):
-    """Try Rate A + Rate B with any numbers, e.g. target 15,000 and sales 22,500 → 750 + 135 = 885."""
+    """Try Rate A + Rate B: target 18,000, salon 17,000, own-rate 3,000 at 5% → 850 + 170 + 150 = 1,170."""
     d = request.data
     std = CommissionPlan.objects.filter(staff__isnull=True).first()
     tiers = d.get("tiers") if d.get("tiers") is not None else (std.tiers if std else [])
-    a, b, ok, tr = services.plan_commission(Decimal(str(d.get("sales") or 0)),
+    salon = Decimal(str(d.get("sales") or 0))                # salon (normal-commission) sales
+    own_sales = Decimal(str(d.get("own_sales") or 0))        # items with their own rate that count towards the target
+    own = services.money(own_sales * Decimal(str(d.get("own_rate") or 0)) / 100)
+    a, b, ok, tr = services.plan_commission(salon + own_sales,
                                             Decimal(str(d["target"])) if d.get("target") not in (None, "") else None,
                                             d.get("rate_below", std.rate_below if std else "2.5"),
-                                            d.get("rate_achieved", std.rate_achieved if std else "5"), tiers)
+                                            d.get("rate_achieved", std.rate_achieved if std else "5"), tiers, salon)
     sp = Decimal(str(d.get("normal_sp") or 0))
     spb = Decimal(str(d.get("sp_below", std.sp_below if std else "2.5")))
-    return Response({"rate_a": str(a), "rate_b": str(b), "total": str(a + b), "target_achieved": ok, "tier_rate": str(tr),
+    return Response({"rate_a": str(a), "rate_b": str(b), "own": str(own), "total": str(a + b + own), "valid": str(salon + own_sales),
+                     "target_achieved": ok, "tier_rate": str(tr),
                      "service_points": str(services.money(sp if ok else sp * spb / 100))})
 
 

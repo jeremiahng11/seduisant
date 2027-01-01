@@ -29,20 +29,27 @@ class PricedSerializer(serializers.ModelSerializer):
             d.pop("normal_price", None)
         return d
 
-    def validate(self, d):
-        d = super().validate(d)
-        mode = d.get("service_points_mode", getattr(self.instance, "service_points_mode", "RM"))
-        pts = d.get("service_points", getattr(self.instance, "service_points", 0))
-        if mode == "PCT" and pts is not None and not (0 <= pts <= 100):
-            raise serializers.ValidationError({"service_points": "A percentage must be from 0 to 100"})
-        return d
-
     def validate_max_discount(self, v):
         if v is not None and not (0 <= v <= 100):
             raise serializers.ValidationError("Enter a % from 0 to 100, or leave it empty for the company limit")
         return v
 
     def validate(self, data):
+        mode = data.get("service_points_mode", getattr(self.instance, "service_points_mode", "RM"))
+        pts = data.get("service_points", getattr(self.instance, "service_points", 0))
+        if mode == "PCT" and pts is not None and not (0 <= pts <= 100):
+            raise serializers.ValidationError({"service_points": "A percentage must be from 0 to 100"})
+        # commission treatment is a commission-rules decision, not a catalogue one
+        com = ("counts_to_target", "commission_mode", "own_commission_rate")
+        changed = [f for f in com if f in data and (self.instance is None and data[f] not in (True, "NORMAL", None)
+                                                     or self.instance is not None and data[f] != getattr(self.instance, f))]
+        user = getattr(self.context.get("request"), "user", None)
+        if changed and not (user and user.has_cap("commission.rules")):
+            raise serializers.ValidationError({changed[0]: "Only staff who manage commission rules can change this"})
+        cm = data.get("commission_mode", getattr(self.instance, "commission_mode", "NORMAL"))
+        own = data.get("own_commission_rate", getattr(self.instance, "own_commission_rate", None))
+        if cm == "OWN" and (own is None or not (0 <= own <= 100)):
+            raise serializers.ValidationError({"own_commission_rate": "Enter its own commission rate (0–100%)"})
         mn = data.get("min_price", getattr(self.instance, "min_price", None))
         mx = data.get("max_price", getattr(self.instance, "max_price", None))
         nm = data.get("normal_price", getattr(self.instance, "normal_price", None))
