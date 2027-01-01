@@ -517,6 +517,12 @@ class UserSerializer(serializers.ModelSerializer):
 
     previous_phones = serializers.SerializerMethodField()
 
+    last_day = serializers.SerializerMethodField()
+
+    def get_last_day(self, u):
+        sp = getattr(u, "staff_profile", None)
+        return sp.last_day.isoformat() if sp and sp.last_day else None
+
     def get_previous_phones(self, u):
         return [{"phone": h.phone, "used_until": h.used_until, "changed_by": getattr(h.changed_by, "name", "")}
                 for h in u.phone_history.select_related("changed_by")]
@@ -525,7 +531,7 @@ class UserSerializer(serializers.ModelSerializer):
         model = User
         fields = ["id", "name", "phone", "email", "staff_code", "role", "outlet", "is_active", "extra_caps",
                   "revoked_caps", "caps", "is_beautician", "password", "staff_id", "leave_entitlements", "mfa_enabled", "access_groups", "previous_phones",
-                  "other_outlets", "phone_note"]
+                  "other_outlets", "phone_note", "last_day"]
         read_only_fields = ["mfa_enabled"]
         extra_kwargs = {"phone": {"validators": []}}     # checked (after tidying the number) in validate / change
 
@@ -644,7 +650,8 @@ class UserViewSet(viewsets.ModelViewSet):
     http_method_names = ["get", "post", "patch"]
 
     def get_queryset(self):
-        return User.objects.exclude(role=Role.CLIENT).select_related("staff_profile", "outlet").order_by("name")
+        return User.objects.exclude(role=Role.CLIENT).filter(deleted_at__isnull=True) \
+            .select_related("staff_profile", "outlet").order_by("name")
 
     @action(detail=False, methods=["get", "post"], url_path="starting-password")
     def starting_password(self, request):
@@ -1063,3 +1070,42 @@ def sentry_test(request):
         raise BusinessError("not_configured", "Error monitoring isn't connected: set SENTRY_DSN on Render first")
     audit.log("settings.sentry_test", entity="SystemSetting", entity_id="SENTRY")
     raise RuntimeError("Séduisant test error (sent on purpose from Settings)")
+
+
+# ---------------------------------------------------------------- deleting client / staff accounts
+def _account_views():
+    from rest_framework.decorators import api_view, permission_classes
+    from rest_framework.permissions import IsAuthenticated
+    from core import user_delete
+
+    @api_view(["GET", "POST"])
+    @permission_classes([IsAuthenticated])
+    def account_delete(request, user_id):
+        """GET: what would stop this account being deleted. POST {reason}: delete it (Owner / HQ Admin)."""
+        user = User.objects.filter(pk=user_id).first()
+        if user is None:
+            raise BusinessError("not_found", "That account doesn't exist.", 404)
+        user_delete._may(request.user, user)
+        if request.method == "GET":
+            return Response(user_delete.check(user))
+        return Response(user_delete.delete(user, request.user, str(request.data.get("reason", ""))))
+
+    @api_view(["POST"])
+    @permission_classes([IsAuthenticated])
+    def account_resign(request, user_id):
+        """Staff resigning: {last_day: 'YYYY-MM-DD' | null, note}. HR / Owner / HQ Admin."""
+        from datetime import date as _d
+        user = User.objects.filter(pk=user_id).first()
+        if user is None:
+            raise BusinessError("not_found", "That account doesn't exist.", 404)
+        v = request.data.get("last_day")
+        try:
+            day = _d.fromisoformat(str(v)[:10]) if v else None
+        except ValueError:
+            raise BusinessError("bad_date", "Enter her last working day.")
+        return Response(user_delete.resign(user, request.user, day, str(request.data.get("note", ""))))
+
+    return account_delete, account_resign
+
+
+account_delete, account_resign = _account_views()

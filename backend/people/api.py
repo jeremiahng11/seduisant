@@ -140,12 +140,12 @@ class ClientSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Client
-        fields = ["id", "code", "name", "phone", "previous_phones", "has_app_login", "has_password", "tier", "home_outlet", "consultant", "consultant_name", "consultant_match",
+        fields = ["id", "user", "code", "name", "phone", "previous_phones", "has_app_login", "has_password", "tier", "home_outlet", "consultant", "consultant_name", "consultant_match",
                   "wallet_balance", "deposit_balance", "points", "skin_notes", "marketing_consent", "relationship", "membership_no",
                   "date_of_birth", "source", "first_visit", "legacy_consultant", "outstanding", "products_owed",
                   "legacy_code", "gender", "legacy_last_visit", "legacy_total_sales", "legacy_total_paid",
                   "ic_masked", "ic_number", "referred_by", "referred_by_name", "referral_gift"]
-        read_only_fields = ["wallet_balance", "deposit_balance", "points", "outstanding", "legacy_consultant", "membership_no",
+        read_only_fields = ["user", "wallet_balance", "deposit_balance", "points", "outstanding", "legacy_consultant", "membership_no",
                             "legacy_last_visit", "legacy_total_sales", "legacy_total_paid"]
 
     def get_previous_phones(self, c):
@@ -193,7 +193,7 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
         u = self.request.user
         from django.db.models import Prefetch
         from core.models import PhoneHistory
-        qs = Client.objects.select_related("user", "consultant__user", "referred_by__user").prefetch_related(
+        qs = Client.objects.filter(user__deleted_at__isnull=True).select_related("user", "consultant__user", "referred_by__user").prefetch_related(
             "products_owed", Prefetch("user__phone_history", queryset=PhoneHistory.objects.select_related("changed_by")))
         from people.visibility import outlet_q, own_q, scope_for
         scope = scope_for(u)

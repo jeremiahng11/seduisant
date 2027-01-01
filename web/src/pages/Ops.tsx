@@ -1,3 +1,4 @@
+import { DeleteAccount, Resignation } from "../components/AccountRemoval";
 import { AuditTools } from "./Extra";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -400,7 +401,7 @@ export function Users() {
           <tr key={u.id}><td><div className="row"><Avatar name={u.name} /><div><b>{u.name}</b><div className="small muted">{u.phone}</div></div></div></td>
             <td><Badge tone="bronze">{ROLE_LABEL[u.role]}</Badge></td><td className="small">{outlets.find((o: any) => o.id === u.outlet)?.name || "All / HQ"}</td>
             <td>{u.is_beautician ? "✓" : ""}</td><td className="small">{u.caps.includes("payroll.view") ? <b>All staff</b> : <span className="muted">Own only</span>}</td>
-            <td>{!u.is_active ? <Badge tone="grey">Disabled</Badge> : u.mfa_enabled ? <Badge tone="green">Active</Badge>
+            <td>{!u.is_active ? <Badge tone="grey">{u.last_day ? `Left ${u.last_day}` : "Disabled"}</Badge> : u.last_day ? <Badge tone="amber">Leaving {u.last_day}</Badge> : u.mfa_enabled ? <Badge tone="green">Active</Badge>
               : <Badge tone="bronze">Not signed in yet</Badge>}</td>
             <td><button className="btn sm" onClick={() => setForm({ ...u, outlet: u.outlet || "" })}>Edit</button></td></tr>
         ))}</tbody></table></div>
@@ -439,6 +440,8 @@ export function Users() {
           <label className="row note"><Toggle on={!!form.is_beautician} onChange={(v) => setForm({ ...form, is_beautician: v })} /><span><b>Also performs treatments</b><br /><span className="small muted">Gets her own schedule, clients and commission — sees only her own figures.</span></span></label>
           {form.id && <label className="row"><Toggle on={form.is_active} onChange={(v) => setForm({ ...form, is_active: v })} />Account active</label>}
           {form.id && form.role !== "CLIENT" && <MfaRow user={form} />}
+          {form.id && form.staff_id && form.role !== "OWNER" && form.id !== me?.id && (can("hr.manage") || ["OWNER", "HQ_ADMIN"].includes(me?.role || "")) && <Resignation user={form} />}
+          {form.id && form.role !== "OWNER" && form.id !== me?.id && ["OWNER", "HQ_ADMIN"].includes(me?.role || "") && <DeleteAccount userId={form.id} name={form.name} kind="staff" onDone={() => setForm(null)} />}
           {form.role !== "CLIENT" && <LeaveEntitlementEditor staffId={form.staff_id} value={form.ents || {}} onChange={(ents) => setForm({ ...form, ents })} />}
           <div className="small muted">Permissions for this type: {meta?.roles.find((r: any) => r.value === form.role)?.caps.join(", ")}</div>
           <ErrorText error={err} />

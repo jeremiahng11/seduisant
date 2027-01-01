@@ -11,6 +11,7 @@ from datetime import date
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from compensation import statutory as st
@@ -140,7 +141,11 @@ def run(year, month, by):
                                                   "next month instead.")
     from compensation.services import compute_statement
     made = 0
-    for sal in SalaryProfile.objects.select_related("staff__user").filter(staff__user__is_active=True):
+    from datetime import date as _date
+    month_start = _date(year, month, 1)
+    # everyone working, plus staff who left this month (their last month is still paid); deleted accounts were closed
+    for sal in SalaryProfile.objects.select_related("staff__user").filter(
+            Q(staff__user__is_active=True) | Q(staff__last_day__gte=month_start)):
         # commission on money received this month, refreshed unless already approved
         stmt = CommissionStatement.objects.filter(staff=sal.staff, year=year, month=month).first()
         if stmt is None or stmt.status != CommissionStatement.Status.APPROVED:
