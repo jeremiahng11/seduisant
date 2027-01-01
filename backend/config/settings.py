@@ -265,6 +265,7 @@ SEDUISANT = {
     "PAYMENT_PROVIDER": env("PAYMENT_PROVIDER", "mock"),       # mock | stripe
     # Clients pay at the outlet (card terminal, cash, DuitNow QR…); staff mark invoices paid. True = also pay in the app.
     "ONLINE_PAYMENTS": env_bool("ONLINE_PAYMENTS", False),
+    "APP_PRODUCT_PRICES": env_bool("APP_PRODUCT_PRICES", False),   # client app: show product prices and let her buy
     # Where Stripe sends the client back after paying (the client app).
     "CLIENT_APP_URL": env("CLIENT_APP_URL", "https://seduisant-app.onrender.com"),
     "FACE_MATCH_PROVIDER": env("FACE_MATCH_PROVIDER", "review"),

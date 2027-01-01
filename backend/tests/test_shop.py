@@ -1,3 +1,4 @@
+import pytest
 """Client app shop: buy treatments, packages and products; then book with what she bought."""
 from bookings import services as bk
 from tests.conftest import at
@@ -107,3 +108,11 @@ def test_products_without_a_price_never_show_in_the_app(api, tess, jb):
     assert p.pk not in [x["id"] for x in _rows(api(tess).get("/api/products"))]
     r = api(tess).post("/api/shop/checkout", {"outlet": jb.pk, "items": [{"item_type": "PRODUCT", "item_id": p.pk}]}, format="json")
     assert r.status_code == 400
+
+
+@pytest.fixture(autouse=True)
+def _app_prices_on(db, settings):
+    """These tests cover the in-app shop with prices switched on (APP_PRODUCT_PRICES)."""
+    settings.SEDUISANT = {**settings.SEDUISANT, "APP_PRODUCT_PRICES": True}
+    from django.core.cache import cache
+    cache.clear()

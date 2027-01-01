@@ -67,3 +67,11 @@ def test_create_promotion_from_console(api, owner, jb, svc):
     # editing it means it must be authorised again
     r = api(owner).patch(f"/api/promos/{pid}", {"name": "CNY special 2"}, format="json")
     assert r.data["authorised_by"] is None
+
+
+@pytest.fixture(autouse=True)
+def _app_prices_on(db, settings):
+    """These tests cover the in-app shop with prices switched on (APP_PRODUCT_PRICES)."""
+    settings.SEDUISANT = {**settings.SEDUISANT, "APP_PRODUCT_PRICES": True}
+    from django.core.cache import cache
+    cache.clear()

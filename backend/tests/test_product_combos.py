@@ -50,3 +50,11 @@ def test_client_buys_combo_in_app(api, hq, tess, jb, mask):
     r = api(tess).post("/api/shop/checkout", {"outlet": jb.pk, "items": [item]}, format="json")
     assert r.status_code == 200 and r.data["paid"] and D(r.data["invoice"]["total"]) == 444
     assert tess.client.products_owed.get(product=mask).quantity == 5   # 5 boxes to collect
+
+
+@pytest.fixture(autouse=True)
+def _app_prices_on(db, settings):
+    """These tests cover the in-app shop with prices switched on (APP_PRODUCT_PRICES)."""
+    settings.SEDUISANT = {**settings.SEDUISANT, "APP_PRODUCT_PRICES": True}
+    from django.core.cache import cache
+    cache.clear()

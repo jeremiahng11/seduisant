@@ -105,3 +105,11 @@ def test_staff_booking_confirmed_unpaid_until_paid(outlet_pay, api, frontdesk, t
     assert r.data["status"] == "CONFIRMED" and r.data["paid_at"] is None and D(r.data["amount_due"]) > 0
     p = api(frontdesk).post(f"/api/appointments/{r.data['id']}/pay", {"method": "CARD"}, format="json")
     assert p.status_code == 200 and p.data["paid_at"] and p.data["status"] == "CONFIRMED"
+
+
+@pytest.fixture(autouse=True)
+def _app_prices_on(db, settings):
+    """These tests cover the in-app shop with prices switched on (APP_PRODUCT_PRICES)."""
+    settings.SEDUISANT = {**settings.SEDUISANT, "APP_PRODUCT_PRICES": True}
+    from django.core.cache import cache
+    cache.clear()

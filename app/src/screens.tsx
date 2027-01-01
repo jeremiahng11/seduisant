@@ -665,7 +665,8 @@ export function Shop() {
       {!outlet && <div className="card small muted">{outlets.length ? "Choose your outlet to see what's available there." : "The shop isn't open in the app yet. Please check back soon or ask your outlet."}</div>}
       {isLoading && outlet && <div className="small muted">Loading…</div>}
       {outlet && !isLoading && !rows.length && <div className="card small muted">No products for sale at this outlet yet.</div>}
-      <div className="small muted">Treatments and packages are arranged with your beautician at the outlet.</div>
+      <div className="small muted">{PAYMENTS.shopPrices ? "Treatments and packages are arranged with your beautician at the outlet."
+        : "Browse our products here. To buy, ask our staff at the outlet on your next visit."}</div>
       {rows.length > 4 && <Find value={find} onChange={setFind} placeholder="Search products" />}
       {sets.filter((st: any) => has(find, st.name, ...st.products.map((p: any) => p.name))).map((st: any) => {
         const q = qtyOf("SET", st.id);
@@ -686,14 +687,14 @@ export function Shop() {
         return (
           <div key={r.id} className="card col" style={{ gap: 6 }}>
             {r.images?.[0] && <img src={r.images[0].url} alt={r.name} loading="lazy" style={{ width: "100%", aspectRatio: "4 / 3", objectFit: "cover", borderRadius: 12, background: "#F3ECE6" }} />}
-            <div className="row"><b className="grow">{r.name}</b><b>{rm(r.normal_price)}</b></div>
+            <div className="row"><b className="grow">{r.name}</b>{PAYMENTS.shopPrices && <b>{rm(r.normal_price)}</b>}</div>
             <div className="small muted">{tab === "SERVICE" ? `${r.duration_min} min${r.category_name ? ` · ${r.category_name}` : ""}` : tab === "PACKAGE" ? `${r.sessions} × ${r.service_name}${r.validity_days ? ` · valid ${r.validity_days} days` : ""}` : r.brand}</div>
             {tab === "PACKAGE" && r.includes?.length > 0 && <div className="small"><Gift size={13} color="#8D571F" /> Comes with {r.includes.join(", ")}</div>}
             {r.description && <div className="small muted">{r.description}</div>}
-            <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+            {PAYMENTS.shopPrices && <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
               {q > 0 ? <><button className="pill" onClick={() => change(tab, r, -1)}>−</button><b>{q}</b><button className="pill" onClick={() => change(tab, r, 1)}>+</button></>
                 : <button className="pill on" onClick={() => change(tab, r, 1)}>Add</button>}
-            </div>
+            </div>}
             {(r.combos || []).filter((c: any) => !c.outlets?.length || c.outlets.includes(Number(outlet))).map((c: any) => {
               const cq = qtyOf(tab, r.id, c);
               return <div key={c.id} className="row" style={{ gap: 8, borderTop: "1px solid #EFE6DE", paddingTop: 8 }}>
@@ -705,7 +706,7 @@ export function Shop() {
           </div>
         );
       })}
-      {count > 0 && <div style={{ position: "fixed", left: 0, right: 0, bottom: 74, padding: "0 16px", maxWidth: 520, margin: "0 auto", zIndex: 5 }}>
+      {PAYMENTS.shopPrices && count > 0 && <div style={{ position: "fixed", left: 0, right: 0, bottom: 74, padding: "0 16px", maxWidth: 520, margin: "0 auto", zIndex: 5 }}>
         <button className="cta" onClick={() => setCheckout(true)}>{count} item{count === 1 ? "" : "s"} · {rm(total)} · Checkout <ArrowRight size={18} /></button></div>}
     </div>
   );

@@ -1,3 +1,4 @@
+import pytest
 """Product photos: HQ uploads, clients see them, files live in the database (survive deploys)."""
 import io
 
@@ -54,3 +55,11 @@ def test_private_files_need_a_signed_link(client, db):
     assert "?s=" in url
     assert client.get(f"/api/files/{name}").status_code == 404
     assert client.get(url[url.index("/api/"):]).content == b"%PDF-1.4 secret"
+
+
+@pytest.fixture(autouse=True)
+def _app_prices_on(db, settings):
+    """These tests cover the in-app shop with prices switched on (APP_PRODUCT_PRICES)."""
+    settings.SEDUISANT = {**settings.SEDUISANT, "APP_PRODUCT_PRICES": True}
+    from django.core.cache import cache
+    cache.clear()
