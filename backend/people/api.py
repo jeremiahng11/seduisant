@@ -770,6 +770,47 @@ class ShiftViewSet(viewsets.ModelViewSet):
         audit.log("roster.copy_week", outlet=outlet, entity="Shift", after={"from": src, "to": dst, "created": made})
         return Response({"created": made})
 
+    # ---------- each staff member's usual working hours (Mon–Sun) ----------
+    @action(detail=False, methods=["get", "put"], url_path="work-hours")
+    def work_hours(self, request):
+        from people import work_hours as W
+        outlet = Outlet.objects.get(pk=request.query_params.get("outlet") or request.data.get("outlet"))
+        self._check(outlet)
+        if request.method == "PUT":
+            W.save(outlet, request.data.get("staff") or [], request.user)
+        return Response({"staff": W.rows(outlet), "days": W.DAYS})
+
+    @action(detail=False, methods=["get"], url_path="work-hours-template")
+    def work_hours_template(self, request):
+        from django.http import HttpResponse
+        from people import work_hours as W
+        outlet = Outlet.objects.get(pk=request.query_params["outlet"])
+        self._check(outlet)
+        audit.log("staff.work_hours_template", outlet=outlet, entity="StaffProfile")
+        resp = HttpResponse(W.template(outlet), content_type="text/csv; charset=utf-8")
+        resp["Content-Disposition"] = f'attachment; filename="Working_hours_{outlet.code}.csv"'
+        return resp
+
+    @action(detail=False, methods=["post"], url_path="work-hours-upload")
+    def work_hours_upload(self, request):
+        from people import work_hours as W
+        outlet = Outlet.objects.get(pk=request.data.get("outlet"))
+        self._check(outlet)
+        f = request.FILES.get("file")
+        if not f:
+            raise BusinessError("no_file", "Choose the working-hours file.")
+        dry = str(request.data.get("dry_run", "1")).lower() not in ("0", "false", "no")
+        return Response(W.upload(f.read(), outlet, request.user, dry))
+
+    @action(detail=False, methods=["post"], url_path="fill-from-hours")
+    def fill_from_hours(self, request):
+        from datetime import date as _d
+        from people import work_hours as W
+        outlet = Outlet.objects.get(pk=request.data["outlet"])
+        self._check(outlet)
+        return Response(W.fill_roster(outlet, _d.fromisoformat(request.data["from"]), _d.fromisoformat(request.data["to"]),
+                                      request.user))
+
     # ---------- CSV template: download, fill in Excel, upload ----------
     @action(detail=False, methods=["get"], url_path="template")
     def template(self, request):
