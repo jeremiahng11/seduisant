@@ -74,3 +74,17 @@ def test_region_filter(api, owner, jb, activity):
     assert "Johor Bahru" in {x["region"] for x in r["rows"]}
     r = api(owner).get("/api/reports/outlet_sales", {"from": "2024-01-01", "to": "2030-12-31", "region": "KL"}).data
     assert jb.name not in {x["outlet"] for x in r["rows"]}
+
+
+def test_invoice_listing_consultant_payment_type_bank(api, owner, frontdesk, tess, cindy, jb, svc):
+    from people.models import Client
+    from sales.models import Bank, Payment
+    Client.objects.filter(pk=tess.client.pk).update(consultant=cindy.staff_profile)
+    inv = api(frontdesk).post("/api/invoices", {"outlet": jb.pk, "client": tess.client.pk, "lines": [
+        {"item_type": "SERVICE", "item_id": svc["FC-024"].pk, "qty": 1}]}, format="json").data
+    bank, _ = Bank.objects.get_or_create(name="Maybank")
+    Payment.objects.create(invoice_id=inv["id"], method="CARD", amount=inv["total"], card_type="VISA", bank=bank, provider_ref="001844")
+    r = api(owner).get("/api/reports/invoice_listing", {"q": inv["code"]})
+    row = next(x for x in r.data["rows"] if x["code"] == inv["code"])
+    assert row["consultant"] == cindy.name and row["pay_type"] == "Visa" and row["bank"] == "Maybank"
+    assert [c["key"] for c in r.data["columns"]][4] == "consultant"
