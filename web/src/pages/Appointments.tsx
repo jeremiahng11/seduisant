@@ -284,6 +284,18 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
   const run = useProtected();
   const [q, setQ] = useState("");
   const [client, setClient] = useState<any>(null);
+  // a new client: her profile is created together with the booking
+  const [isNew, setIsNew] = useState(false);
+  const [nc, setNc] = useState<any>({ name: "", phone: "", gender: "Female", source: "Walk-in", customer_code: "", email: "", marketing_consent: false, app_password: false });
+  const [codeTouched, setCodeTouched] = useState(false);
+  const [newPw, setNewPw] = useState<any>(null);
+  useEffect(() => {   // suggest her customer code in this outlet's pattern
+    if (!isNew || codeTouched || !nc.name.trim() || !outlet) return;
+    const t = setTimeout(() => api(`/clients/suggest-code?outlet=${outlet}&name=${encodeURIComponent(nc.name.trim())}`)
+      .then((r: any) => setNc((x: any) => ({ ...x, customer_code: r.code || "" }))).catch(() => {}), 400);
+    return () => clearTimeout(t);
+  }, [isNew, nc.name, outlet, codeTouched]); // eslint-disable-line react-hooks/exhaustive-deps
+  const newOk = isNew && nc.name.trim().length > 1 && nc.phone.replace(/\D/g, "").length >= 8;
   const [mode, setMode] = useState<"time" | "slot">("time");
   // several treatments in one visit; each can use a package session she owns
   const [picks, setPicks] = useState<{ service: string; balance: string }[]>([]);
@@ -329,24 +341,57 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
   const svc = services.find((s: any) => String(s.id) === service);
   const iso = (t: string) => new Date(`${day}T${t}:00`).toISOString();
   const badRange = mode === "time" && to <= from;
-  const ready = !!client && !!therapist && (mode === "time" ? !badRange : !!slot && picks.length > 0);
+  const ready = (!!client || newOk) && !!therapist && (mode === "time" ? !badRange : !!slot && picks.length > 0);
   const th = therapist === "pending" ? null : Number(therapist);
   const submit = async () => {
     setErr(null);
+    let who = client;
+    let gavePw = false;
+    if (!who && isNew) {
+      // create her profile first; if the booking then fails she stays selected, so she isn't added twice
+      try {
+        who = await api("/clients", { body: { ...nc, home_outlet: Number(outlet) || null, consultant: null, referred_by: null } });
+        setClient(who); setIsNew(false);
+        if (who.temporary_password) { setNewPw({ phone: who.phone, pw: who.temporary_password }); gavePw = true; }
+      } catch (e) { setErr(e); return; }
+    }
     const items = picks.map((x) => ({ service_id: Number(x.service), ...(x.balance ? { package_balance_id: Number(x.balance) } : {}) }));
     const body = mode === "time"
-      ? { client: client.id, outlet: Number(outlet), therapist: th, start: iso(from), end: iso(to), items, notes }
-      : { client: client.id, outlet: Number(outlet), therapist: th, start: slot.start, items, notes };
+      ? { client: who.id, outlet: Number(outlet), therapist: th, start: iso(from), end: iso(to), items, notes }
+      : { client: who.id, outlet: Number(outlet), therapist: th, start: slot.start, items, notes };
     try {
       const past = new Date(body.start) < new Date();
       const r = past ? await run("Back-dated booking", (pin) => api("/appointments", { body: { ...body, backdate: true, pin } }))
         : sameDay ? await run("Same-day booking", (pin) => api("/appointments", { body: { ...body, pin } })) : await api("/appointments", { body });
-      if (r) onClose();
+      if (r) { if (gavePw || newPw) setBooked(true); else onClose(); }
     } catch (e) { setErr(e); }
   };
+  const [booked, setBooked] = useState(false);
   return (
     <Drawer title="New booking" onClose={onClose}>
-      {!client ? (
+      {booked && newPw ? <div className="col">
+        <div className="note">Booked, and her profile was created.</div>
+        <div className="note small">App sign-in: username <b>{newPw.phone}</b>, temporary password <b style={{ fontSize: 16, letterSpacing: 1 }}>{newPw.pw}</b><br />Give it to her now; it isn't shown again.</div>
+        <button className="btn p" onClick={onClose}>Done</button></div> : <>
+      {!client && <label className="row small" style={{ gap: 8 }}><input type="checkbox" checked={isNew} onChange={(e) => setIsNew(e.target.checked)} /> <b>New client</b> — not in the system yet; add her profile with this booking</label>}
+      {!client && isNew ? (
+        <div className="card col" style={{ padding: 12, gap: 8 }}>
+          <Field label="Name"><input className="input" value={nc.name} onChange={(e) => setNc({ ...nc, name: e.target.value })} autoFocus /></Field>
+          <Field label="Mobile number (her app username)"><input className="input" value={nc.phone} placeholder="012-345 6789" onChange={(e) => setNc({ ...nc, phone: e.target.value })} /></Field>
+          <div className="grid g2">
+            <Field label="Gender"><select className="input" value={nc.gender} onChange={(e) => setNc({ ...nc, gender: e.target.value })}><option>Female</option><option>Male</option><option value="">Not given</option></select></Field>
+            <Field label="How she found us"><select className="input" value={nc.source} onChange={(e) => setNc({ ...nc, source: e.target.value })}>
+              {["Walk-in", "Referral", "Facebook", "Instagram", "TikTok", "Google", "Roadshow", "Other"].map((x) => <option key={x}>{x}</option>)}</select></Field>
+          </div>
+          <div className="grid g2">
+            <Field label="Customer code"><input className="input" value={nc.customer_code} placeholder="Suggested from the name" onChange={(e) => { setCodeTouched(true); setNc({ ...nc, customer_code: e.target.value.toUpperCase() }); }} /></Field>
+            <Field label="Email (optional)"><input className="input" value={nc.email} onChange={(e) => setNc({ ...nc, email: e.target.value })} /></Field>
+          </div>
+          <label className="row small"><input type="checkbox" checked={nc.app_password} onChange={(e) => setNc({ ...nc, app_password: e.target.checked })} /> Give her an app password now</label>
+          <label className="row small"><input type="checkbox" checked={nc.marketing_consent} onChange={(e) => setNc({ ...nc, marketing_consent: e.target.checked })} /> She agrees to receive promotions (PDPA)</label>
+          <div className="small muted">Her home outlet is this outlet. Add IC, birthday and skin notes later on her profile.</div>
+        </div>
+      ) : !client ? (
         <Field label="Find client">
           <input className="input" placeholder="Name, phone or client code" value={q} onChange={(e) => setQ(e.target.value)} autoFocus />
           <div className="col" style={{ gap: 4 }}>{clients.map((c: any) => (
@@ -433,9 +478,10 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
       <Field label="Notes (optional)"><input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. wants to try a facial, consult first" /></Field>
       {mode === "time" && !service && <div className="note small">Booked as <b>treatment to be decided</b>. The time is held for her; add the treatment later with <b>Add treatment &amp; invoice</b> on the booking.</div>}
       <ErrorText error={err} />
-      <button className="btn p" style={{ justifyContent: "center", marginTop: "auto" }} disabled={!ready} onClick={submit}>
-        {!picks.length ? `Book ${from}–${to}` : picks.every((x) => x.balance) ? `Book ${picks.length > 1 ? `${picks.length} treatments ` : ""}with package session${picks.length > 1 ? "s" : ""}` : mode === "time" ? `Book ${from}–${to}${picks.length > 1 ? ` · ${picks.length} treatments` : ""} · pay at the outlet` : "Book · pay at the outlet"}
+      <button className="btn p" style={{ justifyContent: "center", marginTop: "auto" }} disabled={!ready} onClick={submit}>{isNew && !client ? "Add client & " : ""}
+        {!picks.length ? `${isNew && !client ? "book" : "Book"} ${from}–${to}` : picks.every((x) => x.balance) ? `Book ${picks.length > 1 ? `${picks.length} treatments ` : ""}with package session${picks.length > 1 ? "s" : ""}` : mode === "time" ? `Book ${from}–${to}${picks.length > 1 ? ` · ${picks.length} treatments` : ""} · pay at the outlet` : "Book · pay at the outlet"}
       </button>
+      </>}
     </Drawer>
   );
 }
