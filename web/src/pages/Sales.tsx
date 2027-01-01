@@ -8,7 +8,7 @@ import { DeleteAccount } from "../components/AccountRemoval";
 import { BalanceAdjustments } from "../components/BalanceAdjustments";
 import { Avatar, Badge, Drawer, ErrorText, Field, matches, Modal, Page, SearchBox } from "../components/ui";
 import { EStatus, IssueEInvoice } from "./EInvoice";
-import { lineProblem, newLine, PaymentLines, toBody, usePaymentSetup, type PayLine } from "../components/payments";
+import { ChangePaymentMethod, lineProblem, newLine, PaymentLines, toBody, usePaymentSetup, type PayLine } from "../components/payments";
 
 /* ---------------- Sales, POS & refunds ---------------- */
 export function Pos() {
@@ -1188,6 +1188,7 @@ function ClientBills({ clientId }: { clientId: number }) {
   const { data = [] } = useQuery({ queryKey: ["client-bills", clientId], queryFn: () => list(`/invoices?client=${clientId}&limit=100`) });
   const [open, setOpen] = useState<number | null>(null);
   const [paying, setPaying] = useState<any>(null);
+  const [editPay, setEditPay] = useState<any>(null);
   const live = data.filter((i: any) => i.status !== "VOID");
   const owed = live.filter((i: any) => i.status === "UNPAID").reduce((a: number, i: any) => a + Number(i.balance), 0);
   const paid = live.reduce((a: number, i: any) => a + Number(i.paid_amount || 0), 0);
@@ -1207,11 +1208,13 @@ function ClientBills({ clientId }: { clientId: number }) {
               {Number(i.paid_amount) > 0 ? "Record payment" : "Take payment"}</button>}</td></tr>
           {open === i.id && <tr key={`${i.id}-p`}><td colSpan={5} style={{ background: "#FBF6F3" }}>
             {i.payments?.length ? <table className="t"><tbody>{i.payments.map((p: any) => (
-              <tr key={p.id}><td className="small">{fmtDateTime(p.at)}</td><td className="small">{p.method}{p.ref && ` · ${p.ref}`}</td>
+              <tr key={p.id}><td className="small">{fmtDateTime(p.at)}</td><td className="small">{p.method}{p.ref && ` · ${p.ref}`}
+                {p.editable && can("payments.edit_method") && <button className="btn ghost sm" style={{ padding: "0 4px" }} onClick={() => setEditPay({ inv: i.id, pay: p.id })}>Edit method</button>}</td>
                 <td className="num small">{rm(p.amount)}</td><td className="num small muted">balance {rm(p.balance_after)}</td></tr>))}</tbody></table>
               : <span className="small muted">No payments yet.</span>}
           </td></tr>}
         </Fragment>))}</tbody></table>
+      {editPay && <ChangePaymentMethod invoiceId={editPay.inv} paymentId={editPay.pay} onClose={() => setEditPay(null)} />}
       {paying && <PayModal inv={paying} onClose={() => { setPaying(null); qc.invalidateQueries({ queryKey: ["client-bills", clientId] }); qc.invalidateQueries({ queryKey: ["invoices"] }); qc.invalidateQueries({ queryKey: ["client", clientId] }); }} />}
     </div>
   );

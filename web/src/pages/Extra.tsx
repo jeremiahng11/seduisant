@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { Download, ShieldCheck } from "lucide-react";
 import { api, download, fmtDateTime, fmtTime, isoDate, list, rm, LOC } from "../api";
 import { useAuth } from "../auth";
+import { ChangePaymentMethod } from "../components/payments";
 
 import { Badge, ErrorText, Field, Kpi, matches, Modal, Page, SearchBox, Status } from "../components/ui";
 
@@ -16,6 +17,7 @@ export function Transactions() {
   const monthStart = isoDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [f, setF] = useState({ from: monthStart, to: isoDate(new Date()), kind: "", method: "", channel: "", q: "", outlet: "" });
   const [page, setPage] = useState(0);
+  const [editPay, setEditPay] = useState<any>(null);
   const set = (k: string, v: string) => { setF({ ...f, [k]: v }); setPage(0); };
   const query = qs({ ...f, limit: 50, offset: page * 50 });
   const { data, isFetching } = useQuery({ queryKey: ["tx", query], queryFn: () => api(`/transactions?${query}`), placeholderData: (p) => p });
@@ -57,7 +59,9 @@ export function Transactions() {
               <td className="b">{r.invoice_code}<div className="small muted">{r.channel === "APP" ? "App" : r.channel === "POS" ? "Outlet" : r.channel}</div></td>
               <td>{r.client_name || "Walk-in"}<div className="small muted">{r.client_phone}</div></td>
               <td className="small">{r.outlet_name}</td>
-              <td className="small">{r.method}{r.note && <div className="muted">{r.note}</div>}</td>
+              <td className="small">{r.method}{r.note && <div className="muted">{r.note}</div>}
+                {r.kind === "PAYMENT" && can("payments.edit_method") && !["WALLET", "DEPOSIT", "FOC"].includes(r.method) && !String(r.note || "").startsWith("pi_") &&
+                  <button className="btn ghost sm" style={{ padding: "0 4px" }} onClick={() => setEditPay(r)}>Edit method</button>}</td>
               <td className="small">{r.by_name || "—"}</td>
               <td className="num b" style={{ textAlign: "right", color: r.kind === "REFUND" ? "#C2514A" : undefined }}>{r.kind === "REFUND" ? "− " : ""}{rm(r.amount, r.currency)}</td>
             </tr>
@@ -68,6 +72,7 @@ export function Transactions() {
           <button className="btn sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
           <button className="btn sm" disabled={!data || (page + 1) * 50 >= data.count} onClick={() => setPage(page + 1)}>Next</button>
         </div>
+        {editPay && <ChangePaymentMethod invoiceId={editPay.invoice_id} paymentId={editPay.id} onClose={() => setEditPay(null)} />}
       </div>
     </Page>
   );

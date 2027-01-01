@@ -425,3 +425,21 @@ class DepositEntry(models.Model):
 
     class Meta:
         ordering = ["-at", "-id"]
+
+
+
+class PaymentAmendment(models.Model):
+    """A completed payment's method corrected after the fact (e.g. Cash keyed in for a card payment). The invoice
+    number, amount and staff commission stay the same; only how it was paid changes."""
+    payment = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name="amendments")
+    invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name="payment_amendments")
+    before = models.JSONField(help_text="Payment fields before")
+    after = models.JSONField(help_text="Payment fields after")
+    before_label = models.CharField(max_length=300)
+    after_label = models.CharField(max_length=300)
+    reason = models.CharField(max_length=300)
+    by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-at", "-id"]
