@@ -218,3 +218,29 @@ class LegacyRecord(models.Model):
     class Meta:
         indexes = [models.Index(fields=["client", "kind", "-at"]), models.Index(fields=["kind"])]
         ordering = ["-at"]
+
+
+
+class BalanceAdjustment(models.Model):
+    """A manual correction to a client's balances (e.g. records missed when migrating from the previous system).
+    No invoice: it doesn't touch sales, collections or commission."""
+
+    class Kind(models.TextChoices):
+        SESSIONS = "SESSIONS", "Sessions left"
+        VALUE = "VALUE", "Treatment balance value"
+        NEW = "NEW", "Added treatment / package"
+        VOUCHER = "VOUCHER", "Credit voucher balance"
+        WALLET = "WALLET", "Wallet balance"
+
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="adjustments")
+    kind = models.CharField(max_length=8, choices=Kind.choices)
+    balance = models.ForeignKey(PackageBalance, null=True, blank=True, on_delete=models.SET_NULL, related_name="adjustments")
+    item = models.CharField(max_length=160, blank=True, help_text="Treatment / package it was for")
+    before = models.DecimalField(max_digits=12, decimal_places=2)
+    after = models.DecimalField(max_digits=12, decimal_places=2)
+    reason = models.CharField(max_length=300)
+    by = models.ForeignKey("core.User", null=True, on_delete=models.SET_NULL, related_name="+")
+    at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-at"]
