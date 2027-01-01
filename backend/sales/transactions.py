@@ -74,6 +74,7 @@ def _rows(user, params):
         "refunds": (refs.aggregate(s=Sum("amount"))["s"] or 0) if kind != "PAYMENT" else 0,
     }
     totals["net"] = totals["payments"] - totals["refunds"]
+    totals.update(_sales_summary(user, params, scope, pays, refs))
     if kind == "PAYMENT":
         qs = pays.order_by("-at")
     elif kind == "REFUND":
@@ -81,6 +82,41 @@ def _rows(user, params):
     else:
         qs = pays.union(refs, all=True).order_by("-at")
     return qs, totals
+
+
+# money that was already received earlier (wallet balance, deposit paid before) or never changes hands
+NOT_COLLECTED = (Payment.Method.WALLET, Payment.Method.DEPOSIT, Payment.Method.PACKAGE)
+
+
+def _sales_summary(user, params, scope, pays, refs):
+    """Total sales (invoices dated in the range, paid or not), actual collection (payments received, not from an
+    existing wallet or deposit balance), refunds, net collection and the outstanding balance on those invoices.
+    Follows the same outlet / channel / search filters; method and type filters narrow the collection only."""
+    from sales.models import Invoice, InvoiceLine
+    iq = Q(**{k[len("invoice__"):]: v for k, v in scope.children})     # same outlet / client scope, on the invoice
+    f = _filters({k: v for k, v in params.items() if k not in ("method",)}, prefix="")
+    # _filters dates use `at`; invoices are dated by created_at (back-dated sales carry their sale date)
+    inv_q = Q()
+    for c in f.children:
+        k, v = c if isinstance(c, tuple) else (None, None)
+        if k is None:
+            inv_q &= c
+        elif k.startswith("at__"):
+            inv_q &= Q(**{"created_at" + k[2:]: v})
+        else:
+            inv_q &= Q(**{k: v})
+    invs = Invoice.objects.filter(iq, inv_q, status__in=[Invoice.Status.UNPAID, Invoice.Status.PAID])
+    gross = invs.aggregate(s=Sum("total"))["s"] or 0
+    # a deposit invoice isn't a sale — the treatment it's used on is
+    dep = (InvoiceLine.objects.filter(invoice__in=invs, service__is_deposit=True)
+           .aggregate(s=Sum(F("unit_price") * F("qty"), output_field=DecimalField()))["s"] or 0)
+    owing = sum((max(t - p, 0) for t, p in invs.filter(status=Invoice.Status.UNPAID).values_list("total", "paid_amount")), 0)
+    kind = (params.get("kind") or "").upper()
+    coll = (pays.exclude(method__in=NOT_COLLECTED).aggregate(s=Sum("amount"))["s"] or 0) if kind != "REFUND" else 0
+    refunded = (refs.aggregate(s=Sum("amount"))["s"] or 0) if kind != "PAYMENT" else 0
+    return {"total_sales": gross - dep, "collection": coll, "net_collection": coll - refunded, "outstanding": owing,
+            "from_balances": (pays.filter(method__in=(Payment.Method.WALLET, Payment.Method.DEPOSIT))
+                              .aggregate(s=Sum("amount"))["s"] or 0) if kind != "REFUND" else 0}
 
 
 def _respond(request):
