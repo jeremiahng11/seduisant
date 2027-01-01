@@ -259,9 +259,10 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
     try {
       const booking = bk.on && client ? { therapist: bk.therapist === "pending" ? null : Number(bk.therapist), start: isoAt(bk.date, bk.sh, bk.sm), end: isoAt(bk.date, bk.eh, bk.em),
         sessions: Object.fromEntries(bookable.filter((l) => l.it.t === "SERVICE" && l.qty > 1).map((l) => [l.it.id, nowSessions(l)])) } : undefined;
+      const pastBooking = !!booking && new Date(booking.start) < new Date();
       const go = (pin?: string) => api("/invoices", { body: { outlet, client: client?.id, due_date: isInv ? due : undefined, notes,
-        appointment: forBooking?.id,
-        booking: booking ? { ...booking, pin } : undefined, lines: lines.map((l) => (l.it.t === "SET" ? { item_type: "SET", item_id: l.it.id, qty: l.qty, credits: creditsBody(l) } : l.it.t === "CUSTOM"
+        appointment: forBooking?.id, ...(backdated ? { sale_date: saleDate, pin } : {}),
+        booking: booking ? { ...booking, pin, backdate: pastBooking || undefined } : undefined, lines: lines.map((l) => (l.it.t === "SET" ? { item_type: "SET", item_id: l.it.id, qty: l.qty, credits: creditsBody(l) } : l.it.t === "CUSTOM"
         ? { item_type: "CUSTOM", description: l.description, unit_price: l.price, qty: l.qty }
         : l.combo ? { item_type: l.it.t, item_id: l.it.id, qty: l.qty, combo_id: Number(l.combo),
           credits: creditsBody(l) }
@@ -269,12 +270,16 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
         : { item_type: l.it.t, item_id: l.it.id, qty: l.qty, ...(isMark(l) ? { markup_price: l.markPrice } : {}), ...(isDisc(l) ? (l.voucher ? { voucher_id: Number(l.voucher), discount_amount: l.discAmt } : hasAmt(l) ? { discount_amount: l.discAmt } : { discount_percent: l.disc || "0" }) : { unit_price: l.promo && discMode && !l.priceTouched ? l.it.max_price : l.price }),
           promo_campaign_id: l.promo || undefined, reason: l.reason, trial_credit_line_id: l.trial || undefined,
           credits: creditsBody(l) })) } });
-      const r = booking && bk.date === isoDate(new Date()) ? await runPin("Same-day booking", go) : await go();
+      const r = backdated || (booking && new Date(booking.start) < new Date()) ? await runPin("Back-dated sale / booking", go)
+        : booking && bk.date === isoDate(new Date()) ? await runPin("Same-day booking", go) : await go();
       if (r) setInv(r);
     } catch (e) { setErr(e); }
   };
   const [payNow, setPayNow] = useState(false);
   const runPin = useProtected();
+  // back-dated sale: staff need the outlet's daily PIN, admin accounts don't
+  const [saleDate, setSaleDate] = useState(isoDate(new Date()));
+  const backdated = !forBooking && saleDate < isoDate(new Date());
   const [bk, setBk] = useState<any>({ on: false, date: isoDate(new Date()), sh: "10", sm: "00", eh: "11", em: "00", therapist: "", sessions: {} });
   const bookable = lines.filter((l) => (l.it.t === "SERVICE" && !isDep(l)) || l.it.t === "PACKAGE");
   // A treatment bought several times: book only this visit's sessions (1 by default); the rest stay in her balance.
@@ -426,12 +431,16 @@ export function NewSale({ onClose, mode = "sale", forBooking }: { onClose: () =>
             );
           })}
           {isInv && <div className="row"><Field label="Due date"><input className="input" type="date" value={due} onChange={(e) => setDue(e.target.value)} /></Field></div>}
+          {!forBooking && <div className="row" style={{ alignItems: "flex-end" }}>
+            <Field label="Sale date"><input className="input" type="date" max={isoDate(new Date())} value={saleDate} onChange={(e) => setSaleDate(e.target.value || isoDate(new Date()))} /></Field>
+            {backdated && <div className="small" style={{ color: "#9A5B13", paddingBottom: 10 }}>Back-dated sale — needs today's outlet PIN (admins don't). Logged in the audit trail.</div>}
+          </div>}
           {forBooking && <div className="note small">For booking <b>{forBooking.code}</b>: the treatments on this invoice become the booking's treatments.</div>}
           {!forBooking && client && bookable.length > 0 && <div className="card col" style={{ gap: 8, background: "#FBF6F3" }}>
             <label className="row b"><input type="checkbox" checked={bk.on} onChange={(e) => setBk({ ...bk, on: e.target.checked })} /> Book a slot for these treatments</label>
             {bk.on && <>
               <div className="row wrap" style={{ alignItems: "flex-end" }}>
-                <Field label="Date"><input className="input" type="date" min={isoDate(new Date())} value={bk.date} onChange={(e) => setBk({ ...bk, date: e.target.value })} /></Field>
+                <Field label="Date"><input className="input" type="date" value={bk.date} onChange={(e) => setBk({ ...bk, date: e.target.value })} /></Field>
                 <Field label="From"><div className="row" style={{ gap: 4 }}>
                   <select className="input" style={{ width: 72 }} value={bk.sh} onChange={(e) => setStart(e.target.value, bk.sm)}>{HOURS.map((h) => <option key={h}>{h}</option>)}</select>
                   <select className="input" style={{ width: 72 }} value={bk.sm} onChange={(e) => setStart(bk.sh, e.target.value)}>{MINS.map((m) => <option key={m}>{m}</option>)}</select></div></Field>
@@ -1489,9 +1498,16 @@ export function PayModal({ inv, onClose, path }: { inv: any; onClose: () => void
   const overDeposit = (Number(useD) || 0) > deposit + 0.001;
   const problem = (overWallet ? `Her wallet has ${rm(wallet)}` : "") || (overDeposit ? `Her deposit is ${rm(deposit)}` : "") || others.map((l) => lineProblem(l, types)).find(Boolean)
     || (amount > balance ? `That's more than the ${rm(balance)} due` : partial && !inv.instalments_allowed ? `Payments must add up to ${rm(balance)} (choose the client on the invoice to pay in instalments)` : "");
+  // a back-dated invoice: the money may have been received on an earlier day (not before the invoice date)
+  const invDay = inv.created_at ? isoDate(new Date(inv.created_at)) : isoDate(new Date());
+  const [paidOn, setPaidOn] = useState(inv.backdated && !path ? invDay : isoDate(new Date()));
+  const pastPay = !path && paidOn < isoDate(new Date());
+  const runPin = useProtected();
   const pay = async () => {
     setErr(null); setBusy(true);
-    try { await api(path || `/invoices/${inv.id}/pay`, { body: { payments: [...(d > 0 ? [{ method: "DEPOSIT", amount: d.toFixed(2) }] : []), ...(w > 0 ? [{ method: "WALLET", amount: w.toFixed(2) }] : []), ...toBody(others)], rounding: r || undefined } }); onClose(); }
+    const go = (pin?: string) => api(path || `/invoices/${inv.id}/pay`, { body: { payments: [...(d > 0 ? [{ method: "DEPOSIT", amount: d.toFixed(2) }] : []), ...(w > 0 ? [{ method: "WALLET", amount: w.toFixed(2) }] : []), ...toBody(others)], rounding: r || undefined,
+      ...(pastPay ? { paid_on: paidOn, pin } : {}) } });
+    try { const res = pastPay ? await runPin("Back-dated payment", go) : await go(); if (res) onClose(); }
     catch (e) { setErr(e); } finally { setBusy(false); }
   };
   return (
@@ -1503,7 +1519,10 @@ export function PayModal({ inv, onClose, path }: { inv: any; onClose: () => void
         <Field label="Rounding (RM)"><input className="input" type="number" step="0.01" min={-0.5} max={0.5} value={rounding} placeholder="0.00" onChange={(e) => setRound(e.target.value)} style={{ width: 100 }} /></Field>
         {to5 !== 0 && <button type="button" className="btn ghost sm" onClick={() => setRound(to5.toFixed(2))}>Round to nearest 5 sen ({to5 > 0 ? "+" : ""}{to5.toFixed(2)})</button>}
         {r !== 0 && <span className="small muted">{rm(due)} {r > 0 ? "+" : "−"} {rm(Math.abs(r))} rounding</span>}</div>}
-      {inv.instalments_allowed && <span className="small muted">Packages can be paid in instalments: enter what she pays today.</span>}
+      {inv.backdated && !path && <div className="row" style={{ gap: 8, alignItems: "flex-end" }}>
+        <Field label="Payment date"><input className="input" type="date" min={invDay} max={isoDate(new Date())} value={paidOn} onChange={(e) => setPaidOn(e.target.value || isoDate(new Date()))} /></Field>
+        <span className="small muted" style={{ paddingBottom: 10 }}>Back-dated invoice ({invDay}). {pastPay ? "A payment dated before today needs today's outlet PIN (admins don't)." : "Received today."}</span></div>}
+      {inv.instalments_allowed && <span className="small muted">This invoice can be paid in instalments: enter what she pays today.</span>}
       {deposit > 0 && <div className="card row" style={{ gap: 8, alignItems: "flex-end", background: "#F3F7F1" }}>
         <div className="grow small"><b>Deposit paid earlier</b> · {rm(deposit)} available</div>
         <Field label="Use deposit (RM)"><input className="input" type="number" step="0.01" min={0} max={Math.min(deposit, balance)} value={useD} placeholder="0.00" onChange={(e) => setDeposit(e.target.value)} style={{ width: 110 }} /></Field>

@@ -338,7 +338,9 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
       ? { client: client.id, outlet: Number(outlet), therapist: th, start: iso(from), end: iso(to), items, notes }
       : { client: client.id, outlet: Number(outlet), therapist: th, start: slot.start, items, notes };
     try {
-      const r = sameDay ? await run("Same-day booking", (pin) => api("/appointments", { body: { ...body, pin } })) : await api("/appointments", { body });
+      const past = new Date(body.start) < new Date();
+      const r = past ? await run("Back-dated booking", (pin) => api("/appointments", { body: { ...body, backdate: true, pin } }))
+        : sameDay ? await run("Same-day booking", (pin) => api("/appointments", { body: { ...body, pin } })) : await api("/appointments", { body });
       if (r) onClose();
     } catch (e) { setErr(e); }
   };
@@ -402,7 +404,8 @@ export function NewBooking({ outlet, staff, prefill, onClose }: { outlet: string
           {services.filter((s: any) => !s.is_deposit).map((s: any) => <option key={s.id} value={s.id}>{s.name} · {s.duration_min} min{s.normal_price ? ` · ${rm(s.normal_price)}` : ""}</option>)}
         </select>
       </Field>
-      <Field label="Date"><input type="date" className="input" value={day} min={isoDate(new Date())} onChange={(e) => { setDay(e.target.value); setSlot(null); }} /></Field>
+      <Field label="Date"><input type="date" className="input" value={day} onChange={(e) => { setDay(e.target.value); setSlot(null); if (e.target.value < isoDate(new Date())) setMode("time"); }} /></Field>
+      {day < isoDate(new Date()) && <div className="note warn small">Back-dated booking (a visit that already happened) — needs today's outlet PIN (admins don't). The client isn't notified; the beautician can confirm the treatment straight away.</div>}
       {mode === "time" ? <>
         <div className="grid g2">
           <Field label="From"><select className="input" value={from} onChange={(e) => { const d = totalMin || Number(svc?.duration_min) || 60; setFrom(e.target.value); if (to <= e.target.value || (picks.length && !prefill?.to)) setTo(addMin(e.target.value, d)); }}>{TIMES.slice(0, -1).map((t) => <option key={t}>{t}</option>)}</select></Field>

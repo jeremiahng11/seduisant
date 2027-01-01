@@ -101,7 +101,8 @@ class AppointmentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
         appt = services.create_booking(
             client=client, outlet=Outlet.objects.get(pk=d["outlet"]), therapist=StaffProfile.objects.get(pk=d["therapist"]) if d.get("therapist") else None,
             start=start, items=d.get("items") or [], by=u, pin=d.get("pin"), standin_requested=bool(d.get("standin_requested")),
-            notes=d.get("notes", ""), end=parse_datetime(d["end"]) if d.get("end") else None)
+            notes=d.get("notes", ""), end=parse_datetime(d["end"]) if d.get("end") else None,
+            backdate=bool(d.get("backdate")))
         return Response(self.get_serializer(appt).data, status=201)
 
     @action(detail=False, methods=["get"])

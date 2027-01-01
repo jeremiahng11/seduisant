@@ -33,6 +33,7 @@ class Invoice(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     paid_at = models.DateTimeField(null=True, blank=True, db_index=True)
     due_date = models.DateField(null=True, blank=True)
+    backdated = models.BooleanField(default=False, help_text="Dated in the past by staff (with the outlet PIN) or an admin")
     notes = models.CharField(max_length=500, blank=True, help_text="Shown on the invoice")
     sent_at = models.DateTimeField(null=True, blank=True, help_text="When it was sent to the client's app")
     payment_method = models.CharField(max_length=20, blank=True)

@@ -75,7 +75,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
     class Meta:
         model = Invoice
         fields = ["id", "code", "outlet", "outlet_name", "client", "client_name", "client_code", "appointment", "channel",
-                  "status", "currency", "total", "refunded", "created_at", "paid_at", "due_date", "notes", "sent_at",
+                  "status", "currency", "total", "refunded", "created_at", "paid_at", "backdated", "due_date", "notes", "sent_at",
                   "payment_method", "rounding", "lines", "einvoice", "paid_online", "paid_amount", "balance", "refund_status",
                   "instalments_allowed", "payments", "client_wallet", "client_deposit", "has_deposit_lines"]
 
@@ -184,9 +184,25 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
             from datetime import date as _d
             due = _d.fromisoformat(str(d["due_date"])[:10])
         from django.db import transaction as _tx
+        from django.utils import timezone as _tz
+        from core import audit as _audit, pins as _pins
+        when = _pins.backdate_when(d.get("sale_date"), "sale date")
+        if when is not None and _tz.localtime(when).date() >= _tz.localdate():
+            when = None                                   # today: nothing to back-date
         with _tx.atomic():
+            if when is not None:
+                _pins.authorise_backdate(request.user, outlet.pk, d.get("pin"), "sale", when)
             inv = services.create_invoice(outlet=outlet, client=client, channel="POS", lines=d.get("lines") or [],
                                           by=request.user, due_date=due, notes=d.get("notes", ""), staff_pricing=True)
+            if when is not None:
+                type(inv).objects.filter(pk=inv.pk).update(created_at=when, backdated=True)
+                if inv.status == "PAID":
+                    type(inv).objects.filter(pk=inv.pk).update(paid_at=when)
+                    inv.payments.update(at=when)
+                _audit.log("invoice.backdate", actor=request.user, outlet=outlet, entity="Invoice", entity_id=inv.pk,
+                           after={"code": inv.code, "dated": when},
+                           pin_used=request.user.role not in ("OWNER", "HQ_ADMIN"))
+                inv.refresh_from_db()
             b = d.get("booking")
             if not b and not d.get("appointment"):
                 services.issue_service_sessions(inv, request.user)     # 5 × a treatment: her balance (locked until paid)
@@ -201,8 +217,8 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
                     raise BusinessError("therapist_required", "Choose the beautician for the booking")
                 if not start or not end:
                     raise BusinessError("bad_time", "Choose the booking date, start and end time")
-                book_for_invoice(inv, th, start, end, request.user, pin=b.get("pin"), notes=b.get("notes", ""),
-                                 sessions=b.get("sessions"))
+                book_for_invoice(inv, th, start, end, request.user, pin=b.get("pin") or d.get("pin"), notes=b.get("notes", ""),
+                                 sessions=b.get("sessions"), backdate=bool(b.get("backdate") or when))
                 inv.refresh_from_db()
             elif d.get("appointment"):
                 # the invoice for a booking made before she chose her treatment
@@ -306,8 +322,10 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
     @action(detail=True, methods=["post"], permission_classes=[HasCap.of("sales.pos")])
     def pay(self, request, pk=None):
         d = request.data
+        from core import pins as _pins
         inv = services.record_payment(self.get_object(), d.get("method", "CARD"), d.get("amount"), d.get("ref", ""),
-                                      by=request.user, items=d.get("payments") or None, rounding=d.get("rounding"))
+                                      by=request.user, items=d.get("payments") or None, rounding=d.get("rounding"),
+                                      paid_on=_pins.backdate_when(d.get("paid_on"), "payment date"), pin=d.get("pin"))
         return Response(InvoiceSerializer(inv, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], permission_classes=[HasCap.of("refund.direct", "refund.with_pin")])

@@ -126,6 +126,34 @@ def authorise(user, outlet_id, pin, direct_cap, action, entity="", entity_id="")
     return "pin"
 
 
+def authorise_backdate(user, outlet_id, pin, what, when, entity="", entity_id=""):
+    """A booking, appointment, sale or payment dated in the past. Admin accounts (Owner / HQ admin) go straight
+    through; everyone else needs the outlet's daily PIN. This one can't be switched off."""
+    if user.role in (Role.OWNER, Role.HQ_ADMIN):
+        return "direct"
+    verify(outlet_id, pin, user, f"backdate_{what}", entity, entity_id)
+    return "pin"
+
+
+def backdate_when(value, field="date"):
+    """Parse a past date/time sent by the screen (ISO date or datetime). None if not given. Never in the future."""
+    from datetime import datetime, time
+    from django.utils.dateparse import parse_date, parse_datetime
+    if value in (None, ""):
+        return None
+    dt = parse_datetime(str(value))
+    if dt is None:
+        d = parse_date(str(value)[:10])
+        if d is None:
+            raise BusinessError("bad_date", f"Enter a valid {field}")
+        dt = datetime.combine(d, time(12, 0))
+    if timezone.is_naive(dt):
+        dt = timezone.make_aware(dt)
+    if dt > timezone.now():
+        raise BusinessError("bad_date", f"The {field} can't be in the future")
+    return dt
+
+
 def rules_api():
     from rest_framework.decorators import api_view, permission_classes
     from rest_framework.response import Response
