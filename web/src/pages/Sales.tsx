@@ -1488,7 +1488,7 @@ export function PayModal({ inv, onClose, path }: { inv: any; onClose: () => void
   const overWallet = (Number(useW) || 0) > wallet + 0.001;
   const overDeposit = (Number(useD) || 0) > deposit + 0.001;
   const problem = (overWallet ? `Her wallet has ${rm(wallet)}` : "") || (overDeposit ? `Her deposit is ${rm(deposit)}` : "") || others.map((l) => lineProblem(l, types)).find(Boolean)
-    || (amount > balance ? `That's more than the ${rm(balance)} due` : partial && !inv.instalments_allowed ? `Payments must add up to ${rm(balance)} (instalments are for packages only)` : "");
+    || (amount > balance ? `That's more than the ${rm(balance)} due` : partial && !inv.instalments_allowed ? `Payments must add up to ${rm(balance)} (choose the client on the invoice to pay in instalments)` : "");
   const pay = async () => {
     setErr(null); setBusy(true);
     try { await api(path || `/invoices/${inv.id}/pay`, { body: { payments: [...(d > 0 ? [{ method: "DEPOSIT", amount: d.toFixed(2) }] : []), ...(w > 0 ? [{ method: "WALLET", amount: w.toFixed(2) }] : []), ...toBody(others)], rounding: r || undefined } }); onClose(); }

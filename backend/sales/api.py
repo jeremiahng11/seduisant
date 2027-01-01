@@ -108,8 +108,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
         return "PARTLY_REFUNDED" if inv.refunded else ""
 
     def get_instalments_allowed(self, inv):
-        lines = list(inv.lines.all())
-        return bool(lines) and all(l.item_type == "PACKAGE" for l in lines)
+        return bool(inv.client_id) and bool(list(inv.lines.all()))
 
     def get_paid_online(self, inv):
         return any(p.provider_ref.startswith("pi_") for p in inv.payments.all())

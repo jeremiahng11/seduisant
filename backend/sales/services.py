@@ -386,9 +386,10 @@ def decide_price_override(req, by, approve):
     return req
 
 
-def _package_only(inv):
-    lines = list(inv.lines.all())
-    return bool(lines) and all(l.item_type == InvoiceLine.ItemType.PACKAGE for l in lines)
+def instalments_allowed(inv):
+    """Any invoice for a client (treatments, products, packages or a mix) can be paid in instalments. A walk-in
+    without a client pays in full: there'd be nobody to collect the balance from."""
+    return bool(inv.client_id) and inv.lines.exists()
 
 
 OUTLET_SESSIONS = "Bought at the outlet"
@@ -419,6 +420,18 @@ def issue_service_sessions(inv, by, booked=None):
             unlock = bal.sessions_locked
             bal.sessions_left += unlock
             bal.sessions_locked, bal.client_owing = 0, Decimal("0")
+            bal.save(update_fields=["sessions_left", "sessions_locked", "client_owing"])
+            if unlock:
+                SessionLedger.objects.create(balance=bal, delta=unlock, kind=SessionLedger.Kind.PURCHASE, by=by)
+        elif not paid and inv.paid_amount > 0 and inv.total > 0 and bal.sessions_locked:
+            # paid in instalments: sessions unlock in proportion to what she has paid so far
+            import math
+            frac = inv.paid_amount / inv.total
+            target = int(math.floor(bal.sessions_total * frac + Decimal("0.000001")))
+            unlock = max(min(target - (bal.sessions_total - bal.sessions_locked), bal.sessions_locked), 0)
+            bal.sessions_left += unlock
+            bal.sessions_locked -= unlock
+            bal.client_owing = (line.amount * (1 - frac)).quantize(Decimal("0.01"))
             bal.save(update_fields=["sessions_left", "sessions_locked", "client_owing"])
             if unlock:
                 SessionLedger.objects.create(balance=bal, delta=unlock, kind=SessionLedger.Kind.PURCHASE, by=by)
@@ -521,8 +534,9 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
     remaining = inv.total - inv.paid_amount
     if amount > remaining:
         raise BusinessError("amount_mismatch", f"The balance to pay is {currency.fmt(remaining)}")
-    if amount < remaining and not _package_only(inv):
-        raise BusinessError("amount_mismatch", f"Pay the full {currency.fmt(remaining)}. Instalments are for packages only.")
+    if amount < remaining and not instalments_allowed(inv):
+        raise BusinessError("amount_mismatch", f"Pay the full {currency.fmt(remaining)}. Choose the client on the invoice "
+                                               "to pay in instalments.")
     wallet = sum((a for a, f in parsed if f.get("method") == Payment.Method.WALLET), Decimal("0"))
     if wallet:
         _pay_from_wallet(inv, wallet, by)
@@ -538,6 +552,7 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
     if inv.paid_amount < inv.total:
         inv.save(update_fields=["paid_amount", "payment_method"])
         _issue_packages(inv, by)
+        issue_service_sessions(inv, by)        # 5 × a treatment: sessions unlock as she pays
         audit.log("invoice.instalment", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
                   after={"code": inv.code, "method": method, "amount": amount, "paid_so_far": inv.paid_amount,
                          "balance": inv.total - inv.paid_amount, "ref": provider_ref})

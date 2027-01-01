@@ -572,7 +572,7 @@ export function Invoices() {
             <button className="pill" onClick={() => download(`/invoices/${i.id}/pdf`, `Seduisant_${i.code}.pdf`).catch(setErr)}><Download size={14} />PDF</button>
             {i.status === "UNPAID" && (PAYMENTS.online
               ? <button className="cta" style={{ flex: 1, padding: 12 }} disabled={busy === i.id} onClick={() => pay(i)}>{busy === i.id ? "Processing…" : `Pay ${rm(i.balance ?? i.total)}`}</button>
-              : <span className="small muted grow" style={{ textAlign: "right" }}>Pay at the outlet{i.instalments_allowed ? " (instalments OK for packages)" : ""}</span>)}
+              : <span className="small muted grow" style={{ textAlign: "right" }}>Pay at the outlet{i.instalments_allowed ? " (instalments OK)" : ""}</span>)}
           </div>
         </div>
       ))}
