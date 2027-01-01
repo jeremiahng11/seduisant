@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { DutyLock } from "../components/Layout";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, Download, Users, CalendarDays, CalendarPlus, Camera, CheckCircle2, ChevronRight, Clock as ClockIcon, FileText, LayoutGrid, LogOut, Menu, Plane, QrCode, Receipt, ScanLine, ShoppingBag, XCircle } from "lucide-react";
 import { api, fmtMins, fmtTime, list, LOC } from "../api";
@@ -16,10 +17,13 @@ import { LangToggle } from "../i18n";
 export function StaffShell() {
   const { me, logout, can } = useAuth() as any;
   useEffect(() => { resyncPush(); }, []);
-  const tabs: [string, any, string][] = [["/staff", ClockIcon, "Clock"], ["/staff/today", CalendarDays, "Today"],
-    ...(can("bookings.all", "bookings.outlet", "bookings.own") ? [["/staff/book", CalendarPlus, "Book"]] as [string, any, string][] : []),
-    ...(can("sales.pos", "invoices.create") ? [["/staff/sell", ShoppingBag, "Sell"]] as [string, any, string][] : []),
+  const locked = !!me?.duty_locked;          // not clocked in: only clock-in and her own things
+  const tabs: [string, any, string][] = [["/staff", ClockIcon, "Clock"], ...(!locked ? [["/staff/today", CalendarDays, "Today"]] as [string, any, string][] : []),
+    ...(!locked && can("bookings.all", "bookings.outlet", "bookings.own") ? [["/staff/book", CalendarPlus, "Book"]] as [string, any, string][] : []),
+    ...(!locked && can("sales.pos", "invoices.create") ? [["/staff/sell", ShoppingBag, "Sell"]] as [string, any, string][] : []),
     ["/staff/more", Menu, "More"]];
+  const loc = useLocation();
+  const lockedHere = locked && ["/staff/today", "/staff/book", "/staff/sell", "/staff/day"].some((p) => loc.pathname.startsWith(p));
   return (
     <div style={{ minHeight: "100vh", background: "var(--cream, #FAF7F4)", paddingBottom: 76 }}>
       <div className="row" style={{ background: "#2B3238", color: "#fff", padding: "12px 16px", position: "sticky", top: 0, zIndex: 5 }}>
@@ -28,7 +32,8 @@ export function StaffShell() {
         <LangToggle dark />
         <button style={{ color: "#fff", background: "transparent", border: "1px solid rgba(255,255,255,.3)", borderRadius: 8, padding: "6px 8px", marginLeft: 10, cursor: "pointer" }} aria-label="Sign out" onClick={() => { logout?.(); location.href = "/staff/login"; }}><LogOut size={16} /></button>
       </div>
-      <div style={{ maxWidth: 640, margin: "0 auto", padding: 14 }}><Outlet /></div>
+      {locked && <div className="small" style={{ background: "#FFF4E0", color: "#7A4B12", padding: "8px 16px", textAlign: "center" }}>Clock in to use bookings, sales and client details.</div>}
+      <div style={{ maxWidth: 640, margin: "0 auto", padding: 14 }}>{lockedHere ? <DutyLock /> : <Outlet />}</div>
       <nav style={{ position: "fixed", bottom: 0, left: 0, right: 0, background: "#fff", borderTop: "1px solid #E6DCD5", display: "flex", zIndex: 6 }}>
         {tabs.map(([to, Icon, label]) => (
           <NavLink key={to} to={to} end={to === "/staff"} style={({ isActive }) => ({ flex: 1, textAlign: "center", padding: "8px 0 10px", fontSize: 11,
@@ -149,15 +154,15 @@ function AppSetup() {
 
 /* More: leave, payslips, scanning staff (managers), the full console. */
 export function StaffMore() {
-  const { can } = useAuth();
+  const { can, me } = useAuth();
   const rows: [string, any, string, string, boolean][] = [
     ["/staff/team", Users, "Who's in", "Who has clocked in or out today", true],
-    ["/staff/day", CalendarDays, "My day", "My appointments, sales and commission", true],
+    ["/staff/day", CalendarDays, "My day", "My appointments, sales and commission", !me?.duty_locked],
     ["/staff/leave", Plane, "Leave", "Apply for leave or MC, see your balance", true],
     ["/staff/payslips", Receipt, "Payslips", "Your published payslips", true],
     ["/scan", ScanLine, "Scan staff clock-in", "Scan a staff member's code to clock her in / out", can("attendance.outlet", "attendance.all")],
     ["/attendance", ClockIcon, "Attendance", "Who's in, late or left early; remarks", can("attendance.outlet", "attendance.all")],
-    ["/", LayoutGrid, "Full console", "Everything else (calendar, clients, reports…)", true],
+    ["/", LayoutGrid, "Full console", "Everything else (calendar, clients, reports…)", !me?.duty_locked],
   ];
   return (
     <div className="col" style={{ gap: 8 }}>
@@ -194,7 +199,7 @@ export function StaffClock() {
     f.append("kind", kind); f.append("qr", code);
     if (pos) { f.append("lat", String(pos.coords.latitude)); f.append("lng", String(pos.coords.longitude)); f.append("accuracy", String(pos.coords.accuracy)); }
     if (selfie) f.append("selfie", selfie);
-    try { setResult(await api("/attendance/clock", { form: f })); setQr(""); setSelfie(null); qc.invalidateQueries({ queryKey: ["my-attendance"] }); }
+    try { setResult(await api("/attendance/clock", { form: f })); setQr(""); setSelfie(null); qc.invalidateQueries({ queryKey: ["my-attendance"] }); window.dispatchEvent(new Event("duty-changed")); }
     catch (e: any) { if (e.data?.checks) setResult(e.data); else setErr(e); } finally { setBusy(false); }
   };
   const next = mine?.next;

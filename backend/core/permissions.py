@@ -17,6 +17,8 @@ CAPS = {
     "outlet.settings": "Edit own outlet's contact details and opening hours",
     "settings.manage": "System settings such as currency",
     "users.manage": "Add internal users and set their roles",
+    "duty.always_on": "Use the app without clocking in (outlet staff and managers are otherwise locked out of client "
+                      "data, bookings and sales when not clocked in)",
     "catalog.manage": "Edit services, packages, products and price ranges",
     "payments.setup": "Payment Types page: switch payment types on and off, add payment types and banks",
     "pricing.approve": "Approve selling prices below the minimum",
@@ -68,7 +70,7 @@ AREAS = [
     ("Outlets & catalogue", ["outlet.settings", "outlets.manage", "catalog.manage", "promo.manage", "stock.manage", "payments.setup"]),
     ("Reports & audit", ["reports.outlet", "reports.group", "audit.outlet", "audit.all"]),
     ("Salary & payroll (confidential)", ["commission.rules", "payroll.view", "payroll.manage"]),
-    ("Administration", ["users.manage", "settings.manage"]),
+    ("Administration", ["users.manage", "settings.manage", "duty.always_on"]),
 ]
 OWNER_ONLY_GRANT = {"payroll.view", "payroll.manage"}     # only the Owner can give these to anyone
 EVERYONE = {"invoices.create", "sales.pos"}             # every staff member can invoice and take payment

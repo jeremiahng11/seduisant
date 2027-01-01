@@ -189,6 +189,21 @@ function Notifications() {
   );
 }
 
+// pages outlet staff can still open when not clocked in (no client data, bookings or sales)
+const DUTY_FREE = ["/attendance", "/scan", "/me/clock", "/me/commission", "/me/extra-hours", "/me/leave", "/me/payslips", "/staff"];
+
+/** Outlet staff and managers: client details, bookings and sales only while clocked in. */
+export function DutyLock() {
+  return (
+    <div className="card" style={{ maxWidth: 520, margin: "40px auto", textAlign: "center", padding: 28 }}>
+      <h2 style={{ fontSize: 22 }}>Clock in to continue</h2>
+      <p className="muted">Client details, bookings and sales are only available while you're clocked in. This keeps client data safe outside working hours.</p>
+      <NavLink to="/staff" className="btn p" style={{ display: "inline-flex", marginTop: 8 }}>Go to clock in</NavLink>
+      <p className="small muted" style={{ marginTop: 12 }}>You can still see your attendance, leave and payslips. If you need access without clocking in, ask HQ.</p>
+    </div>
+  );
+}
+
 export default function Layout() {
   const { me, logout, can } = useAuth();
   const groups = useNav();
@@ -226,7 +241,7 @@ export default function Layout() {
             <LangToggle />
             <Notifications />
           </div>
-          <div className="content"><Outlet /></div>
+          <div className="content">{me?.duty_locked && !DUTY_FREE.some((p) => loc.pathname.startsWith(p)) ? <DutyLock /> : <Outlet />}</div>
         </div>
       </div>
     </PinProvider>

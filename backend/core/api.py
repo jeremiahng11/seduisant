@@ -356,7 +356,13 @@ class MeSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["id", "name", "phone", "role", "outlet", "outlet_name", "caps", "staff_id", "client_id", "is_beautician",
-                  "mfa_enabled", "must_change_password", "client_access", "pricing_rule", "language"]
+                  "mfa_enabled", "must_change_password", "client_access", "pricing_rule", "language", "duty_locked"]
+
+    duty_locked = serializers.SerializerMethodField()
+
+    def get_duty_locked(self, u):
+        from core import duty
+        return duty.locked(u)
 
     client_access = serializers.SerializerMethodField()
     pricing_rule = serializers.SerializerMethodField()

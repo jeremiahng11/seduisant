@@ -32,7 +32,20 @@ def _check(user, token):
         raise _Gone({"code": "signed_out", "detail": "You were signed out. Please sign in again."})
 
 
+class OffDuty(exceptions.PermissionDenied):
+    default_code = "off_duty"
+
+
 class Auth(JWTAuthentication):
+    def authenticate(self, request):
+        res = super().authenticate(request)
+        if res is not None:
+            from core import duty
+            if not duty.allowed_path(request.path) and duty.locked(res[0]):
+                raise OffDuty({"code": "off_duty", "detail": "Clock in to use this. Client details, bookings and sales "
+                                                              "are only available while you're clocked in."})
+        return res
+
     def get_user(self, validated_token):
         from core.models import User
         uid = validated_token.get("user_id")
