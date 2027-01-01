@@ -396,17 +396,25 @@ OUTLET_SESSIONS = "Bought at the outlet"
 
 
 def issue_service_sessions(inv, by, booked=None):
-    """A treatment bought more than once (e.g. 5 × Eye Treatment) goes into the client's balance, like a package:
+    """A treatment bought more than once (e.g. 5 × Eye Treatment), or once on a sale not made for a booking, goes
+    into the client's balance, like a package:
     each visit books one (or more) sessions, and a session is only used up when the treatment is done and
     confirmed. Until the invoice is paid, only the sessions booked with it can be used; the rest unlock on payment.
     booked: {service_id: sessions booked with this invoice}. Returns {line_id: balance}."""
     if inv.client_id is None or inv.channel == "APP" or inv.status == Invoice.Status.VOID:
         return {}
     paid = inv.status == Invoice.Status.PAID
+    # A treatment bought once on a sale with no booking also goes into her balance, so it can be booked later.
+    # With a booking (now or attached later) it is booked as it is — unless a balance was already made for it.
+    single = booked is None and not Invoice.objects.filter(pk=inv.pk, appointment__isnull=False).exists()
     booked = dict(booked or {})
     out = {}
-    for line in inv.lines.filter(item_type=InvoiceLine.ItemType.SERVICE, qty__gt=1).select_related("service").order_by("pk"):
+    for line in inv.lines.filter(item_type=InvoiceLine.ItemType.SERVICE, qty__gte=1).select_related("service").order_by("pk"):
+        if line.service.is_deposit:
+            continue
         bal = PackageBalance.objects.select_for_update().filter(invoice_line=line, note=OUTLET_SESSIONS).first()
+        if line.qty == 1 and bal is None and not single:
+            continue
         if bal is None:
             n = min(int(booked.pop(line.service_id, 0) or 0), line.qty)
             usable = line.qty if paid else n
