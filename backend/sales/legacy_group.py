@@ -51,6 +51,8 @@ XLSX_KINDS = {
 CSV_KINDS = {
     "customer cross outlet invoicing": "hist_cross_invoice",
     "customer cash wallet balance": "cash_wallet",
+    "cash wallet sales": "hist_wallet_topup",
+    "payment using cash wallet": "hist_wallet_use",
     "customer pending product redemption": "pending_products",
     "customer redemption": "hist_redemption",
     "customer service activity": "hist_treatment",
@@ -1409,6 +1411,62 @@ def import_hist_statement(raw, by, report):
     w.done(clients)
 
 
+def _dated_rows(raw, must):
+    """(header, row) for each dated row of a flat CSV report whose header row starts with 'Date' and has `must`."""
+    rows = _csv_rows(raw)
+    hi = next((i for i, r in enumerate(rows) if r and r[0] == "Date" and must in r), None)
+    if hi is None:
+        raise ValueError(f"couldn't find the 'Date' header row (with '{must}'). Export the report again as CSV.")
+    for r in rows[hi + 1:]:
+        if r and DATE_RE.match(r[0]):
+            yield rows[hi], r
+
+
+def import_hist_wallet_topup(raw, by, report):
+    """Cash Wallet Sales: money clients put into their cash wallet. History only — the balance itself comes from
+    the Customer Cash Wallet Balance report."""
+    w, clients = Writer("WALLET_TOPUP", report, raw), Clients(report)
+    total = Decimal("0")
+    for head, r in _dated_rows(raw, "Trans #"):
+        g = lambda k: _get(_ix(head), r, k)  # noqa: E731
+        pk = clients.get(g("Membership #"), g("Customer"), g("Customer Phone"))
+        if pk is None:
+            report["skipped"] += 1
+            continue
+        nett, cancelled = _money(g("Nett")), _money(g("Cancelled"))
+        remark = _blank(g("Remarks"))
+        w.add(pk, at=_dt(g("Date"), g("Time")), outlet=outlet_code(g("Outlet")), reference=g("Trans #"),
+              description="Cash wallet top-up" + (f" — {remark}" if remark else ""), amount=nett,
+              staff=_blank(g("Sales Person")), status="Cancelled" if cancelled and not nett else "",
+              data=_data(head, r, {"Date", "Time", "Trans #", "Outlet", "Nett", "Remarks", "Sales Person"}))
+        total += nett
+    w.done(clients, {"total_topped_up": str(total)})
+    report["notes"].append("Kept as history on each client's previous-system record. Her wallet balance comes from the "
+                           "Customer Cash Wallet Balance report and wasn't changed.")
+
+
+def import_hist_wallet_use(raw, by, report):
+    """Payment using Cash Wallet: invoices clients paid from their cash wallet. History only."""
+    w, clients = Writer("WALLET_USE", report, raw), Clients(report)
+    total = Decimal("0")
+    for head, r in _dated_rows(raw, "SO #"):
+        g = lambda k: _get(_ix(head), r, k)  # noqa: E731
+        pk = clients.get(g("Membership #"), g("Customer"), g("Customer Phone"))
+        if pk is None:
+            report["skipped"] += 1
+            continue
+        so, iv = g("SO #"), _blank(g("Invoice #"))
+        remark = _blank(g("Remarks"))
+        amt = _money(g("Nett"))
+        w.add(pk, at=_dt(g("Date"), g("Time")), reference=so, description=f"Paid {iv or so} from cash wallet" + (f" — {remark}" if remark not in ("", "0") else ""),
+              amount=amt, staff=_blank(g("Sales Person")),
+              data=_data(head, r, {"Date", "Time", "SO #", "Nett", "Sales Person", "Remarks"}))
+        total += amt
+    w.done(clients, {"total_paid_from_wallet": str(total)})
+    report["notes"].append("Kept as history on each client's previous-system record (linked to the sale by its SO #). "
+                           "Her wallet balance comes from the Customer Cash Wallet Balance report and wasn't changed.")
+
+
 IMPORTERS = {
     "customer_listing": import_customer_listing, "inventory": import_inventory, "promos": import_promos,
     "price_list": import_price_list, "service_prices": import_service_prices,
@@ -1418,4 +1476,5 @@ IMPORTERS = {
     "hist_cross_redemption": import_hist_cross_redemption, "hist_cross_invoice": import_hist_cross_invoice,
     "hist_statement": import_hist_statement, "cash_wallet": import_cash_wallet,
     "pending_products": import_pending_products,
+    "hist_wallet_topup": import_hist_wallet_topup, "hist_wallet_use": import_hist_wallet_use,
 }
