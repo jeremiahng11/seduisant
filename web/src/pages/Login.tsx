@@ -9,6 +9,7 @@ import { LangToggle, syncLang } from "../i18n";
 type Method = "sms" | "totp" | "password";
 
 export default function Login({ home }: { home?: string }) {
+  const [signout] = useState(() => { const r = sessionStorage.getItem("signout_reason"); sessionStorage.removeItem("signout_reason"); return r; });
   const { setMe } = useAuth();
   const nav = useNavigate();
   const [phone, setPhone] = useState("");
@@ -89,6 +90,7 @@ export default function Login({ home }: { home?: string }) {
       <div className="form">
         <form className="card" style={{ width: "100%", maxWidth: 420, boxSizing: "border-box", padding: 32, display: "flex", flexDirection: "column", gap: 16 }} onSubmit={submit}>
           <div style={{ alignSelf: "flex-end" }}><LangToggle /></div>
+          {signout && <div className="note warn small">{signout === "account_disabled" ? "This account has been disabled. Ask your manager or HQ." : "You were signed out by an admin. Please sign in again."}</div>}
           {home === "/staff" && <div className="staff-head">
             <img src="/logo-white.png" alt="Séduisant" style={{ height: 30 }} /><div style={{ color: "#D8B48A", fontSize: 13, marginTop: 6, letterSpacing: ".08em" }}>STAFF APP · CLOCK IN / OUT</div></div>}
           {step === "newpw" ? (

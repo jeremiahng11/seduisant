@@ -72,4 +72,23 @@ export function DeleteAccount({ userId, name, kind, onDone }: { userId: number; 
   );
 }
 
+/** Sign someone out of every phone, tablet and computer (e.g. a lost phone). */
+export function SignOutEverywhere({ userId, name }: { userId: number; name: string }) {
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const go = async () => {
+    if (!confirm(`Sign ${name} out of every phone, tablet and computer? They can sign in again with their password and authenticator.`)) return;
+    setErr(null);
+    try { await api(`/accounts/${userId}/sign-out`, { body: {} }); setMsg(`${name} has been signed out everywhere (within about 20 seconds on open screens).`); }
+    catch (e) { setErr(e); }
+  };
+  return (
+    <div className="card row" style={{ padding: 12 }}>
+      <div className="grow"><b>Signed-in devices</b><div className="small muted">{msg || "Ends every sign-in, e.g. for a lost phone. Turning the account off does this too."}</div></div>
+      {!msg && <button type="button" className="btn sm" onClick={go}>Sign out of all devices</button>}
+      <ErrorText error={err} />
+    </div>
+  );
+}
+
 export const _unused = isoDate;

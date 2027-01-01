@@ -64,9 +64,20 @@ class User(AbstractBaseUser, PermissionsMixin):
     revoked_caps = models.JSONField(default=list, blank=True, help_text="Capabilities removed from the role")
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False, help_text="Django admin site access")
+    session_version = models.PositiveIntegerField(default=0, help_text="Bumped to sign the person out everywhere")
     deleted_at = models.DateTimeField(null=True, blank=True,
                                       help_text="Deleted by an admin; kept only because past records (sales, payroll) name them")
     date_joined = models.DateTimeField(default=timezone.now)
+
+    def save(self, *args, **kwargs):
+        # disabling an account signs it out everywhere (every existing sign-in stops at its next request)
+        if self.pk and not self.is_active:
+            was = type(self).objects.filter(pk=self.pk).values_list("is_active", flat=True).first()
+            if was:
+                self.session_version = (self.session_version or 0) + 1
+                if kwargs.get("update_fields") is not None:
+                    kwargs["update_fields"] = list(set(kwargs["update_fields"]) | {"session_version"})
+        super().save(*args, **kwargs)
 
     USERNAME_FIELD = "phone"
     REQUIRED_FIELDS = ["name"]

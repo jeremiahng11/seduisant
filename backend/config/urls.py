@@ -17,6 +17,7 @@ from sales import einvoice_api as einv
 from sales import payments_api as pay
 from sales import shop_api as shop
 from core import passkeys
+from core.session_refresh import Refresh
 from catalog import stock_api
 from reports import api as reports_api
 from core import push_api
@@ -91,7 +92,7 @@ api = [
     path("me/passkeys", passkeys.my_passkeys),
     path("me/passkeys/<int:pk>", passkeys.remove_passkey),
     path("auth/password", core.change_password),
-    path("auth/refresh", TokenRefreshView.as_view()),
+    path("auth/refresh", Refresh.as_view()),
     path("me", core.me),
     path("me/language", core.my_language),
     path("me/client", people.my_profile),
@@ -141,6 +142,7 @@ api = [
     path("settings/pin-rules", pin_rules),
     path("accounts/<int:user_id>/delete", core.account_delete),
     path("accounts/<int:user_id>/resign", core.account_resign),
+    path("accounts/<int:user_id>/sign-out", core.account_sign_out),
     path("settings/trial-credit", trial_credit_settings),
     path("pins/today", core.pins_today),
     path("pins/<int:outlet_id>/reveal", core.pin_reveal),
