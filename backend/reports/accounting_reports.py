@@ -77,11 +77,32 @@ def payment_methods(c):
     return Table(cols, rows)
 
 
+def _pay_type(p):
+    """What kind of money it was, for reconciliation: card brand (Visa, Mastercard…), else Cash / DuitNow / Bank transfer…"""
+    if p.card_type:
+        return p.get_card_type_display()
+    labels = {"CASH": "Cash", "DUITNOW": "DuitNow", "BANK": "Bank transfer", "EWALLET": "E-wallet", "FPX": "FPX",
+              "CHEQUE": "Cheque", "BNPL": "Buy now pay later", "CARD": "Card", "WALLET": "Client wallet",
+              "DEPOSIT": "Deposit used", "OTHER": "Other"}
+    return labels.get(p.method, p.get_method_display())
+
+
+def _bank(p):
+    """The bank: as chosen / typed at payment, else the bank the payment type belongs to (e.g. MBB 12MTH → Maybank)."""
+    if p.bank_id and p.bank:
+        return p.bank.name
+    if p.bank_name:
+        return p.bank_name
+    pt = p.payment_type
+    return pt.bank.name if pt is not None and pt.bank_id and pt.bank else ""
+
+
 @report("invoice_listing", "Accounting & payments", "Invoice & Receipt Listing", filters="droc",
         desc="Every invoice issued in the period, with its payment (receipt) and e-Invoice.")
 def invoice_listing(c):
     qs = Invoice.objects.filter(created_at__gte=c.start, created_at__lt=c.end).filter(c.oq()) \
-        .select_related("outlet", "client__user", "einvoice").prefetch_related("payments").order_by("created_at")
+        .select_related("outlet", "client__user", "client__consultant__user", "einvoice") \
+        .prefetch_related("payments__payment_type__bank", "payments__bank").order_by("created_at")
     if c.q:
         from django.db.models import Q
         qs = qs.filter(Q(code__icontains=c.q) | Q(client__code__icontains=c.q) | Q(client__user__name__icontains=c.q))
@@ -93,13 +114,17 @@ def invoice_listing(c):
                      "channel": i.get_channel_display(), "status": i.get_status_display(), "total": i.total,
                      "paid": sum((p.amount for p in pays), Z), "paid_at": local(i.paid_at),
                      "method": ", ".join(sorted({p.label for p in pays})),
+                     "consultant": (i.client.consultant.user.name if i.client and i.client.consultant else
+                                    (i.client.legacy_consultant if i.client and getattr(i.client, "legacy_consultant", "") else "")),
+                     "pay_type": ", ".join(dict.fromkeys(_pay_type(p) for p in pays if p.method != "PACKAGE")),
+                     "bank": ", ".join(dict.fromkeys(b for b in (_bank(p) for p in pays) if b)),
                      "receipt": ", ".join(p.provider_ref for p in pays if p.provider_ref),
                      "refunded": i.refunded,
                      "einvoice": i.einvoice.get_status_display() if i.einvoice else ""})
     return Table([Col("code", "Invoice"), Col("created", "Issued", "datetime"), Col("outlet", "Outlet"), Col("client", "Client"),
-                  Col("channel", "Channel"), Col("status", "Status"), Col("total", "Total", "money"),
+                  Col("consultant", "Consultant"), Col("channel", "Channel"), Col("status", "Status"), Col("total", "Total", "money"),
                   Col("paid", "Paid", "money"), Col("paid_at", "Paid on", "datetime"), Col("method", "Method"),
-                  Col("receipt", "Payment ref"), Col("refunded", "Refunded", "money"), Col("einvoice", "e-Invoice")], rows)
+                  Col("pay_type", "Payment type"), Col("bank", "Bank"), Col("receipt", "Payment ref"), Col("refunded", "Refunded", "money"), Col("einvoice", "e-Invoice")], rows)
 
 
 @report("deposits_credit", "Accounting & payments", "Customer Deposit & Credit Balance Report", filters="roc",
