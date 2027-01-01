@@ -584,6 +584,16 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
                          "outstanding": str(c.outstanding),
                          "package_owing": str(bal.client_owing) if bal else None}, status=201)
 
+    @action(detail=True, methods=["get", "post"], permission_classes=[HasCap.of("clients.adjust_balance")])
+    def adjustments(self, request, pk=None):
+        """Manual balance adjustments (no invoice; sales, collections and commission unaffected) and their history."""
+        from people import adjustments as adj
+        c = self.get_object()
+        if request.method == "POST":
+            adj.adjust(c.pk, request.data, request.user)
+            c.refresh_from_db()
+        return Response(adj.summary(c))
+
     @action(detail=True, methods=["post"], url_path=r"packages/(?P<bal_id>\d+)/price",
             permission_classes=[HasCap.of("sales.pos")])
     def package_price(self, request, pk=None, bal_id=None):

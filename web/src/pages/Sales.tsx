@@ -5,6 +5,7 @@ import { CURRENCY, api, download, fmtDateTime, isoDate, list, rm, LOC } from "..
 import { useAuth } from "../auth";
 import { useProtected } from "../components/Layout";
 import { DeleteAccount } from "../components/AccountRemoval";
+import { BalanceAdjustments } from "../components/BalanceAdjustments";
 import { Avatar, Badge, Drawer, ErrorText, Field, matches, Modal, Page, SearchBox } from "../components/ui";
 import { EStatus, IssueEInvoice } from "./EInvoice";
 import { lineProblem, newLine, PaymentLines, toBody, usePaymentSetup, type PayLine } from "../components/payments";
@@ -1456,7 +1457,8 @@ export function Clients() {
               <span><b>{o.quantity}</b> waiting</span>
               {can("sales.pos") && <button className="btn" onClick={() => collect(o)}>Collect</button>}</div></div>
           ))}
-          <h3 className="b" style={{ fontFamily: "Inter" }}>Packages</h3>
+          <div className="row"><h3 className="b grow" style={{ fontFamily: "Inter" }}>Packages</h3>
+            {can("clients.adjust_balance") && <BalanceAdjustments clientId={sel.id} name={sel.name} />}</div>
           {pkgs.length === 0 && <div className="small muted">No packages.</div>}
           {pkgs.map((p: any) => (
             <div key={p.id} className="card"><div className="row"><b className="grow">{p.service_name}</b><span><b>{p.sessions_left}</b> of {p.sessions_total} left{p.sessions_locked > 0 && <> · <span style={{ color: "#A4452C" }}>{p.sessions_locked} locked until paid</span></>}</span>

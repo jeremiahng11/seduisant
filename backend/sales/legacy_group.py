@@ -798,14 +798,14 @@ def import_vouchers(raw, by, report):
         total += bal
     objs = list(Client.objects.filter(pk__in=updates))
     for c in objs:
-        c.legacy_voucher_balance = updates[c.pk]
-        c.wallet_balance = updates[c.pk] + c.legacy_cash_wallet
+        c.wallet_balance += updates[c.pk] - c.legacy_voucher_balance   # replaces the earlier voucher amount only,
+        c.legacy_voucher_balance = updates[c.pk]                        # keeping spending and manual adjustments
     Client.objects.bulk_update(objs, ["wallet_balance", "legacy_voucher_balance"], batch_size=BATCH)
     report["updated"] = len(objs)
     report["summary"] = {"clients_with_credit": sum(1 for v in updates.values() if v > 0), "total_balance": str(total)}
     clients.note()
-    report["notes"].append("Each listed client's wallet was set to her credit voucher balance in the old system "
-                           "(plus her cash wallet, if one was imported). Expired credit wasn't carried over.")
+    report["notes"].append("Each listed client's credit voucher balance was set to her balance in the old system; her wallet "
+                           "moved by the difference, so spending and manual adjustments are kept. Expired credit wasn't carried over.")
     p = report_period(raw)
     if p:
         report["notes"].append(f"This report covers {p[0]:%d %b} to {p[1]:%d %b %Y}: only the {len(objs)} clients in it "

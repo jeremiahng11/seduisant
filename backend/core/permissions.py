@@ -32,6 +32,8 @@ CAPS = {
     "refund.direct": "Refund without a PIN",
     "refund.with_pin": "Refund with today's outlet PIN",
     "confirmations.review": "Resolve disputed / unconfirmed treatments",
+    "clients.adjust_balance": "Manually add or adjust a client's treatment / package sessions, balance value, credit "
+                              "voucher and wallet (no invoice; doesn't affect sales or commission). HQ / admin by default",
     "clients.assign": "Assign a consultant to clients and link old-system consultant names to staff (outlet managers: their own outlet)",
     "einvoice.issue": "Send an LHDN e-Invoice for a paid sale when the client asks for one",
     "einvoice.manage": "LHDN e-Invoice: company details, weekly / monthly consolidated e-Invoice, cancelling",
@@ -61,7 +63,7 @@ CAPS = {
 
 # For the Access control page: features grouped by area, in this order.
 AREAS = [
-    ("Bookings & clients", ["bookings.all", "bookings.outlet", "bookings.own", "confirmations.review", "clients.assign"]),
+    ("Bookings & clients", ["bookings.all", "bookings.outlet", "bookings.own", "confirmations.review", "clients.assign", "clients.adjust_balance"]),
     ("Invoices & sales", ["invoices.create", "sales.pos", "refund.direct", "refund.with_pin", "pricing.approve",
                           "einvoice.issue", "einvoice.manage"]),
     ("Daily PIN", ["pins.hold", "pins.request"]),
