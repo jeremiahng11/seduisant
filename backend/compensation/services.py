@@ -272,3 +272,65 @@ def previous_month(today=None):
     today = today or timezone.localdate()
     d = today.replace(day=1) - timedelta(days=1)
     return d.year, d.month
+
+
+
+# ---------------- Manager (outlet) commission ----------------
+def outlet_sales(outlet_id, start, end):
+    """Customer payments received at the outlet in [start, end), less refunds. Deposits count when they're used on
+    the treatment invoice (not when paid), package-session 'payments' aren't money — as for personal commission."""
+    from sales.models import Payment, RefundLine
+    total = Decimal("0")
+    pays = (Payment.objects.filter(at__gte=start, at__lt=end, invoice__outlet_id=outlet_id)
+            .exclude(method=Payment.Method.PACKAGE).select_related("invoice").prefetch_related("invoice__lines__service"))
+    for p in pays:
+        lines = list(p.invoice.lines.all())
+        gross = sum((l.unit_price * l.qty for l in lines), Decimal("0"))
+        if not gross:
+            continue
+        dep = sum((l.unit_price * l.qty for l in lines if l.service_id and l.service.is_deposit), Decimal("0"))
+        total += p.amount * (gross - dep) / gross
+    for rl in RefundLine.objects.filter(refund__at__gte=start, refund__at__lt=end, line__invoice__outlet_id=outlet_id) \
+            .select_related("line__service"):
+        if not (rl.line.service_id and rl.line.service.is_deposit):
+            total -= rl.amount
+    return total
+
+
+def manager_rate(base_rate, tiers, achievement):
+    """The tier whose achievement band (from ≤ % < to) holds her outlet's achievement; above the last tier, the last
+    tier's rate; otherwise the base rate."""
+    if achievement is not None:
+        rows = sorted(((Decimal(str(t["from"])), Decimal(str(t["to"])) if t.get("to") not in (None, "") else None,
+                        Decimal(str(t["rate"]))) for t in (tiers or [])), key=lambda x: x[0])
+        for lo, hi, r in rows:
+            if achievement >= lo and (hi is None or achievement < hi):
+                return r
+        if rows and achievement >= rows[-1][0]:
+            return rows[-1][2]
+    return Decimal(str(base_rate))
+
+
+def compute_manager_statement(staff, year, month, save=True):
+    from compensation.models import ManagerCommission, ManagerCommissionStatement
+    mc = ManagerCommission.objects.filter(staff=staff, active=True).select_related("outlet").first()
+    if mc is None:
+        return None
+    start, end = _month_window(year, month)
+    o_sales = outlet_sales(mc.outlet_id, start, end)
+    personal = Decimal("0")
+    if mc.kind == "B":
+        personal = sum((amt for _sid, line, amt, _w in credited_amounts(start, end, [staff.pk])
+                        if line.invoice.outlet_id == mc.outlet_id), Decimal("0"))
+    base = max(o_sales - personal, Decimal("0")) if mc.kind == "B" else o_sales
+    ach = (money(o_sales * 100 / mc.target) if mc.target else None)
+    rate = manager_rate(mc.rate, mc.tiers, ach)
+    data = dict(outlet=mc.outlet, kind=mc.kind, outlet_sales=money(o_sales), personal_sales=money(personal),
+                base=money(base), target=mc.target, achievement=ach, rate=rate, commission=money(base * rate / 100))
+    if not save:
+        return data
+    st = ManagerCommissionStatement.objects.filter(staff=staff, year=year, month=month).first()
+    if st is not None and st.status == ManagerCommissionStatement.Status.APPROVED:
+        return st
+    st, _ = ManagerCommissionStatement.objects.update_or_create(staff=staff, year=year, month=month, defaults=data)
+    return st

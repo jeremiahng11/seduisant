@@ -41,6 +41,7 @@ export function Commission() {
           <span className="small muted">Example: target RM15,000, sales RM22,500 → Rate A 15,000 × 5% = RM750; Rate B 7,500 × 1.8% = RM135; total RM885. Service points count only for treatments confirmed by both beautician and client.</span></div>
       </div>
       <CommissionPlans staff={staff} />
+      <ManagerCommissions staff={staff} />
       <div className="grid g2">
         <div className="card flush"><div className="card-head"><h3>Item rates (individual → group → standard)</h3><span className="small muted">Only used for staff with no active sales-target plan</span></div>
           <table className="t"><thead><tr><th>Applies to</th><th>Item</th><th className="num">Rate</th><th></th></tr></thead>
@@ -178,6 +179,90 @@ function CommissionPlans({ staff }: { staff: any[] }) {
       </div>
       {edit && <PlanForm plan={edit} onClose={(saved) => { setEdit(null); setAddFor(""); if (saved) qc.invalidateQueries({ queryKey: ["plans"] }); }} />}
     </div>
+  );
+}
+
+function ManagerCommissions({ staff }: { staff: any[] }) {
+  const qc = useQueryClient();
+  const { can } = useAuth();
+  const { data: rows = [] } = useQuery({ queryKey: ["mgr-comm"], queryFn: () => list("/commission/managers?limit=500") });
+  const { data: outlets = [] } = useQuery({ queryKey: ["outlets"], queryFn: () => list("/outlets") });
+  const [edit, setEdit] = useState<any>(null);
+  const [addFor, setAddFor] = useState("");
+  const [pv, setPv] = useState<any>(null);
+  const tierText = (m: any) => (m.tiers || []).map((t: any) => `${Number(t.from)}%${t.to ? `–<${Number(t.to)}%` : "+"}: ${Number(t.rate)}%`).join(" · ") || "—";
+  const preview = async (m: any) => setPv({ name: m.staff_name, ...(await api(`/commission/managers/${m.id}/preview`)) });
+  return (
+    <div className="card flush" style={{ marginBottom: 16 }}>
+      <div className="card-head"><h3>Manager commission (outlet sales)</h3><span className="small muted">Separate from her personal commission and service points</span></div>
+      <div className="small muted" style={{ padding: "0 16px 8px" }}><b>Type A</b>: Total outlet sales × rate · <b>Type B</b>: (Total outlet sales − her personal sales) × rate.
+        Sales = customer payments received at the outlet in the month, less refunds. The rate comes from the tier her outlet's achievement (% of the outlet target) falls in; with no tiers, the commission rate.</div>
+      <table className="t"><thead><tr><th>Manager</th><th>Type</th><th>Outlet</th><th className="num">Outlet target</th><th className="num">Commission rate</th><th>Achievement tiers</th><th /></tr></thead>
+        <tbody>{rows.length === 0 && <tr><td colSpan={7} className="muted small">No managers set up yet.</td></tr>}
+          {rows.map((m: any) => <tr key={m.id} style={{ opacity: m.active ? 1 : 0.5 }}><td>{m.staff_name}{!m.active && " · off"}</td><td><Badge tone={m.kind === "A" ? "plum" : "bronze"}>Type {m.kind}</Badge></td><td>{m.outlet_name}</td>
+            <td className="num">{m.target ? rm(m.target) : "—"}</td><td className="num">{Number(m.rate)}%</td><td className="small">{tierText(m)}</td>
+            <td className="num row" style={{ gap: 4, justifyContent: "flex-end" }}>{can("payroll.view") && <button className="btn sm" onClick={() => preview(m)}>This month</button>}
+              <button className="btn sm" onClick={() => setEdit({ ...m, target: m.target || "" })}>Edit</button></td></tr>)}</tbody></table>
+      <div className="row wrap" style={{ padding: 12, borderTop: "1px solid var(--line)", gap: 8 }}>
+        <select className="input" style={{ width: 220 }} value={addFor} onChange={(e) => setAddFor(e.target.value)}>
+          <option value="">Add a manager…</option>
+          {staff.filter((s: any) => !rows.some((m: any) => m.staff === s.id)).map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
+        <button className="btn" disabled={!addFor} onClick={() => setEdit({ staff: Number(addFor), active: true, kind: "A", outlet: outlets[0]?.id || "", target: "", rate: "0",
+          tiers: [{ from: "0", to: "80", rate: "0" }, { from: "80", to: "100", rate: "0.5" }, { from: "100", to: "", rate: "1" }] })}>Set up</button>
+      </div>
+      {pv && <Modal title={`${pv.name} · ${pv.month}/${pv.year} so far`} onClose={() => setPv(null)}>
+        {pv.commission === undefined ? <div className="muted">Her manager commission is switched off.</div> : <table className="t small"><tbody>
+          <tr><td>Outlet</td><td className="num">{pv.outlet} (Type {pv.kind})</td></tr>
+          <tr><td>Outlet sales (payments received)</td><td className="num">{rm(pv.outlet_sales)}</td></tr>
+          {pv.kind === "B" && <tr><td>Less her personal sales</td><td className="num">−{rm(pv.personal_sales)}</td></tr>}
+          <tr><td>Commissionable sales</td><td className="num">{rm(pv.base)}</td></tr>
+          <tr><td>Achievement</td><td className="num">{pv.achievement ? `${Number(pv.achievement)}% of ${rm(pv.target)}` : "no target"}</td></tr>
+          <tr><td>Rate</td><td className="num">{Number(pv.rate)}%</td></tr>
+          <tr><td><b>Manager commission</b></td><td className="num b">{rm(pv.commission)}</td></tr></tbody></table>}
+      </Modal>}
+      {edit && <ManagerForm m={edit} outlets={outlets} onClose={(saved) => { setEdit(null); setAddFor(""); if (saved) qc.invalidateQueries({ queryKey: ["mgr-comm"] }); }} />}
+    </div>
+  );
+}
+
+function ManagerForm({ m: init, outlets, onClose }: { m: any; outlets: any[]; onClose: (saved: boolean) => void }) {
+  const [m, setM] = useState<any>({ ...init, tiers: (init.tiers || []).map((t: any) => ({ ...t })) });
+  const [err, setErr] = useState<any>(null);
+  const setTier = (i: number, k: string, v: string) => setM({ ...m, tiers: m.tiers.map((t: any, j: number) => (j === i ? { ...t, [k]: v } : t)) });
+  const save = async () => {
+    setErr(null);
+    const body = { staff: m.staff, active: m.active, kind: m.kind, outlet: m.outlet, target: m.target || null, rate: m.rate || "0",
+      tiers: m.tiers.filter((t: any) => t.from !== "" && t.rate !== "") };
+    try {
+      if (m.id) await api(`/commission/managers/${m.id}`, { method: "PATCH", body }); else await api("/commission/managers", { body });
+      onClose(true);
+    } catch (e) { setErr(e); }
+  };
+  const remove = async () => { if (confirm("Remove her manager commission?")) { try { await api(`/commission/managers/${m.id}`, { method: "DELETE" }); onClose(true); } catch (e) { setErr(e); } } };
+  return (
+    <Modal title={`Manager commission${m.staff_name ? ` · ${m.staff_name}` : ""}`} onClose={() => onClose(false)}>
+      <label className="row small"><input type="checkbox" checked={!!m.active} onChange={(e) => setM({ ...m, active: e.target.checked })} /> On</label>
+      <div className="grid g2">
+        <Field label="Calculation type"><select className="input" value={m.kind} onChange={(e) => setM({ ...m, kind: e.target.value })}>
+          <option value="A">Type A – all outlet sales</option><option value="B">Type B – minus her own sales</option></select></Field>
+        <Field label="Assigned outlet"><select className="input" value={m.outlet} onChange={(e) => setM({ ...m, outlet: Number(e.target.value) })}>
+          <option value="">Choose…</option>{outlets.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>
+        <Field label="Outlet sales target (RM / month)"><input className="input" value={m.target} onChange={(e) => setM({ ...m, target: e.target.value })} /></Field>
+        <Field label="Commission rate % (when no tier applies)"><input className="input" value={m.rate} onChange={(e) => setM({ ...m, rate: e.target.value })} /></Field>
+      </div>
+      <b className="small">Sales achievement tiers</b>
+      <div className="small muted">Achievement = outlet sales ÷ outlet target. The tier it falls in sets the rate; above the last tier, the last tier's rate applies. Leave empty to always use the commission rate.</div>
+      <table className="t small"><thead><tr><th>From (% of target)</th><th>Below (%)</th><th>Rate %</th><th /></tr></thead>
+        <tbody>{m.tiers.map((t: any, i: number) => <tr key={i}>
+          <td><input className="input" value={t.from} onChange={(e) => setTier(i, "from", e.target.value)} /></td>
+          <td><input className="input" value={t.to} placeholder="no limit" onChange={(e) => setTier(i, "to", e.target.value)} /></td>
+          <td><input className="input" value={t.rate} onChange={(e) => setTier(i, "rate", e.target.value)} /></td>
+          <td><button className="btn sm" onClick={() => setM({ ...m, tiers: m.tiers.filter((_: any, j: number) => j !== i) })}>×</button></td></tr>)}</tbody></table>
+      <button className="btn sm" onClick={() => setM({ ...m, tiers: [...m.tiers, { from: "", to: "", rate: "" }] })}>Add tier</button>
+      <ErrorText error={err} />
+      <div className="row" style={{ gap: 8 }}><button className="btn p" onClick={save}>Save</button>
+        {m.id && <button className="btn ghost" onClick={remove}>Remove</button>}</div>
+    </Modal>
   );
 }
 

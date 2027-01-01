@@ -203,3 +203,40 @@ def test_plan_calculator_endpoint(api, hq):
     std = api(hq).get("/api/commission/plans").data
     rows = std["results"] if isinstance(std, dict) else std
     assert any(p["staff"] is None and p["rate_achieved"] == "5.00" for p in rows)
+
+
+@pytest.mark.django_db
+def test_manager_commission_type_a_and_b(api, hq, owner, wendy, cindy, jb, svc, tess, manager):
+    """Outlet commission: Type A on all outlet payments; Type B leaves out her own sales. Rate from achievement tiers.
+    Kept apart from her personal commission and on her payslip as its own line."""
+    from compensation.models import ManagerCommission, ManagerCommissionStatement
+    from compensation.services import compute_manager_statement
+    from sales import services as sales
+    from sales.models import Payment
+    when = datetime(2026, 9, 10, 12, tzinfo=timezone.get_current_timezone())
+    for who, qty in ((wendy, 12), (cindy, 8)):
+        inv = sales.create_invoice(outlet=jb, client=tess.client, channel="POS", by=manager, lines=[
+            {"item_type": "SERVICE", "item_id": svc["BC-003"].pk, "qty": qty, "unit_price": "500",
+             "credits": [{"staff_id": who.staff_profile.pk, "share": 100}]}])
+        sales.mark_paid(inv, "CARD", inv.total)
+        Payment.objects.filter(invoice=inv).update(at=when)
+    sp = wendy.staff_profile
+    tiers = [{"from": "0", "to": "100", "rate": "0.5"}, {"from": "100", "to": "", "rate": "1"}]
+    r = api(hq).post("/api/commission/managers", {"staff": sp.pk, "kind": "B", "outlet": jb.pk, "target": "8000",
+                                                 "rate": "0", "tiers": tiers}, format="json")
+    assert r.status_code == 201, r.data
+    st = compute_manager_statement(sp, 2026, 9)
+    assert st.outlet_sales == D("10000.00") and st.personal_sales == D("6000.00") and st.base == D("4000.00")
+    assert st.achievement == D("125.00") and st.rate == D("1") and st.commission == D("40.00")
+    ManagerCommission.objects.filter(staff=sp).update(kind="A", target=D("20000"))
+    st = compute_manager_statement(sp, 2026, 9)
+    assert st.base == D("10000.00") and st.achievement == D("50.00") and st.commission == D("50.00")
+    # no tiers → the base rate
+    ManagerCommission.objects.filter(staff=sp).update(tiers=[], rate=D("2"))
+    assert compute_manager_statement(sp, 2026, 9).commission == D("200.00")
+    # personal commission is untouched by it
+    assert compute_statement(sp, 2026, 9).monthly_sales == D("6000.00")
+    assert ManagerCommissionStatement.objects.filter(staff=sp).count() == 1
+    assert api(hq).get(f"/api/commission/managers/{r.data['id']}/preview").status_code == 403   # amounts: payroll only
+    pv = api(owner).get(f"/api/commission/managers/{r.data['id']}/preview?year=2026&month=9").data
+    assert pv["commission"] == "200.00" and pv["outlet"] == jb.name
