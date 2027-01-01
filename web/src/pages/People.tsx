@@ -80,6 +80,16 @@ export function Roster() {
       alert(`${r.created} shift${r.created === 1 ? "" : "s"} copied from last week. Days already filled and leave were kept.`);
     } catch (e) { setErr(e); }
   };
+  const repeatWeek = async () => {
+    const m = monday(anchor);
+    if (!confirm("Repeat this week every week?\n\nEach person's shifts this week (Mon–Sun) become her usual week. The roster is then kept filled 4 weeks ahead automatically, every night. Days you change by hand (OFF, leave, a different shift) stay as you set them. To stop a day repeating, set it OFF.")) return;
+    setErr(null);
+    try {
+      const r: any = await api("/shifts/repeat-week", { body: { outlet: Number(outlet), from: isoDate(m) } });
+      qc.invalidateQueries({ queryKey: ["shifts"] }); qc.invalidateQueries({ queryKey: ["work-hours"] });
+      alert(`Done: ${r.staff} staff now repeat this week${r.weeks ? `, filled ${r.weeks} weeks ahead and kept up to date every night` : ""}.`);
+    } catch (e) { setErr(e); }
+  };
   const tmpl = () => download(`/shifts/template?outlet=${outlet}&from=${isoDate(range[0])}&to=${isoDate(range[1])}`,
     `Roster_${outlets.find((o: any) => String(o.id) === outlet)?.code || outlet}_${isoDate(range[0])}.csv`).catch(setErr);
   const title = view === "day" ? range[0].toLocaleDateString(LOC, { weekday: "long", day: "numeric", month: "long", year: "numeric" })
@@ -109,6 +119,7 @@ export function Roster() {
           <button className="btn" onClick={() => setUpload(true)}><Upload size={15} />Upload roster</button>
           <button className="btn" onClick={() => setHoursOpen(true)}>Working hours</button></>}
         {canEdit && view === "week" && <button className="btn" onClick={copyLast}>Copy last week</button>}
+        {canEdit && view === "week" && <button className="btn" onClick={repeatWeek}>Repeat this week every week</button>}
         <SelectOutlet value={outlet} onChange={setOutlet} /></>}>
       <ErrorText error={err} />
       <div className="card flush">
@@ -210,7 +221,7 @@ function WorkHours({ outlet, outletCode, from, to, onClose }: { outlet: string; 
   return (
     <Modal title="Working hours" onClose={onClose} wide>
       <div className="col">
-        <p className="small muted">Each person's usual clock-in and clock-out time for each day, e.g. <code>10:00-19:00</code>, <code>OFF</code> for her usual day off, or empty if it varies. <b>Fill roster</b> puts these hours on the roster for the days you're viewing, where nothing is planned yet. Clock-in and lateness follow the roster.</p>
+        <p className="small muted">Each person's usual clock-in and clock-out time for each day, e.g. <code>10:00-19:00</code>, <code>OFF</code> for her usual day off, or empty if it varies. Saved hours <b>repeat automatically</b>: the roster is kept filled 4 weeks ahead, every night, where nothing is planned yet. Days changed by hand (OFF, leave, another shift) are kept; to stop a day repeating, set it OFF. <b>Fill roster</b> does it now for the days you're viewing. Clock-in and lateness follow the roster.</p>
         {!data ? <div className="small muted">Loading…</div> : !data.staff.length ? <div className="note small">No staff at this outlet.</div> :
         <div style={{ maxHeight: 420, overflow: "auto" }}><table className="t small"><thead><tr><th>Staff</th>{WD_LABEL.map((d) => <th key={d}>{d}</th>)}<th /></tr></thead><tbody>
           {data.staff.map((p: any) => <tr key={p.id}>

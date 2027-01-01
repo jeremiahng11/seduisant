@@ -81,6 +81,8 @@ class Shift(models.Model):
     leave_request = models.ForeignKey("workforce.LeaveRequest", null=True, blank=True, on_delete=models.SET_NULL,
                                       related_name="roster_days", help_text="Leave shown on this day")
     half = models.CharField(max_length=2, blank=True, help_text="Half-day leave: AM or PM")
+    auto = models.BooleanField(default=False, help_text="Filled in from her usual working hours (repeats weekly); "
+                                                        "a manager's change makes it a fixed day")
 
     class Meta:
         unique_together = ("staff", "date")

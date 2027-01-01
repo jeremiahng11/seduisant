@@ -65,3 +65,9 @@ def prune_api_log():
 def deactivate_leavers():
     from core.user_delete import deactivate_leavers as run
     return run()
+
+
+@shared_task
+def auto_fill_roster():
+    from people.work_hours import auto_fill_all
+    return auto_fill_all()

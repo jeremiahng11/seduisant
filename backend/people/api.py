@@ -745,7 +745,7 @@ class ShiftViewSet(viewsets.ModelViewSet):
     def perform_update(self, ser):
         self._check(ser.validated_data.get("outlet", ser.instance.outlet))
         before = ShiftSerializer(ser.instance).data
-        s = ser.save()
+        s = ser.save(auto=False)                 # changed by hand: this day no longer follows her usual hours
         transaction.on_commit(bump_availability)
         audit.log("roster.change", outlet=s.outlet_id, entity="Shift", entity_id=s.pk, before=before, after=ser.data)
 
@@ -801,6 +801,15 @@ class ShiftViewSet(viewsets.ModelViewSet):
             raise BusinessError("no_file", "Choose the working-hours file.")
         dry = str(request.data.get("dry_run", "1")).lower() not in ("0", "false", "no")
         return Response(W.upload(f.read(), outlet, request.user, dry))
+
+    @action(detail=False, methods=["post"], url_path="repeat-week")
+    def repeat_week(self, request):
+        """Make the week being viewed (Mon–Sun) everyone's usual week: it then repeats every week, automatically."""
+        from datetime import date as _d
+        from people import work_hours as W
+        outlet = Outlet.objects.get(pk=request.data["outlet"])
+        self._check(outlet)
+        return Response(W.repeat_week(outlet, _d.fromisoformat(request.data["from"]), request.user))
 
     @action(detail=False, methods=["post"], url_path="fill-from-hours")
     def fill_from_hours(self, request):
@@ -1071,7 +1080,7 @@ def _apply_roster(raw, outlet, by, report):
             if cur and cur.outlet_id != outlet.pk:
                 report["notes"].append(f"{sp.user.name} {day:%d %b}: was rostered at another outlet; moved to {outlet.code}.")
             sh, made = Shift.objects.update_or_create(staff=sp, date=day, defaults=dict(
-                outlet=outlet, kind=kind, start=start, end=end, published=True))
+                outlet=outlet, kind=kind, start=start, end=end, published=True, auto=False))
             audit.log("roster.set" if made else "roster.change", actor=by, outlet=outlet, entity="Shift", entity_id=sh.pk,
                       before=before, after=ShiftSerializer(sh).data | {"via": "roster upload"})
             report["created" if made else "changed"] += 1

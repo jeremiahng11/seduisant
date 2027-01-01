@@ -77,6 +77,7 @@ def save(outlet, items, by):
                 sp.save(update_fields=["work_hours"])
                 audit.log("staff.work_hours", actor=by, outlet=outlet, entity="StaffProfile", entity_id=sp.pk,
                           before={"name": sp.user.name, "hours": before}, after={"hours": new})
+                refill_staff(sp, by)
                 changed += 1
     return changed
 
@@ -134,7 +135,68 @@ def upload(raw, outlet, by, dry=True):
     return report
 
 
-def fill_roster(outlet, start, end, by):
+def _weeks():
+    from core import conf
+    try:
+        return max(0, min(int(conf.get("ROSTER_AUTO_WEEKS") or 0), 8))
+    except (TypeError, ValueError):
+        return 0
+
+
+def refill_staff(sp, by):
+    """Her usual hours changed: days that were filled in automatically (and not changed by hand) follow the new hours."""
+    from people.models import Shift
+    weeks = _weeks()
+    if not weeks or not sp.user.outlet_id:
+        return
+    today = date.today()
+    Shift.objects.filter(staff=sp, date__gt=today, auto=True, kind__in=[Shift.Kind.WORK, Shift.Kind.OFF]).delete()
+    fill_roster(sp.user.outlet, today + timedelta(days=1), today + timedelta(days=weeks * 7), by, only=sp)
+
+
+def repeat_week(outlet, monday, by):
+    """The week being viewed becomes each person's usual week (her own shifts that week, Mon–Sun). Days she's on
+    leave or has nothing planned keep her previous usual hours."""
+    from people.models import Shift
+    monday = monday - timedelta(days=monday.weekday())
+    items, names = [], []
+    for sp in staff_for(outlet):
+        if sp.user.outlet_id != outlet.pk:
+            continue
+        hours = dict(sp.work_hours or {})
+        got = False
+        for sh in Shift.objects.filter(staff=sp, date__gte=monday, date__lte=monday + timedelta(days=6)):
+            d = DAYS[sh.date.weekday()]
+            if sh.kind == Shift.Kind.OFF:
+                hours[d], got = "OFF", True
+            elif sh.kind in (Shift.Kind.WORK, Shift.Kind.STAND_IN) and sh.start and sh.end:
+                hours[d], got = f"{sh.start:%H:%M}-{sh.end:%H:%M}", True
+        if got:
+            items.append({"id": sp.pk, "hours": hours})
+            names.append(sp.user.name)
+    changed = save(outlet, items, by) if items else 0
+    weeks = _weeks()
+    made = fill_roster(outlet, date.today() + timedelta(days=1), date.today() + timedelta(days=weeks * 7), by)["created"] \
+        if weeks else 0
+    audit.log("roster.repeat_week", actor=by, outlet=outlet, entity="Shift",
+              after={"week_of": monday, "staff": names, "changed": changed, "added": made})
+    return {"staff": len(items), "changed": changed, "weeks": weeks}
+
+
+def auto_fill_all():
+    """Nightly: keep every outlet's roster filled ROSTER_AUTO_WEEKS ahead from each person's usual hours."""
+    from core.models import Outlet
+    weeks = _weeks()
+    if not weeks:
+        return 0
+    today = date.today()
+    n = 0
+    for o in Outlet.objects.filter(is_active=True):
+        n += fill_roster(o, today, today + timedelta(days=weeks * 7), None)["created"]
+    return n
+
+
+def fill_roster(outlet, start, end, by, only=None):
     """Put each staff member's usual hours on the roster for these days, where nothing is planned yet (shifts and
     leave already there are kept). Only at her main outlet."""
     from people.api import ShiftSerializer
@@ -144,7 +206,7 @@ def fill_roster(outlet, start, end, by):
     made, skipped, no_hours = 0, 0, []
     with transaction.atomic():
         for sp in staff_for(outlet):
-            if sp.user.outlet_id != outlet.pk:
+            if sp.user.outlet_id != outlet.pk or (only is not None and sp.pk != only.pk):
                 continue
             h = sp.work_hours or {}
             if not h:
@@ -152,7 +214,8 @@ def fill_roster(outlet, start, end, by):
                 continue
             have = set(Shift.objects.filter(staff=sp, date__gte=start, date__lte=end).values_list("date", flat=True))
             d = start
-            while d <= end:
+            stop = min(end, sp.last_day) if sp.last_day else end      # nothing after her last working day
+            while d <= stop:
                 cell = h.get(DAYS[d.weekday()])
                 if cell and d not in have:
                     if cell == "OFF":
@@ -161,15 +224,17 @@ def fill_roster(outlet, start, end, by):
                         a, b = parse(cell)
                         kw = dict(kind=Shift.Kind.WORK, start=datetime.strptime(a, "%H:%M").time(),
                                   end=datetime.strptime(b, "%H:%M").time())
-                    sh = Shift.objects.create(staff=sp, outlet=outlet, date=d, published=True, **kw)
-                    audit.log("roster.set", actor=by, outlet=outlet, entity="Shift", entity_id=sh.pk,
-                              after=ShiftSerializer(sh).data | {"via": "working hours"})
+                    sh = Shift.objects.create(staff=sp, outlet=outlet, date=d, published=True, auto=True, **kw)
+                    if by is not None:        # the nightly job logs one summary line instead
+                        audit.log("roster.set", actor=by, outlet=outlet, entity="Shift", entity_id=sh.pk,
+                                  after=ShiftSerializer(sh).data | {"via": "working hours"})
                     made += 1
                 elif cell:
                     skipped += 1
                 d += timedelta(days=1)
-        audit.log("roster.fill_from_hours", actor=by, outlet=outlet, entity="Shift",
-                  after={"from": start, "to": end, "created": made, "kept": skipped})
+        if made or by is not None:
+            audit.log("roster.fill_from_hours", actor=by, outlet=outlet, entity="Shift",
+                      after={"from": start, "to": end, "created": made, "kept": skipped})
     from bookings.services import bump_availability
     transaction.on_commit(bump_availability)
     return {"created": made, "kept": skipped, "no_hours": no_hours}
