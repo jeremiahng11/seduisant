@@ -1,4 +1,4 @@
-"""Pay at the outlet: no online payment, staff mark invoices paid, instalments for packages only."""
+"""Pay at the outlet: no online payment, staff mark invoices paid, instalments for any invoice with a client."""
 from decimal import Decimal as D
 
 import pytest
@@ -45,12 +45,39 @@ def test_package_instalments(outlet_pay, api, cindy, frontdesk, tess, jb):
     assert PackageBalance.objects.filter(invoice_line_id=inv["lines"][0]["id"], note="").count() == 1
 
 
-def test_no_instalments_for_products(outlet_pay, api, frontdesk, jb):
+def test_no_instalments_for_walk_ins(outlet_pay, api, frontdesk, jb):
     p = Product.objects.filter(is_active=True, outlets=jb).first()
     inv = api(frontdesk).post("/api/invoices", {"outlet": jb.pk, "lines": [{"item_type": "PRODUCT", "item_id": p.pk, "qty": 2}]},
                               format="json").data
+    assert not inv["instalments_allowed"]
     r = api(frontdesk).post(f"/api/invoices/{inv['id']}/pay", {"method": "CASH", "amount": "1"}, format="json")
-    assert r.status_code == 400 and "packages only" in r.data["detail"]
+    assert r.status_code == 400 and "instalments" in r.data["detail"]
+
+
+def test_instalments_for_treatments_and_products(outlet_pay, api, frontdesk, jb, tess, svc):
+    """Any mix (treatments, products, packages) can be paid in instalments; 5 × a treatment unlocks sessions as she
+    pays; products leave stock when it is fully paid."""
+    from catalog.models import Stock
+    p = Product.objects.filter(is_active=True, outlets=jb).first()
+    s = svc["FC-024"]
+    inv = api(frontdesk).post("/api/invoices", {"outlet": jb.pk, "client": tess.client.pk, "lines": [
+        {"item_type": "SERVICE", "item_id": s.pk, "qty": 4}, {"item_type": "PRODUCT", "item_id": p.pk, "qty": 1}]},
+        format="json").data
+    assert inv["instalments_allowed"]
+    total = D(inv["total"])
+    half = (total / 2).quantize(D("0.01"))
+    r = api(frontdesk).post(f"/api/invoices/{inv['id']}/pay", {"method": "CASH", "amount": str(half)}, format="json")
+    assert r.status_code == 200 and r.data["status"] != "PAID", r.data
+    bal = PackageBalance.objects.get(invoice_line__invoice_id=inv["id"], service=s)
+    assert bal.sessions_left + bal.sessions_locked == 4 and bal.sessions_left >= 1 and bal.sessions_locked >= 1
+    before = Stock.objects.filter(product=p, outlet=jb).values_list("quantity", flat=True).first()
+    r = api(frontdesk).post(f"/api/invoices/{inv['id']}/pay", {"method": "CASH", "amount": str(total - half)}, format="json")
+    assert r.data["status"] == "PAID"
+    bal.refresh_from_db()
+    assert (bal.sessions_left, bal.sessions_locked) == (4, 0)
+    after = Stock.objects.filter(product=p, outlet=jb).values_list("quantity", flat=True).first()
+    if before is not None:
+        assert after == before - 1
 
 
 def test_refund_status(api, hq, frontdesk, jb):

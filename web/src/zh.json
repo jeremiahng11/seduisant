@@ -1,4 +1,5 @@
 {
+" (instalments OK)": "（可分期付款）",
 " in her app": "（在她的应用中）",
 " · paid with the Deposit item, used on her next invoice": " · 以订金项目支付，下次开发票时使用",
 "\"? Its members go back to the standard rate.": "”？其成员会恢复为标准比率。",
@@ -11,8 +12,10 @@
 "'s app. She'll get a notification and can view, download and pay it under Me → Invoices.": "的应用程序。她会收到通知，并可在“我的 → 发票”中查看、下载和付款。",
 "(7 days after the period ends). Sending weekly is fine; the month then only picks up what's left.": "（期间结束后 7 天）。每周发送也可以；月度文件只会包含剩下的部分。",
 "(Monday–Sunday, kept within the month)": "（周一至周日，限于本月内）",
+"(choose the client on the invoice to pay in instalments)": "（请在发票上选择客户以便分期付款）",
 "(client) also used this number; she keeps it as a contact number.": "（客户）也使用此号码；她会保留它作为联系号码。",
 "(instalments OK for packages)": "（配套可分期付款）",
+"(instalments OK)": "（可分期付款）",
 "(instalments are for packages only)": "（分期付款仅限配套）",
 "(it lists every staff member with today's numbers). 2. Fill in the days per leave type; leave a cell blank to keep it. 3. Upload it here and check the changes before saving.": "（列出所有员工及今天的数字）。2. 按假期类型填写天数；留空则保持不变。3. 在此上传，并在保存前检查更改。",
 "(may include other items)": "（可能包含其他项目）",
