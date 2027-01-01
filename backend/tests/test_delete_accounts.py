@@ -33,6 +33,11 @@ def test_blocked_while_open_then_closed_with_history(api, frontdesk, hq, jb, svc
     r = api(hq).post(f"/api/accounts/{c.user_id}/delete", {}, format="json")
     assert r.status_code == 400 and r.data["code"] == "cannot_delete"
     api(frontdesk).post(f"/api/invoices/{inv['id']}/pay", {"method": "CASH", "amount": inv["total"]}, format="json")
+    # the treatment she bought (no booking yet) waits in her balance: still blocked until it's used
+    chk = api(hq).get(f"/api/accounts/{c.user_id}/delete").data
+    assert any("treatment session" in b for b in chk["blockers"]), chk
+    from people.models import PackageBalance
+    PackageBalance.objects.filter(client=c).update(sessions_left=0)
     r = api(hq).post(f"/api/accounts/{c.user_id}/delete", {}, format="json")
     assert r.status_code == 200 and r.data["result"] == "closed", r.data
     u = User.objects.get(pk=c.user_id)

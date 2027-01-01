@@ -201,7 +201,7 @@ def _invoice_services(inv, by, sessions=None):
     out = []
     for l in lines:
         if l.item_type == InvoiceLine.ItemType.SERVICE:
-            if l.qty > 1 and l.pk in balances:
+            if l.pk in balances:        # bought several times, or bought once earlier and now booked
                 bal = balances[l.pk]
                 n = min(want.get(l.service_id, 1), l.qty)
                 if bal.sessions_left < n:
