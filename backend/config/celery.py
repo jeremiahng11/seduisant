@@ -14,6 +14,7 @@ app.conf.beat_schedule = {
     "einvoice-refresh": {"task": "sales.tasks.refresh_einvoices", "schedule": crontab(minute="*/10")},
     "rotate-pins": {"task": "core.tasks.rotate_daily_pins", "schedule": crontab(hour=0, minute=0)},
     "deactivate-leavers": {"task": "core.tasks.deactivate_leavers", "schedule": crontab(hour=0, minute=5)},
+    "auto-fill-roster": {"task": "core.tasks.auto_fill_roster", "schedule": crontab(hour=0, minute=20)},
     "release-unpaid": {"task": "bookings.tasks.release_unpaid", "schedule": 60.0},
     "payment-reminders": {"task": "bookings.tasks.payment_reminders", "schedule": crontab(minute="*/15")},
     "staff-upcoming": {"task": "bookings.tasks.remind_staff_upcoming", "schedule": crontab(minute="*/5")},
