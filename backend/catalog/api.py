@@ -209,12 +209,20 @@ class PublicPackageSerializer(serializers.ModelSerializer):
 
 
 class PublicProductSerializer(serializers.ModelSerializer):
+    """Clients see products to browse; prices (and combo offers) only when APP_PRODUCT_PRICES is on."""
     images = serializers.SerializerMethodField()
     combos = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
         fields = ["id", "name", "brand", "normal_price", "outlets", "images", "combos"]
+
+    def get_fields(self):
+        f = super().get_fields()
+        if not conf.get("APP_PRODUCT_PRICES"):
+            f.pop("normal_price", None)
+            f.pop("combos", None)
+        return f
 
     def get_images(self, p):
         return _images(p)
@@ -711,6 +719,8 @@ class ProductSetViewSet(viewsets.ModelViewSet):
 def app_sets(request):
     """Set promos shown in the client app at ?outlet=."""
     from catalog.models import ProductSet
+    if not (request.user.is_authenticated and request.user.is_internal) and not conf.get("APP_PRODUCT_PRICES"):
+        return Response([])                      # set offers are prices: hidden while the app shows no prices
     out = int(request.query_params["outlet"]) if request.query_params.get("outlet") else None
     qs = ProductSet.objects.filter(show_in_app=True).prefetch_related("items__product__images", "outlets")
     rows = [s for s in qs if s.is_live(out)]

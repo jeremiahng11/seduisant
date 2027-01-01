@@ -34,6 +34,8 @@ def shop_checkout(request):
     lines = []
     for it in items:
         kind = str(it.get("item_type", "")).upper()
+        if kind in ("SET", "PRODUCT") and not conf.get("APP_PRODUCT_PRICES"):
+            raise BusinessError("shop_closed", "Products are bought at the outlet. Please ask our staff on your next visit.")
         if kind == "SET":      # a set promo shown in the app; checked in create_invoice
             try:
                 qty = int(it.get("qty") or 1)

@@ -78,11 +78,12 @@ const SYMBOLS: Record<string, string> = { MYR: "RM", SGD: "S$" };
 export const LOC = (() => { try { return localStorage.getItem("lang") === "zh" ? "zh-CN" : "en-MY"; } catch { return "en-MY"; } })();
 export const CURRENCY = { code: "MYR", symbol: "RM", locale: "en-MY" };
 /** online = clients can pay in the app; otherwise everything is paid at the outlet. */
-export const PAYMENTS = { online: false };
+export const PAYMENTS = { online: false, shopPrices: false };
 export const loadConfig = () =>
   fetch(BASE + "/config").then((r) => r.json()).then((c) => {
     if (c?.code) Object.assign(CURRENCY, { code: c.code, symbol: c.symbol, locale: c.locale });
     PAYMENTS.online = !!c?.online_payments;
+    PAYMENTS.shopPrices = !!c?.shop_prices;
   }).catch(() => {});
 
 /** Format money. Pass the record's own currency (e.g. invoice.currency) when it has one. */

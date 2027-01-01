@@ -1042,7 +1042,8 @@ def config(request):
     c = currency.info()
     from core import conf
     return Response({**c, "currencies": list(currency.CURRENCIES.values()), "timezone": settings.TIME_ZONE,
-                     "online_payments": bool(conf.get("ONLINE_PAYMENTS"))})
+                     "online_payments": bool(conf.get("ONLINE_PAYMENTS")),
+                     "shop_prices": bool(conf.get("APP_PRODUCT_PRICES"))})
 
 
 PRIVACY_FIELDS = {"company": "Company name", "registration_no": "SSM registration no.", "address": "Address",
