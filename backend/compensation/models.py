@@ -41,6 +41,32 @@ class MonthlyTarget(models.Model):
         unique_together = ("staff", "year", "month")
 
 
+def _default_tiers():
+    return [{"from": "18000", "to": "20000", "rate": "1"}, {"from": "20000", "to": "22000", "rate": "1.5"},
+            {"from": "22000", "to": "25000", "rate": "1.8"}]
+
+
+class CommissionPlan(models.Model):
+    """Sales-target commission. Rate A (basic): below her personal target, sales × rate_below; reaching it,
+    target × rate_achieved. Rate B (extra sales bonus): (sales − target) × the rate of the tier her total sales fall
+    in (above the last tier, the last tier's rate). staff=None is the standard plan; a staff plan overrides it."""
+
+    staff = models.OneToOneField("people.StaffProfile", null=True, blank=True, on_delete=models.CASCADE,
+                                 related_name="commission_plan")
+    active = models.BooleanField(default=True)
+    rate_below = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("2.5"),
+                                     help_text="Rate A % when below the personal sales target (on all sales)")
+    rate_achieved = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("5"),
+                                        help_text="Rate A % when the target is reached (on the target amount)")
+    tiers = models.JSONField(default=_default_tiers, blank=True,
+                             help_text='Rate B: [{"from": "18000", "to": "20000", "rate": "1"}, ...] on sales above target')
+    default_target = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True,
+                                         help_text="Used when no monthly target is set for her")
+    sp_below = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("2.5"),
+                                   help_text="% of normal service points when below target (100% when reached)")
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 class CommissionStatement(models.Model):
     """Computed monthly result. Amount fields are confidential (payroll.view)."""
 
@@ -63,6 +89,8 @@ class CommissionStatement(models.Model):
     normal_service_points = models.DecimalField(max_digits=10, decimal_places=2)
     service_points = models.DecimalField(max_digits=10, decimal_places=2)
     tl_override = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
+    commission_a = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, help_text="Rate A, basic")
+    commission_b = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, help_text="Rate B, extra sales bonus")
     breakdown = models.JSONField(default=dict)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.DRAFT)
     computed_at = models.DateTimeField(auto_now=True)

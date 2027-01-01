@@ -63,6 +63,39 @@ def calculate(inp: CommissionInput) -> CommissionResult:
     )
 
 
+# ---------------- Sales-target plan (Rate A + Rate B) ----------------
+def plan_for(staff):
+    from compensation.models import CommissionPlan
+    p = CommissionPlan.objects.filter(staff=staff).first()
+    if p is None:
+        p = CommissionPlan.objects.filter(staff__isnull=True).first()
+    return p if p is not None and p.active else None
+
+
+def tier_rate(tiers, sales):
+    """Rate B % for her total sales: the tier it falls in (from ≤ sales < to); above the last tier, the last tier's
+    rate; below the first tier, nothing."""
+    rows = sorted(((Decimal(str(t["from"])), Decimal(str(t["to"])) if t.get("to") not in (None, "") else None,
+                    Decimal(str(t["rate"]))) for t in (tiers or [])), key=lambda x: x[0])
+    for lo, hi, r in rows:
+        if sales >= lo and (hi is None or sales < hi):
+            return r
+    return rows[-1][2] if rows and sales >= rows[-1][0] else Decimal("0")
+
+
+def plan_commission(sales, target, rate_below, rate_achieved, tiers):
+    """(rate A amount, rate B amount, achieved, tier rate). Pure, for the calculator and tests.
+    Example: target 15,000, sales 22,500 → A 15,000 × 5% = 750; B (22,500 − 15,000) × 1.8% = 135; total 885."""
+    sales = Decimal(str(sales))
+    if target is None or Decimal(str(target)) <= 0:
+        return money(sales * Decimal(str(rate_achieved)) / 100), Decimal("0.00"), True, Decimal("0")
+    target = Decimal(str(target))
+    if sales < target:
+        return money(sales * Decimal(str(rate_below)) / 100), Decimal("0.00"), False, Decimal("0")
+    tr = tier_rate(tiers, sales)
+    return money(target * Decimal(str(rate_achieved)) / 100), money((sales - target) * tr / 100), True, tr
+
+
 # ---------------- Rate resolution ----------------
 def resolve_rate(staff, line, on: date):
     """Individual > Group > Standard. Within a scope: this exact item > this item type > any item."""
@@ -175,13 +208,16 @@ def compute_statement(staff, year, month, save=True):
     from compensation.models import CommissionStatement, MonthlyTarget
 
     first, last = month_bounds(year, month)
+    plan = plan_for(staff)
     sales = Decimal("0")
     normal = Decimal("0")
     lines = []
     for line, amount, when in staff_sales_lines(staff, year, month):
         rate = resolve_rate(staff, line, timezone.localtime(when).date())
         if rate is None:
-            continue
+            if plan is None:
+                continue
+            rate = Decimal("0")             # the sales-target plan counts every credited sale
         sales += amount
         normal += amount * rate / Decimal("100")
         lines.append({"line": line.pk, "invoice": line.invoice.code, "amount": str(money(amount)), "rate": str(rate),
@@ -194,8 +230,22 @@ def compute_statement(staff, year, month, save=True):
     target = MonthlyTarget.objects.filter(staff=staff, year=year, month=month).values_list("amount", flat=True).first()
     pdays = prorate_days(staff, year, month)
     total_days = (last - first).days + 1
+    if target is None and plan is not None and plan.default_target:
+        target = plan.default_target
     res = calculate(CommissionInput(sales, normal, sp, target, total_days, pdays,
                                     conf.get_decimal("TARGET_NOT_ACHIEVED_FACTOR")))
+    # Service points: 100% of the normal entitlement when the target is reached, else the plan's % (not prorated)
+    sp_below = plan.sp_below if plan is not None else conf.get_decimal("SP_BELOW_TARGET_PERCENT")
+    sp_pts = money(sp if res.target_achieved else sp * Decimal(str(sp_below)) / 100)
+    com_a = com_b = None
+    commission, formula = res.commission, f"{money(normal)} × {res.applicable_factor} × ({res.actual_days} ÷ {total_days})"
+    if plan is not None:
+        com_a, com_b, achieved, tr = plan_commission(sales, target, plan.rate_below, plan.rate_achieved, plan.tiers)
+        commission = money(com_a + com_b)
+        res.target_achieved = achieved
+        sp_pts = money(sp if achieved else sp * Decimal(str(plan.sp_below)) / 100)
+        formula = (f"Rate A {'target ' + str(money(target)) + ' × ' + str(plan.rate_achieved) if achieved and target else 'sales ' + str(money(sales)) + ' × ' + str(plan.rate_below if target else plan.rate_achieved)}% = {com_a}"
+                   + (f"; Rate B ({money(sales)} − {money(target)}) × {tr}% = {com_b}" if achieved and target else ""))
 
     tl = Decimal("0")
     if staff.is_team_leader and staff.tl_override_enabled and staff.tl_override_rate:
@@ -204,10 +254,13 @@ def compute_statement(staff, year, month, save=True):
 
     data = dict(monthly_sales=money(sales), target=target, target_achieved=res.target_achieved,
                 applicable_factor=res.applicable_factor, total_days=total_days, prorate_days=pdays,
-                actual_days=res.actual_days, normal_commission=money(normal), commission=res.commission,
-                normal_service_points=money(sp), service_points=res.service_points, tl_override=tl,
+                actual_days=res.actual_days, normal_commission=money(normal), commission=commission,
+                normal_service_points=money(sp), service_points=sp_pts, tl_override=tl,
+                commission_a=com_a, commission_b=com_b,
                 breakdown={"lines": lines, "basis": "payments received (unpaid balances excluded)",
-                           "formula": f"{money(normal)} × {res.applicable_factor} × ({res.actual_days} ÷ {total_days})"})
+                           "plan": "sales target (Rate A + Rate B)" if plan is not None else "item rates",
+                           "formula": formula,
+                           "sp_formula": f"{money(sp)} × {'100' if res.target_achieved else sp_below}%"})
     if not save:
         return data
     st, _ = CommissionStatement.objects.update_or_create(staff=staff, year=year, month=month, defaults=data)

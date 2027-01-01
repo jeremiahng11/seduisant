@@ -6,7 +6,8 @@ from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 
 from compensation import services
-from compensation.models import (CommissionRule, CommissionStatement, MonthlyTarget, PayItem, Payslip, SalaryProfile)
+from compensation.models import (CommissionPlan, CommissionRule, CommissionStatement, MonthlyTarget, PayItem, Payslip,
+                                 SalaryProfile)
 from core import audit
 from core.errors import BusinessError
 from core.permissions import HasCap, IsInternal
@@ -39,6 +40,67 @@ class RuleViewSet(viewsets.ModelViewSet):
     def perform_destroy(self, r):
         audit.log("commission.rule.delete", entity="CommissionRule", entity_id=r.pk, before=RuleSerializer(r).data)
         r.delete()
+
+
+class PlanSerializer(serializers.ModelSerializer):
+    staff_name = serializers.CharField(source="staff.user.name", read_only=True, default=None)
+
+    class Meta:
+        model = CommissionPlan
+        fields = ["id", "staff", "staff_name", "active", "rate_below", "rate_achieved", "tiers", "default_target", "sp_below"]
+
+    def validate_tiers(self, v):
+        out = []
+        for t in v or []:
+            try:
+                lo = Decimal(str(t.get("from")))
+                hi = Decimal(str(t["to"])) if t.get("to") not in (None, "") else None
+                r = Decimal(str(t.get("rate")))
+            except Exception:
+                raise serializers.ValidationError("Each tier needs a from amount, an optional to amount and a rate %")
+            if r < 0 or lo < 0 or (hi is not None and hi <= lo):
+                raise serializers.ValidationError(f"Tier from {lo}: 'to' must be above 'from' and the rate 0% or more")
+            out.append({"from": str(lo), "to": str(hi) if hi is not None else "", "rate": str(r)})
+        return sorted(out, key=lambda t: Decimal(t["from"]))
+
+
+class PlanViewSet(viewsets.ModelViewSet):
+    """Sales-target commission (Rate A + Rate B): the standard plan (staff empty) and per-staff plans."""
+    serializer_class = PlanSerializer
+    permission_classes = [HasCap.of("commission.rules")]
+    queryset = CommissionPlan.objects.select_related("staff__user").order_by("staff__user__name")
+
+    def perform_create(self, ser):
+        p = ser.save()
+        audit.log("commission.plan.create", entity="CommissionPlan", entity_id=p.pk, after=ser.data)
+
+    def perform_update(self, ser):
+        before = PlanSerializer(ser.instance).data
+        p = ser.save()
+        audit.log("commission.plan.update", entity="CommissionPlan", entity_id=p.pk, before=before, after=ser.data)
+
+    def perform_destroy(self, p):
+        if p.staff_id is None:
+            raise BusinessError("standard_plan", "The standard plan can't be removed; switch it off instead.")
+        audit.log("commission.plan.delete", entity="CommissionPlan", entity_id=p.pk, before=PlanSerializer(p).data)
+        p.delete()
+
+
+@api_view(["POST"])
+@permission_classes([HasCap.of("commission.rules", "payroll.view")])
+def plan_calculator(request):
+    """Try Rate A + Rate B with any numbers, e.g. target 15,000 and sales 22,500 → 750 + 135 = 885."""
+    d = request.data
+    std = CommissionPlan.objects.filter(staff__isnull=True).first()
+    tiers = d.get("tiers") if d.get("tiers") is not None else (std.tiers if std else [])
+    a, b, ok, tr = services.plan_commission(Decimal(str(d.get("sales") or 0)),
+                                            Decimal(str(d["target"])) if d.get("target") not in (None, "") else None,
+                                            d.get("rate_below", std.rate_below if std else "2.5"),
+                                            d.get("rate_achieved", std.rate_achieved if std else "5"), tiers)
+    sp = Decimal(str(d.get("normal_sp") or 0))
+    spb = Decimal(str(d.get("sp_below", std.sp_below if std else "2.5")))
+    return Response({"rate_a": str(a), "rate_b": str(b), "total": str(a + b), "target_achieved": ok, "tier_rate": str(tr),
+                     "service_points": str(services.money(sp if ok else sp * spb / 100))})
 
 
 class TargetSerializer(serializers.ModelSerializer):

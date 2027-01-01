@@ -68,6 +68,7 @@ r.register("time-off", wf.TimeOffViewSet, basename="timeoff")
 r.register("hr/extra-hours-permissions", wf.ExtraHoursPermissionViewSet, basename="ehpermission")
 r.register("commission/rules", comp.RuleViewSet, basename="commissionrule")
 r.register("commission/targets", comp.TargetViewSet, basename="target")
+r.register("commission/plans", comp.PlanViewSet, basename="commission-plan")
 r.register("commission/statements", comp.StatementViewSet, basename="statement")
 r.register("payroll/salaries", comp.SalaryViewSet, basename="salary")
 r.register("payroll/payslips", comp.PayslipViewSet, basename="payslip")
@@ -162,6 +163,7 @@ api = [
     path("attendance/remark", wf.attendance_remark),
     path("hr/attendance-rules", wf.attendance_rules),
     path("commission/calculator", comp.calculator),
+    path("commission/plan-calculator", comp.plan_calculator),
     path("imports", sales.data_import),
     path("imports/staff-template", sales.staff_template),
     path("imports/<int:job_id>", sales.import_job),

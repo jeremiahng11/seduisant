@@ -66,11 +66,17 @@ def test_monthly_statement_end_to_end(wendy, jb, svc, tess, manager):
     Payment.objects.filter(invoice=inv).update(at=datetime(2026, 11, 10, 12, tzinfo=timezone.get_current_timezone()))
     LeaveRequest.objects.create(staff=sp, leave_type=LeaveType.objects.get(code="MC"), starts=date(2026, 11, 5),
                                 ends=date(2026, 11, 6), days=2, status="APPROVED")
+    # the sales-target plan (standard, on by default): below target → Rate A 2.5% on all sales, no Rate B, no proration
     st = compute_statement(sp, 2026, 11)
     assert st.monthly_sales == D("18000.00")
     assert st.target_achieved is False
+    assert st.commission == D("450.00") and st.commission_a == D("450.00") and st.commission_b == D("0.00")
+    # with the plan switched off, the item-rate rule still works: 18,000 × 5% × 50% × 28/30 = 420
+    from compensation.models import CommissionPlan
+    CommissionPlan.objects.filter(staff__isnull=True).update(active=False)
+    st = compute_statement(sp, 2026, 11)
     assert st.prorate_days == 2 and st.actual_days == 28
-    assert st.commission == D("420.00")
+    assert st.commission == D("420.00") and st.commission_a is None
 
 
 @pytest.mark.django_db
@@ -149,3 +155,51 @@ def test_split_shares_commission_on_marked_up_discounted_price(wendy, cindy, jb,
         rate = resolve_rate(sp, line, today)
         assert st["normal_commission"] == (st["monthly_sales"] * rate / 100).quantize(D("0.01"))
     assert Payment.objects.filter(invoice=inv).count() == 1
+
+
+
+def test_rate_a_plus_rate_b_examples():
+    from compensation.services import plan_commission
+    tiers = [{"from": "18000", "to": "20000", "rate": "1"}, {"from": "20000", "to": "22000", "rate": "1.5"},
+             {"from": "22000", "to": "25000", "rate": "1.8"}]
+    a, b, ok, tr = plan_commission(D("22500"), D("15000"), D("2.5"), D("5"), tiers)
+    assert (a, b, a + b, ok, tr) == (D("750.00"), D("135.00"), D("885.00"), True, D("1.8"))
+    a, b, ok, _ = plan_commission(D("12000"), D("15000"), D("2.5"), D("5"), tiers)          # below target
+    assert (a, b, ok) == (D("300.00"), D("0.00"), False)
+    a, b, _, tr = plan_commission(D("19000"), D("15000"), D("2.5"), D("5"), tiers)          # tier 1%
+    assert (a, b, tr) == (D("750.00"), D("40.00"), D("1"))
+    a, b, _, tr = plan_commission(D("17000"), D("15000"), D("2.5"), D("5"), tiers)          # above target, below tiers
+    assert (a, b) == (D("750.00"), D("0.00"))
+    _, b, _, tr = plan_commission(D("30000"), D("15000"), D("2.5"), D("5"), tiers)          # above the last tier
+    assert tr == D("1.8") and b == D("270.00")
+
+
+@pytest.mark.django_db
+def test_individual_plan_and_service_points(wendy, jb, svc, tess, manager):
+    """Her own plan overrides the standard one; SP = 100% when target reached, else 2.5%, not prorated."""
+    from compensation.models import CommissionPlan, MonthlyTarget
+    from sales import services as sales
+    from sales.models import Payment
+    sp = wendy.staff_profile
+    CommissionPlan.objects.create(staff=sp, rate_below=D("3"), rate_achieved=D("6"),
+                                  tiers=[{"from": "5000", "to": "", "rate": "2"}], sp_below=D("10"))
+    MonthlyTarget.objects.create(staff=sp, year=2026, month=9, amount=D("5000"))
+    inv = sales.create_invoice(outlet=jb, client=tess.client, channel="POS", by=manager, lines=[
+        {"item_type": "SERVICE", "item_id": svc["BC-003"].pk, "qty": 12, "unit_price": "500",
+         "credits": [{"staff_id": sp.pk, "share": 100}]}])
+    sales.mark_paid(inv, "CARD", inv.total)
+    Payment.objects.filter(invoice=inv).update(at=datetime(2026, 9, 10, 12, tzinfo=timezone.get_current_timezone()))
+    st = compute_statement(sp, 2026, 9)
+    assert st.monthly_sales == D("6000.00") and st.target_achieved
+    assert st.commission_a == D("300.00") and st.commission_b == D("20.00") and st.commission == D("320.00")
+
+
+@pytest.mark.django_db
+def test_plan_calculator_endpoint(api, hq):
+    r = api(hq).post("/api/commission/plan-calculator", {"sales": "22500", "target": "15000", "normal_sp": "100"}, format="json")
+    assert r.status_code == 200 and r.data["total"] == "885.00" and r.data["service_points"] == "100.00"
+    r = api(hq).post("/api/commission/plan-calculator", {"sales": "12000", "target": "15000", "normal_sp": "100"}, format="json")
+    assert r.data["total"] == "300.00" and r.data["service_points"] == "2.50"
+    std = api(hq).get("/api/commission/plans").data
+    rows = std["results"] if isinstance(std, dict) else std
+    assert any(p["staff"] is None and p["rate_achieved"] == "5.00" for p in rows)
