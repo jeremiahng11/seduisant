@@ -70,6 +70,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     location.href = location.pathname.startsWith("/staff") ? "/staff" : "/login";
   }
   const text = await res.text();
+  if (res.status === 403 && text.includes('"off_duty"')) window.dispatchEvent(new Event("duty-changed"));
   let data: any = null;
   try { data = text ? JSON.parse(text) : null; }
   catch {

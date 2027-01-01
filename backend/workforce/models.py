@@ -44,6 +44,11 @@ class ClockEvent(models.Model):
         ordering = ["-at"]
         indexes = [models.Index(fields=["staff", "at"]), models.Index(fields=["outlet", "at"])]
 
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        from core import duty
+        duty.forget(self.staff.user_id)        # on / off duty changes straight away
+
 
 class AttendanceRemark(models.Model):
     """Outlet manager / admin note on a staff member's day, e.g. "came late — took her child to the clinic, agreed".
