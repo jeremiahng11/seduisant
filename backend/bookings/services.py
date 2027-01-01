@@ -479,8 +479,12 @@ def cancel_booking(appt, by, reason, pin=None):
     from people.models import Client
     from sales.models import Invoice, Refund
     appt = Appointment.objects.select_for_update().get(pk=appt.pk)
-    if appt.status not in (S.AWAITING_PAYMENT, S.CONFIRMED):
+    # staff can also cancel after check-in (e.g. she left before the treatment); nothing has been used yet then
+    ok = (S.AWAITING_PAYMENT, S.CONFIRMED) + ((S.CHECKED_IN,) if by.role != Role.CLIENT else ())
+    if appt.status not in ok:
         raise BusinessError("cannot_cancel", "This booking can no longer be cancelled")
+    if not (reason or "").strip():
+        raise BusinessError("reason_required", "Give a reason for cancelling")
     how = _staff_change_allowed(by, appt, pin, "cancel")
     before = appt.status
     appt.status, appt.cancelled_at, appt.cancel_reason = S.CANCELLED, timezone.now(), reason[:200]
@@ -501,8 +505,10 @@ def cancel_booking(appt, by, reason, pin=None):
     audit.log("booking.cancel", actor=by, outlet=appt.outlet_id, entity="Appointment", entity_id=appt.pk,
               before={"status": before}, after={"reason": reason, "authorisation": how}, pin_used=how == "pin")
     if by.role != Role.CLIENT:
-        notify(appt.client.user, "booking_cancelled", "Your booking was cancelled", reason, appointment=appt.pk)
-    if before == S.CONFIRMED or by.role != Role.CLIENT:
+        when = timezone.localtime(appt.start)
+        notify(appt.client.user, "booking_cancelled", "Your booking was cancelled",
+               f"{appt.outlet.name} · {when:%a %d %b, %I:%M %p}. Reason: {reason}"[:300], appointment=appt.pk)
+    if before in (S.CONFIRMED, S.CHECKED_IN) or by.role != Role.CLIENT:
         notify_staff(appt, "booking_cancelled", "Booking cancelled", exclude=by)
     return appt
 

@@ -202,10 +202,13 @@ function Detail({ a, onClose, staff }: { a: any; onClose: () => void; staff: any
               </select>
             </Field>
             <button className="btn" disabled={!standin} onClick={() => act("Assigning a stand-in", (pin) => api(`/appointments/${a.id}/standin`, { body: { staff: Number(standin), pin } }))}>Assign stand-in — commission moves to the stand-in</button></>}
-            <Field label="Cancellation reason"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
-            <button className="btn danger" disabled={!reason} onClick={() => act("Cancelling a booking", (pin) => api(`/appointments/${a.id}/cancel`, { body: { reason, pin } }))}>Cancel booking</button>
           </>
         )}
+        {["AWAITING_PAYMENT", "CONFIRMED", "CHECKED_IN"].includes(a.status) && <>
+          <Field label="Cancellation reason"><input className="input" value={reason} placeholder="e.g. client called to cancel, left before treatment" onChange={(e) => setReason(e.target.value)} /></Field>
+          <button className="btn danger" disabled={!reason.trim()} onClick={() => { if (confirm(`Cancel ${a.client_name}'s booking? She'll be told in her app.`)) act("Cancelling a booking", (pin) => api(`/appointments/${a.id}/cancel`, { body: { reason, pin } })); }}>Cancel booking</button>
+          <span className="small muted">The client gets a notification and sees the booking as Cancelled in her app. Package sessions aren't used.</span>
+        </>}
       </div>
     </Drawer>
   );

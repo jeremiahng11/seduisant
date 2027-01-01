@@ -256,3 +256,21 @@ def test_missing_pin_is_not_a_wrong_attempt(db, jb, manager):
             pins.verify(jb.pk, "", manager, "test")
         assert e.value.extra.get("pin_required")
     assert cache.get(f"pinlock:{manager.pk}:{jb.pk}", 0) == 0
+
+
+def test_staff_cancel_after_check_in_notifies_client(api, hq, tess, cindy, jb, svc):
+    from datetime import timedelta
+    from django.utils import timezone
+    from bookings.models import Appointment
+    from core.models import Notification
+    start = timezone.localtime().replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    a = Appointment.objects.create(code="ACXL0001", client=tess.client, outlet=jb, therapist=cindy.staff_profile,
+                                   start=start, end=start + timedelta(hours=2), status="CHECKED_IN")
+    assert api(hq).post(f"/api/appointments/{a.pk}/cancel", {"reason": ""}, format="json").status_code == 400
+    r = api(hq).post(f"/api/appointments/{a.pk}/cancel", {"reason": "Client had to leave"}, format="json")
+    assert r.status_code == 200 and r.data["status"] == "CANCELLED", r.data
+    n = Notification.objects.filter(user=tess, kind="booking_cancelled").latest("id")
+    assert "Client had to leave" in n.body and jb.name in n.body
+    # the client sees it cancelled in her app
+    mine = api(tess).get(f"/api/appointments/{a.pk}").data
+    assert mine["status"] == "CANCELLED"
