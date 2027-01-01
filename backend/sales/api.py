@@ -95,6 +95,10 @@ class InvoiceSerializer(serializers.ModelSerializer):
             running += p.amount
             from sales.payment_types import describe
             out.append({"id": p.pk, "at": p.at, "method": p.label, "details": describe(p), "amount": str(p.amount),
+                        "method_code": p.method, "payment_type": p.payment_type_id, "card_type": p.card_type,
+                        "bank": p.bank_id, "bank_name": p.bank_name, "approval_code": p.approval_code, "remarks": p.remarks,
+                        "trace": p.provider_ref if not p.provider_ref.startswith(("pi_", "desk")) else "",
+                        "editable": p.method not in ("WALLET", "DEPOSIT", "FOC") and not p.provider_ref.startswith("pi_"),
                         "ref": p.provider_ref if not p.provider_ref.startswith(("pi_", "desk")) else "",
                         "balance_after": str(inv.total - running)})
         return out
@@ -318,6 +322,25 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
         audit.log("invoice.void", entity="Invoice", entity_id=inv.pk, outlet=inv.outlet_id,
                   before={"status": before}, after={"status": "VOID", "reason": reason[:200], "code": inv.code})
         return Response(InvoiceSerializer(inv).data)
+
+    @action(detail=True, methods=["post"], url_path=r"payments/(?P<payment_id>\d+)/method",
+            permission_classes=[HasCap.of("payments.edit_method")])
+    def change_payment_method(self, request, pk=None, payment_id=None):
+        """Correct how a completed payment was made (amount, invoice number and commission unchanged)."""
+        from sales import payment_types
+        inv = self.get_object()
+        p = inv.payments.filter(pk=payment_id).first()
+        if p is None:
+            raise BusinessError("not_found", "Payment not found", 404)
+        payment_types.amend(p, request.data, request.data.get("reason"), request.user)
+        return Response(self.get_serializer(Invoice.objects.get(pk=inv.pk)).data)
+
+    @action(detail=True, methods=["get"], url_path="payment-changes")
+    def payment_changes(self, request, pk=None):
+        inv = self.get_object()
+        return Response([{"id": a.id, "at": a.at, "payment": a.payment_id, "before": a.before_label, "after": a.after_label,
+                          "reason": a.reason, "by": a.by.name if a.by else ""}
+                         for a in inv.payment_amendments.select_related("by")])
 
     @action(detail=True, methods=["post"], permission_classes=[HasCap.of("sales.pos")])
     def pay(self, request, pk=None):

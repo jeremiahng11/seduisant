@@ -2,7 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { api, rm } from "../api";
 import { useAuth } from "../auth";
-import { Field } from "./ui";
+import { useState } from "react";
+import { ErrorText, Field, Modal } from "./ui";
 
 /* The payment part of the invoice: pick the payment type (Cash, Credit card, MBB 12MTH, TNGO…), the amount, and
    the details that type needs — card type, bank, trace no. and approval code for cards. "+" splits the payment. */
@@ -91,5 +92,48 @@ export function PaymentLines({ lines, onChange, balance, split = true, hideAmoun
         <button type="button" className="btn ghost sm" onClick={() => onChange([...lines, newLine(types, left > 0 ? left.toFixed(2) : "")])}><Plus size={14} /> Add another payment (split)</button>
         {lines.length > 1 && <span className="small muted">Total {rm(used)}{left > 0 ? ` · ${rm(left)} left` : left < 0 ? ` · ${rm(-left)} too much` : ""}</span>}</div>}
     </div>
+  );
+}
+
+/* Correct how a completed payment was made (e.g. keyed as Cash, was Visa). Amount, invoice number and commission
+   stay; a reason is required and every change is kept (original → new, who, when). */
+export function ChangePaymentMethod({ invoiceId, paymentId, onClose }: { invoiceId: number; paymentId: number; onClose: (changed: boolean) => void }) {
+  const qc = useQueryClient();
+  const { types } = usePaymentSetup();
+  const { data: inv } = useQuery({ queryKey: ["invoice", invoiceId], queryFn: () => api(`/invoices/${invoiceId}`) });
+  const { data: hist = [] } = useQuery({ queryKey: ["payment-changes", invoiceId], queryFn: () => api(`/invoices/${invoiceId}/payment-changes`) });
+  const p = inv?.payments?.find((x: any) => x.id === paymentId);
+  const [lines, setLines] = useState<PayLine[] | null>(null);
+  const [reason, setReason] = useState("");
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  if (p && lines === null && types.length) setLines([{ payment_type: p.payment_type ? String(p.payment_type) : String(types.find((t) => t.kind === p.method_code)?.id || ""), amount: p.amount,
+    card_type: p.card_type || "", bank: p.bank ? String(p.bank) : "", bank_name: "", ref: p.trace || "", approval_code: p.approval_code || "", remarks: p.remarks || "" }]);
+  const problem = lines ? lineProblem(lines[0], types) : "";
+  const save = async () => {
+    if (!lines) return;
+    setErr(null); setBusy(true);
+    try {
+      const { amount: _a, ...body } = toBody(lines)[0] as any;
+      await api(`/invoices/${invoiceId}/payments/${paymentId}/method`, { body: { ...body, reason } });
+      ["transactions", "invoices", "invoice", "payment-changes", "client-bills"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+      onClose(true);
+    } catch (e: any) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Edit payment method" onClose={() => onClose(false)}>
+        {!p ? <div className="muted small">Loading…</div> : !p.editable ? <div className="note small">This {p.method} payment used her balance or was paid online, so its method can't be changed here. Refund it and take the payment again.</div> : <>
+          <div className="small"><b>{inv.code}</b> · {rm(p.amount)} · now <b>{p.details}</b></div>
+          <div className="small muted">The invoice number, amount and staff commission stay the same. Reports update straight away.</div>
+          {lines && <PaymentLines lines={lines} onChange={setLines} balance={Number(p.amount)} split={false} hideAmount />}
+          <Field label="Reason (required)"><input className="input" value={reason} placeholder="e.g. Keyed as cash; card slip shows Visa" onChange={(e) => setReason(e.target.value)} /></Field>
+          {problem && <div className="small muted">{problem}</div>}
+          <ErrorText error={err} />
+          <div><button className="btn p" disabled={busy || !!problem || reason.trim().length < 3} onClick={save}>Save change</button></div>
+        </>}
+        {hist.length > 0 && <><h4 style={{ margin: "12px 0 4px" }}>Changes on this invoice</h4>
+          <table className="t small"><thead><tr><th>When</th><th>Original</th><th>Changed to</th><th>Reason</th><th>By</th></tr></thead>
+            <tbody>{hist.map((h: any) => <tr key={h.id}><td>{new Date(h.at).toLocaleString()}</td><td>{h.before}</td><td>{h.after}</td><td>{h.reason}</td><td>{h.by}</td></tr>)}</tbody></table></>}
+    </Modal>
   );
 }

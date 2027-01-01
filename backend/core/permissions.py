@@ -32,6 +32,8 @@ CAPS = {
     "refund.direct": "Refund without a PIN",
     "refund.with_pin": "Refund with today's outlet PIN",
     "confirmations.review": "Resolve disputed / unconfirmed treatments",
+    "payments.edit_method": "Correct the payment method of a completed payment (reason required; amount, invoice and "
+                            "commission stay the same). Outlet managers: their outlet",
     "clients.adjust_balance": "Manually add or adjust a client's treatment / package sessions, balance value, credit "
                               "voucher and wallet (no invoice; doesn't affect sales or commission). HQ / admin by default",
     "clients.assign": "Assign a consultant to clients and link old-system consultant names to staff (outlet managers: their own outlet)",
@@ -63,7 +65,7 @@ CAPS = {
 
 # For the Access control page: features grouped by area, in this order.
 AREAS = [
-    ("Bookings & clients", ["bookings.all", "bookings.outlet", "bookings.own", "confirmations.review", "clients.assign", "clients.adjust_balance"]),
+    ("Bookings & clients", ["bookings.all", "bookings.outlet", "bookings.own", "confirmations.review", "clients.assign", "clients.adjust_balance", "payments.edit_method"]),
     ("Invoices & sales", ["invoices.create", "sales.pos", "refund.direct", "refund.with_pin", "pricing.approve",
                           "einvoice.issue", "einvoice.manage"]),
     ("Daily PIN", ["pins.hold", "pins.request"]),
@@ -86,7 +88,7 @@ ROLE_CAPS = {
     # Outlet manager: runs her outlet; no payslips / salaries and no control of the daily PIN (she asks HQ for it).
     Role.OUTLET_MANAGER: EVERYONE | {
         "bookings.outlet", "refund.with_pin", "confirmations.review", "pins.request", "outlet.settings", "einvoice.issue",
-        "clients.assign", "stock.manage",
+        "clients.assign", "stock.manage", "payments.edit_method",
         "reports.outlet", "audit.outlet", "staff.outlet", "roster.view", "hr.approve_outlet", "attendance.outlet",
     },
     # Front desk: bookings, payments and the outlet's attendance (scan staff in / out, day record, remarks).
@@ -95,7 +97,7 @@ ROLE_CAPS = {
     Role.STAFF: EVERYONE | {"bookings.own", "roster.view"},
     # Accounts / Finance: sales reports, audit trail and invoicing. Salaries & payroll only for the people the Owner
     # puts in the "Payroll" group — not every Finance user.
-    Role.ACCOUNTS: EVERYONE | {"reports.group", "audit.all", "einvoice.issue", "einvoice.manage"},
+    Role.ACCOUNTS: EVERYONE | {"reports.group", "audit.all", "einvoice.issue", "einvoice.manage", "payments.edit_method"},
     Role.CLIENT: set(),
 }
 
