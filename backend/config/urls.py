@@ -166,6 +166,8 @@ api = [
     path("hr/attendance-rules", wf.attendance_rules),
     path("commission/calculator", comp.calculator),
     path("commission/plan-calculator", comp.plan_calculator),
+    path("commission/rates-template", comp.rates_template),
+    path("commission/rates-upload", comp.rates_upload),
     path("imports", sales.data_import),
     path("imports/staff-template", sales.staff_template),
     path("imports/<int:job_id>", sales.import_job),
