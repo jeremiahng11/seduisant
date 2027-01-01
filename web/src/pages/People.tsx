@@ -68,6 +68,7 @@ export function Roster() {
   const [err, setErr] = useState<any>(null);
   const [cell, setCell] = useState<any>(null);
   const [upload, setUpload] = useState(false);
+  const [hoursOpen, setHoursOpen] = useState(false);
   const step = (n: number) => setAnchor(view === "day" ? addDays(anchor, n) : view === "week" ? addDays(anchor, 7 * n)
     : new Date(anchor.getFullYear(), anchor.getMonth() + n, 1));
   const copyLast = async () => {
@@ -105,7 +106,8 @@ export function Roster() {
       : "Who is working when at your outlet, and who is on leave or MC. Your manager plans the roster."}
       actions={<>
         {can("staff.manage", "staff.outlet") && <><button className="btn" onClick={tmpl}><Download size={15} />Download template</button>
-          <button className="btn" onClick={() => setUpload(true)}><Upload size={15} />Upload roster</button></>}
+          <button className="btn" onClick={() => setUpload(true)}><Upload size={15} />Upload roster</button>
+          <button className="btn" onClick={() => setHoursOpen(true)}>Working hours</button></>}
         {canEdit && view === "week" && <button className="btn" onClick={copyLast}>Copy last week</button>}
         <SelectOutlet value={outlet} onChange={setOutlet} /></>}>
       <ErrorText error={err} />
@@ -160,7 +162,84 @@ export function Roster() {
       {cell && <ShiftEditor cell={cell} outlet={outlet} onClose={() => setCell(null)} />}
       <WhoIsAway outlet={outlet} from={isoDate(range[0])} to={isoDate(range[1])} />
       {upload && <RosterUpload outlet={outlet} onClose={() => setUpload(false)} />}
+      {hoursOpen && <WorkHours outlet={outlet} outletCode={outlets.find((o: any) => String(o.id) === outlet)?.code || outlet}
+        from={isoDate(range[0])} to={isoDate(range[1])} onClose={() => setHoursOpen(false)} />}
     </Page>
+  );
+}
+
+const WD = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const WD_LABEL = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/** Each staff member's usual clock-in / clock-out times (Mon–Sun): edit here or by template, then fill the roster. */
+function WorkHours({ outlet, outletCode, from, to, onClose }: { outlet: string; outletCode: string; from: string; to: string; onClose: () => void }) {
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ["work-hours", outlet], queryFn: () => api(`/shifts/work-hours?outlet=${outlet}`) });
+  const [edit, setEdit] = useState<Record<number, Record<string, string>>>({});
+  const [err, setErr] = useState<any>(null);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
+  const [rep, setRep] = useState<any>(null);
+  const val = (p: any, d: string) => edit[p.id]?.[d] ?? p.hours?.[d] ?? "";
+  const set = (p: any, d: string, v: string) => setEdit({ ...edit, [p.id]: { ...(edit[p.id] || p.hours || {}), [d]: v } });
+  const copyMon = (p: any) => { const m = val(p, "mon"); setEdit({ ...edit, [p.id]: Object.fromEntries(WD.map((d) => [d, d === "sun" ? (val(p, "sun") || "OFF") : m])) }); };
+  const dirty = Object.keys(edit).length;
+  const save = async () => {
+    setBusy(true); setErr(null); setMsg("");
+    try {
+      await api("/shifts/work-hours", { method: "PUT", body: { outlet: Number(outlet), staff: Object.entries(edit).map(([id, hours]) => ({ id: Number(id), hours })) } });
+      setEdit({}); setMsg("Working hours saved."); qc.invalidateQueries({ queryKey: ["work-hours"] });
+    } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const fill = async () => {
+    setBusy(true); setErr(null); setMsg("");
+    try {
+      const r: any = await api("/shifts/fill-from-hours", { body: { outlet: Number(outlet), from, to } });
+      qc.invalidateQueries({ queryKey: ["shifts"] });
+      setMsg(`${r.created} day${r.created === 1 ? "" : "s"} added to the roster (${from} to ${to}). ${r.kept ? `${r.kept} day${r.kept === 1 ? "" : "s"} already planned were kept. ` : ""}${r.no_hours.length ? `No working hours set for: ${r.no_hours.join(", ")}.` : ""}`);
+    } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const send = async (dry: boolean) => {
+    if (!file) return;
+    setBusy(true); setErr(null);
+    const form = new FormData(); form.append("file", file); form.append("outlet", outlet); form.append("dry_run", dry ? "1" : "0");
+    try { const r = await api("/shifts/work-hours-upload", { form }); setRep(r); if (!dry) { qc.invalidateQueries({ queryKey: ["work-hours"] }); setFile(null); } }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Working hours" onClose={onClose} wide>
+      <div className="col">
+        <p className="small muted">Each person's usual clock-in and clock-out time for each day, e.g. <code>10:00-19:00</code>, <code>OFF</code> for her usual day off, or empty if it varies. <b>Fill roster</b> puts these hours on the roster for the days you're viewing, where nothing is planned yet. Clock-in and lateness follow the roster.</p>
+        {!data ? <div className="small muted">Loading…</div> : !data.staff.length ? <div className="note small">No staff at this outlet.</div> :
+        <div style={{ maxHeight: 420, overflow: "auto" }}><table className="t small"><thead><tr><th>Staff</th>{WD_LABEL.map((d) => <th key={d}>{d}</th>)}<th /></tr></thead><tbody>
+          {data.staff.map((p: any) => <tr key={p.id}>
+            <td style={{ minWidth: 170 }}><b>{p.name}</b><div className="muted">{[p.code, p.position, !p.main_outlet && "also works here"].filter(Boolean).join(" · ")}</div></td>
+            {WD.map((d) => <td key={d}><input className="input" style={{ width: 92, padding: "6px 6px", fontSize: 12 }} placeholder="—" value={val(p, d)} onChange={(e) => set(p, d, e.target.value)} /></td>)}
+            <td><button className="btn sm ghost" title="Use Monday's hours Mon–Sat" onClick={() => copyMon(p)}>Copy Mon</button></td>
+          </tr>)}
+        </tbody></table></div>}
+        <ErrorText error={err} />
+        {msg && <div className="note small">{msg}</div>}
+        <div className="row wrap" style={{ gap: 8 }}>
+          <button className="btn p" disabled={busy || !dirty} onClick={save}>Save{dirty ? ` (${dirty})` : ""}</button>
+          <button className="btn" disabled={busy || !!dirty} onClick={fill} title={dirty ? "Save first" : ""}>Fill roster {from} to {to}</button>
+          <button className="btn" onClick={() => download(`/shifts/work-hours-template?outlet=${outlet}`, `Working_hours_${outletCode}.csv`).catch(setErr)}><Download size={15} />Download template</button>
+        </div>
+        <div className="card" style={{ padding: 10 }}>
+          <b className="small">Upload working hours</b>
+          <div className="small muted">Fill in the template in Excel (save as CSV), then check and apply it.</div>
+          <div className="row" style={{ gap: 8, marginTop: 6 }}>
+            <input type="file" accept=".csv" onChange={(e) => { setFile(e.target.files?.[0] || null); setRep(null); }} />
+            <button className="btn" disabled={!file || busy} onClick={() => send(true)}>Check file</button></div>
+          {rep && <div style={{ marginTop: 8 }}>
+            <div className="small"><b>{rep.dry_run ? "Preview, nothing saved yet" : "Working hours updated"}</b> · {rep.changed} to change, {rep.unchanged} unchanged</div>
+            {rep.problems.length > 0 && <ul className="small" style={{ color: "#A4452C" }}>{rep.problems.map((p: string, i: number) => <li key={i}>{p}</li>)}</ul>}
+            {rep.dry_run && <button className="btn p sm" disabled={busy || !rep.changed} onClick={() => send(false)}>Apply {rep.changed}</button>}
+          </div>}
+        </div>
+      </div>
+    </Modal>
   );
 }
 

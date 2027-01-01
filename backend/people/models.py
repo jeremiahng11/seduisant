@@ -26,6 +26,8 @@ class StaffProfile(models.Model):
     tl_override_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0"),
                                            help_text="% of team sales")
     qualified_services = models.ManyToManyField("catalog.Service", blank=True, related_name="qualified_staff")
+    work_hours = models.JSONField(default=dict, blank=True,
+                                  help_text='Her usual week: {"mon": "10:00-19:00", ..., "sun": "OFF"}; used to fill the roster')
     joined = models.DateField(null=True, blank=True)
     rating = models.DecimalField(max_digits=3, decimal_places=2, default=Decimal("0"))
     client_access = models.CharField(
