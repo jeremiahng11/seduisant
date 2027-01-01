@@ -34,13 +34,15 @@ export function Commission() {
   return (
     <Page title="Commission & service point rules" sub="Rates only — payout amounts are confidential and live under Payroll (Owner).">
       <div className="note" style={{ marginBottom: 16 }}>
-        <div><b>How it's calculated each month</b><br />
-          Commission = Monthly Sales × Applicable Rate × (Actual Calendar Days ÷ Total Calendar Days)<br />
-          Service Point = Normal SP Entitlement × Applicable % × (Actual Calendar Days ÷ Total Calendar Days)<br />
-          <span className="small muted">Target achieved → normal rates. Not achieved → 50%. UL / MC days reduce actual days. Service points count only for treatments confirmed by both beautician and client.</span></div>
+        <div><b>How it's calculated each month</b> (on customer payments received in the month, not invoice totals)<br />
+          <b>Rate A – Basic commission:</b> below her personal sales target → Sales × below-target rate; target reached → Target × achieved rate<br />
+          <b>Rate B – Extra sales bonus:</b> (Sales − Target) × the tier rate for her total sales<br />
+          <b>Service points</b> = Normal SP entitlement × 100% when the target is reached, otherwise × the below-target %. Not prorated by days.<br />
+          <span className="small muted">Example: target RM15,000, sales RM22,500 → Rate A 15,000 × 5% = RM750; Rate B 7,500 × 1.8% = RM135; total RM885. Service points count only for treatments confirmed by both beautician and client.</span></div>
       </div>
+      <CommissionPlans staff={staff} />
       <div className="grid g2">
-        <div className="card flush"><div className="card-head"><h3>Rate rules (individual → group → standard)</h3></div>
+        <div className="card flush"><div className="card-head"><h3>Item rates (individual → group → standard)</h3><span className="small muted">Only used for staff with no active sales-target plan</span></div>
           <table className="t"><thead><tr><th>Applies to</th><th>Item</th><th className="num">Rate</th><th></th></tr></thead>
             <tbody>{rules.map((r: any) => <tr key={r.id}><td><Badge tone={r.scope === "INDIVIDUAL" ? "bronze" : r.scope === "GROUP" ? "plum" : "grey"}>{r.scope.toLowerCase()}</Badge> {name(r)}</td><td className="small">{item(r)}</td><td className="num b">{r.rate_percent}%</td><td className="num"><button className="btn sm" title="Remove this rate" onClick={async () => { if (confirm("Remove this rate?")) { await api(`/commission/rules/${r.id}`, { method: "DELETE" }); qc.invalidateQueries({ queryKey: ["rules"] }); qc.invalidateQueries({ queryKey: ["groups"] }); } }}>×</button></td></tr>)}</tbody></table>
           <div className="col" style={{ padding: 16, borderTop: "1px solid var(--line)" }}>
@@ -57,7 +59,7 @@ export function Commission() {
         </div>
         <div className="col">
           <Groups groups={groups} staff={staff} />
-          <Calculator />
+          <PlanCalculator />
           <div className="card flush"><div className="card-head"><h3>Monthly targets · {now.toLocaleDateString(LOC, { month: "long", year: "numeric" })}</h3></div>
             <table className="t"><tbody>{staff.filter((s: any) => s.is_beautician).map((s: any) => (
               <tr key={s.id}><td className="b">{s.name}</td><td className="num"><input className="input" style={{ width: 130, textAlign: "right" }} defaultValue={targets.find((t: any) => t.staff === s.id)?.amount || ""} placeholder={CURRENCY.symbol}
@@ -145,7 +147,98 @@ function GroupMembers({ group, staff, onClose }: { group: any; staff: any[]; onC
   );
 }
 
-function Calculator() {
+/** Rate A + Rate B: the standard plan for everyone, and a staff member's own plan where it differs. */
+function CommissionPlans({ staff }: { staff: any[] }) {
+  const qc = useQueryClient();
+  const { data: plans = [] } = useQuery({ queryKey: ["plans"], queryFn: () => list("/commission/plans?limit=500") });
+  const [edit, setEdit] = useState<any>(null);
+  const [addFor, setAddFor] = useState("");
+  const std = plans.find((p: any) => p.staff === null);
+  const own = plans.filter((p: any) => p.staff !== null);
+  const tierText = (p: any) => (p.tiers || []).map((t: any) => `${Number(t.from).toLocaleString()}${t.to ? `–<${Number(t.to).toLocaleString()}` : "+"}: ${Number(t.rate)}%`).join(" · ") || "none";
+  const startOwn = () => {
+    if (!addFor || !std) return;
+    setEdit({ staff: Number(addFor), active: true, rate_below: std.rate_below, rate_achieved: std.rate_achieved, tiers: std.tiers, default_target: "", sp_below: std.sp_below });
+  };
+  return (
+    <div className="card flush" style={{ marginBottom: 16 }}>
+      <div className="card-head"><h3>Sales-target commission (Rate A + Rate B)</h3></div>
+      <table className="t"><thead><tr><th>Applies to</th><th className="num">Rate A below target</th><th className="num">Rate A target reached</th><th>Rate B tiers (total sales)</th><th className="num">SP below target</th><th className="num">Default target</th><th /></tr></thead>
+        <tbody>{[std, ...own].filter(Boolean).map((p: any) => (
+          <tr key={p.id} style={{ opacity: p.active ? 1 : 0.5 }}><td>{p.staff === null ? <Badge tone="grey">standard</Badge> : <Badge tone="bronze">individual</Badge>} {p.staff === null ? "Everyone" : p.staff_name}{!p.active && " · off"}</td>
+            <td className="num">{Number(p.rate_below)}%</td><td className="num">{Number(p.rate_achieved)}%</td><td className="small">{tierText(p)}</td>
+            <td className="num">{Number(p.sp_below)}%</td><td className="num">{p.default_target ? rm(p.default_target) : "—"}</td>
+            <td className="num"><button className="btn sm" onClick={() => setEdit({ ...p, default_target: p.default_target || "" })}>Edit</button></td></tr>))}</tbody></table>
+      <div className="row wrap" style={{ padding: 12, borderTop: "1px solid var(--line)", gap: 8 }}>
+        <select className="input" style={{ width: 220 }} value={addFor} onChange={(e) => setAddFor(e.target.value)}>
+          <option value="">Give a staff member her own rates…</option>
+          {staff.filter((s: any) => !own.some((p: any) => p.staff === s.id)).map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
+        <button className="btn" disabled={!addFor} onClick={startOwn}>Set her rates</button>
+        <span className="small muted">Her personal sales target for each month is set under Monthly targets (or a default target here).</span>
+      </div>
+      {edit && <PlanForm plan={edit} onClose={(saved) => { setEdit(null); setAddFor(""); if (saved) qc.invalidateQueries({ queryKey: ["plans"] }); }} />}
+    </div>
+  );
+}
+
+function PlanForm({ plan, onClose }: { plan: any; onClose: (saved: boolean) => void }) {
+  const [p, setP] = useState<any>({ ...plan, tiers: (plan.tiers || []).map((t: any) => ({ ...t })) });
+  const [err, setErr] = useState<any>(null);
+  const setTier = (i: number, k: string, v: string) => setP({ ...p, tiers: p.tiers.map((t: any, j: number) => (j === i ? { ...t, [k]: v } : t)) });
+  const save = async () => {
+    setErr(null);
+    const body = { staff: p.staff, active: p.active, rate_below: p.rate_below, rate_achieved: p.rate_achieved, sp_below: p.sp_below,
+      default_target: p.default_target || null, tiers: p.tiers.filter((t: any) => t.from !== "" && t.rate !== "") };
+    try {
+      if (p.id) await api(`/commission/plans/${p.id}`, { method: "PATCH", body }); else await api("/commission/plans", { body });
+      onClose(true);
+    } catch (e) { setErr(e); }
+  };
+  const remove = async () => { if (confirm("Remove her own rates? She goes back to the standard plan.")) { try { await api(`/commission/plans/${p.id}`, { method: "DELETE" }); onClose(true); } catch (e) { setErr(e); } } };
+  return (
+    <Modal title={p.staff === null ? "Standard plan (everyone)" : `Her own rates · ${p.staff_name || ""}`} onClose={() => onClose(false)}>
+      <label className="row small"><input type="checkbox" checked={!!p.active} onChange={(e) => setP({ ...p, active: e.target.checked })} /> On {p.staff === null ? "(off: staff without their own plan use the item rates)" : ""}</label>
+      <div className="grid g2">
+        <Field label="Rate A below target (% of sales)"><input className="input" value={p.rate_below} onChange={(e) => setP({ ...p, rate_below: e.target.value })} /></Field>
+        <Field label="Rate A target reached (% of target)"><input className="input" value={p.rate_achieved} onChange={(e) => setP({ ...p, rate_achieved: e.target.value })} /></Field>
+        <Field label="Service points below target (% of normal SP)"><input className="input" value={p.sp_below} onChange={(e) => setP({ ...p, sp_below: e.target.value })} /></Field>
+        <Field label="Default personal target (optional)"><input className="input" value={p.default_target} placeholder="used when no monthly target is set" onChange={(e) => setP({ ...p, default_target: e.target.value })} /></Field>
+      </div>
+      <b className="small">Rate B – extra sales bonus tiers</b>
+      <div className="small muted">Paid on (Sales − Target) at the rate of the tier her total sales fall in. Above the last tier, the last tier's rate applies; below the first tier, no bonus.</div>
+      <table className="t small"><thead><tr><th>From (RM)</th><th>Below (RM)</th><th>Rate %</th><th /></tr></thead>
+        <tbody>{p.tiers.map((t: any, i: number) => <tr key={i}>
+          <td><input className="input" value={t.from} onChange={(e) => setTier(i, "from", e.target.value)} /></td>
+          <td><input className="input" value={t.to} placeholder="no limit" onChange={(e) => setTier(i, "to", e.target.value)} /></td>
+          <td><input className="input" value={t.rate} onChange={(e) => setTier(i, "rate", e.target.value)} /></td>
+          <td><button className="btn sm" onClick={() => setP({ ...p, tiers: p.tiers.filter((_: any, j: number) => j !== i) })}>×</button></td></tr>)}</tbody></table>
+      <button className="btn sm" onClick={() => setP({ ...p, tiers: [...p.tiers, { from: "", to: "", rate: "" }] })}>Add tier</button>
+      <ErrorText error={err} />
+      <div className="row" style={{ gap: 8 }}><button className="btn p" onClick={save}>Save</button>
+        {p.id && p.staff !== null && <button className="btn ghost" onClick={remove}>Remove her own rates</button>}</div>
+    </Modal>
+  );
+}
+
+function PlanCalculator() {
+  const [f, setF] = useState({ sales: "22500", target: "15000", normal_sp: "100" });
+  const { data } = useQuery({ queryKey: ["plan-calc", f], queryFn: () => api("/commission/plan-calculator", { body: f }) });
+  return (
+    <div className="card col">
+      <h3>Calculator (standard plan)</h3>
+      <div className="grid g3">
+        {Object.entries({ sales: "Payments received (RM)", target: "Personal target (RM)", normal_sp: "Normal SP" }).map(([k, l]) => (
+          <Field key={k} label={l}><input className="input" value={(f as any)[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></Field>))}
+      </div>
+      {data && <div className="row wrap">
+        <Badge tone={data.target_achieved ? "green" : "amber"}>{data.target_achieved ? "Target achieved" : "Below target"}</Badge>
+        <span>Rate A <b>{rm(data.rate_a)}</b></span><span>Rate B <b>{rm(data.rate_b)}</b>{Number(data.tier_rate) ? <span className="small muted"> ({Number(data.tier_rate)}%)</span> : null}</span>
+        <span>Total <b style={{ fontSize: 18 }}>{rm(data.total)}</b></span><span>Service points <b>{data.service_points}</b></span></div>}
+    </div>
+  );
+}
+
+export function Calculator() {
   const [f, setF] = useState({ monthly_sales: "18000", rate_percent: "5", target: "20000", total_days: "30", ul_mc_days: "2", normal_service_points: "100" });
   const { data } = useQuery({ queryKey: ["calc", f], queryFn: () => api("/commission/calculator", { body: f }) });
   return (

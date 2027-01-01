@@ -60,7 +60,12 @@ def build(sal: SalaryProfile, year, month):
     stmt = CommissionStatement.objects.filter(staff=staff, year=year, month=month).first()
     if stmt and (stmt.commission or stmt.tl_override):
         earn["commission"] += D(stmt.commission) + D(stmt.tl_override or 0)
-        lines.append({"label": "Commission", "amount": str(D(stmt.commission)), "type": "earning"})
+        if stmt.commission_a is not None or stmt.commission_b is not None:
+            lines.append({"label": "Commission (Rate A, basic)", "amount": str(D(stmt.commission_a or 0)), "type": "earning"})
+            if stmt.commission_b:
+                lines.append({"label": "Extra sales bonus (Rate B)", "amount": str(D(stmt.commission_b)), "type": "earning"})
+        else:
+            lines.append({"label": "Commission", "amount": str(D(stmt.commission)), "type": "earning"})
         if stmt.tl_override:
             lines.append({"label": "Team-leader override", "amount": str(D(stmt.tl_override)), "type": "earning"})
     unpaid, other_deductions = ZERO, ZERO

@@ -9,7 +9,7 @@ import { Avatar, Drawer, ErrorText, Field, Page, SearchBox, Status } from "../co
 import { NewSale, PayModal } from "./Sales";
 
 const H = 64; // px per hour
-const OPEN = 9, CLOSE = 21;
+const OPEN = 7, CLOSE = 23;      // booking times offered (early morning and late slots too)
 const COLORS: Record<string, [string, string]> = {
   AWAITING_PAYMENT: ["#FBF0DC", "#C8861C"], CONFIRMED: ["#E3F2EA", "#3E8E6A"], CHECKED_IN: ["#E2EBF4", "#466F96"],
   AWAITING_CLIENT: ["#EEE7F6", "#7A5C9E"], COMPLETED: ["#F0EEEC", "#8A9399"], FLAGGED: ["#F8E1DF", "#C2514A"],

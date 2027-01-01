@@ -227,6 +227,7 @@ SEDUISANT = {
     # Late / leaving early: compared with her rostered shift (or these times when she has no shift that day)
     "CLOCK_DISPLAY_PASSWORD": "",              # hashed; set in Settings. "" = the public clock-in display is off
     "CLOCK_DISPLAY_VERSION": 1,                 # bumped when the password changes: every tablet enters it again
+    "SP_BELOW_TARGET_PERCENT": "2.5",          # service points when the monthly target isn't reached (no plan)
     "ROSTER_AUTO_WEEKS": 4,                    # keep the roster filled this many weeks ahead from working hours (0 = off)
     "DUTY_LOCK": True,                         # outlet staff / managers only use clients, bookings, sales while clocked in
     "PIN_SAME_DAY_BOOKING": False,             # outlet staff need the daily PIN to book for today
