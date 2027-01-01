@@ -113,6 +113,27 @@ def test_transactions_list_totals_refunds_and_scope(api, hq, accounts, frontdesk
     assert inv.code in [x["invoice_code"] for x in mine]
 
 
+def test_transactions_sales_vs_collection(api, hq, frontdesk, tess, jb, svc):
+    """Total sales = invoices (paid or not); collection leaves out wallet / deposit balances; outstanding = unpaid."""
+    from sales import services as sales
+    from sales.models import Invoice, Payment
+    p = svc["EY-002"].normal_price
+    _paid_sale(frontdesk, tess, jb, svc, p)                                         # card
+    unpaid = sales.create_invoice(outlet=jb, client=tess.client, channel="POS", by=frontdesk, lines=[
+        {"item_type": "SERVICE", "item_id": svc["EY-002"].pk, "qty": 2, "unit_price": p, "credits": []}])
+    Invoice.objects.filter(pk=unpaid.pk).update(status=Invoice.Status.UNPAID, paid_amount=p / 2)
+    Payment.objects.create(invoice=unpaid, method="CASH", amount=p / 2)              # part paid in cash
+    wal = sales.create_invoice(outlet=jb, client=tess.client, channel="POS", by=frontdesk, lines=[
+        {"item_type": "SERVICE", "item_id": svc["EY-002"].pk, "qty": 1, "unit_price": p, "credits": []}])
+    Invoice.objects.filter(pk=wal.pk).update(status=Invoice.Status.PAID, paid_amount=p)
+    Payment.objects.create(invoice=wal, method="WALLET", amount=p)                  # from an existing wallet balance
+    t = api(hq).get("/api/transactions", {"outlet": jb.pk}).json()["totals"]
+    assert D(t["total_sales"]) == p * 4
+    assert D(t["collection"]) == p + p / 2 and D(t["from_balances"]) == p
+    assert D(t["outstanding"]) == p * 2 - p / 2
+    assert D(t["net_collection"]) == D(t["collection"]) - D(t["refunds"])
+
+
 def test_transactions_csv_export_is_logged(api, hq, frontdesk, tess, jb, svc):
     _paid_sale(frontdesk, tess, jb, svc, svc["EY-002"].normal_price)
     r = api(hq).get("/api/transactions", {"export": "csv"})

@@ -28,10 +28,12 @@ export function Transactions() {
   return (
     <Page title="Transactions" sub={can("reports.group", "bookings.all") ? "Every payment and refund across all outlets" : `Payments and refunds at ${me?.outlet_name}`}
       actions={<button className="btn" onClick={exportCsv}><Download size={15} />Export CSV</button>}>
-      <div className="grid g3" style={{ marginBottom: 16 }}>
-        <Kpi label="Payments received" value={rm(data?.totals?.payments)} />
+      <div className="kpi5" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 12, marginBottom: 16 }}>
+        <Kpi label="Total sales" value={rm(data?.totals?.total_sales)} hint="Invoices in the range, paid or not" />
+        <Kpi label="Actual collection" value={rm(data?.totals?.collection)} hint={Number(data?.totals?.from_balances) ? `Excl. ${rm(data?.totals?.from_balances)} from wallet / deposit balances` : "Excl. wallet / deposit balances"} />
         <Kpi label="Refunded" value={rm(data?.totals?.refunds)} tone="#C2514A" />
-        <Kpi label="Net" value={rm(data?.totals?.net)} hint={`${data?.count ?? 0} transactions`} />
+        <Kpi label="Net collection" value={rm(data?.totals?.net_collection)} hint={`${data?.count ?? 0} transactions`} />
+        <Kpi label="Outstanding balance" value={rm(data?.totals?.outstanding)} tone={Number(data?.totals?.outstanding) ? "#B7791F" : undefined} hint="Still unpaid on those invoices" />
       </div>
       <div className="card" style={{ marginBottom: 14 }}>
         <div className="row" style={{ flexWrap: "wrap", alignItems: "flex-end", gap: 10 }}>
