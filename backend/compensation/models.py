@@ -178,3 +178,49 @@ class Payslip(models.Model):
 
     class Meta:
         unique_together = ("staff", "year", "month")
+
+
+
+class ManagerCommission(models.Model):
+    """A manager's outlet commission, separate from her personal sales commission and service points.
+    Type A: outlet sales × rate. Type B: (outlet sales − her own sales at the outlet) × rate. The rate is the tier
+    her outlet's achievement (% of the outlet target) falls in; with no matching tier, the base rate."""
+
+    class Kind(models.TextChoices):
+        A = "A", "Type A – total outlet sales"
+        B = "B", "Type B – outlet sales excluding her personal sales"
+
+    staff = models.OneToOneField("people.StaffProfile", on_delete=models.CASCADE, related_name="manager_commission")
+    active = models.BooleanField(default=True)
+    kind = models.CharField(max_length=1, choices=Kind.choices, default=Kind.A)
+    outlet = models.ForeignKey("core.Outlet", on_delete=models.PROTECT, related_name="+")
+    target = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, help_text="Outlet sales target / month")
+    rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0"),
+                               help_text="% used when no achievement tier applies (or none are set)")
+    tiers = models.JSONField(default=list, blank=True,
+                             help_text='[{"from": "80", "to": "100", "rate": "0.5"}, ...] — % of the outlet target achieved')
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class ManagerCommissionStatement(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT"
+        APPROVED = "APPROVED"
+
+    staff = models.ForeignKey("people.StaffProfile", on_delete=models.CASCADE, related_name="manager_statements")
+    year = models.PositiveSmallIntegerField()
+    month = models.PositiveSmallIntegerField()
+    outlet = models.ForeignKey("core.Outlet", on_delete=models.PROTECT, related_name="+")
+    kind = models.CharField(max_length=1)
+    outlet_sales = models.DecimalField(max_digits=14, decimal_places=2)
+    personal_sales = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    base = models.DecimalField(max_digits=14, decimal_places=2, help_text="Sales the rate is applied to")
+    target = models.DecimalField(max_digits=12, decimal_places=2, null=True)
+    achievement = models.DecimalField(max_digits=7, decimal_places=2, null=True, help_text="% of target")
+    rate = models.DecimalField(max_digits=5, decimal_places=2)
+    commission = models.DecimalField(max_digits=12, decimal_places=2)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.DRAFT)
+    computed_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("staff", "year", "month")

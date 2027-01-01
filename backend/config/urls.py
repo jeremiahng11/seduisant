@@ -69,6 +69,8 @@ r.register("hr/extra-hours-permissions", wf.ExtraHoursPermissionViewSet, basenam
 r.register("commission/rules", comp.RuleViewSet, basename="commissionrule")
 r.register("commission/targets", comp.TargetViewSet, basename="target")
 r.register("commission/plans", comp.PlanViewSet, basename="commission-plan")
+r.register("commission/managers", comp.ManagerCommissionViewSet, basename="commission-manager")
+r.register("commission/manager-statements", comp.ManagerStatementViewSet, basename="commission-manager-statement")
 r.register("commission/statements", comp.StatementViewSet, basename="statement")
 r.register("payroll/salaries", comp.SalaryViewSet, basename="salary")
 r.register("payroll/payslips", comp.PayslipViewSet, basename="payslip")

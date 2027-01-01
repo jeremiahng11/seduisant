@@ -6,7 +6,7 @@ from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 
 from compensation import services
-from compensation.models import (CommissionPlan, CommissionRule, CommissionStatement, MonthlyTarget, PayItem, Payslip,
+from compensation.models import (CommissionPlan, CommissionRule, ManagerCommission, ManagerCommissionStatement, CommissionStatement, MonthlyTarget, PayItem, Payslip,
                                  SalaryProfile)
 from core import audit
 from core.errors import BusinessError
@@ -84,6 +84,64 @@ class PlanViewSet(viewsets.ModelViewSet):
             raise BusinessError("standard_plan", "The standard plan can't be removed; switch it off instead.")
         audit.log("commission.plan.delete", entity="CommissionPlan", entity_id=p.pk, before=PlanSerializer(p).data)
         p.delete()
+
+
+class ManagerCommissionSerializer(serializers.ModelSerializer):
+    staff_name = serializers.CharField(source="staff.user.name", read_only=True)
+    outlet_name = serializers.CharField(source="outlet.name", read_only=True)
+
+    class Meta:
+        model = ManagerCommission
+        fields = ["id", "staff", "staff_name", "active", "kind", "outlet", "outlet_name", "target", "rate", "tiers"]
+
+    def validate_tiers(self, v):
+        return PlanSerializer().validate_tiers(v)
+
+
+class ManagerCommissionViewSet(viewsets.ModelViewSet):
+    """Each manager's outlet commission settings (rates only; amounts are under payroll)."""
+    serializer_class = ManagerCommissionSerializer
+    permission_classes = [HasCap.of("commission.rules")]
+    queryset = ManagerCommission.objects.select_related("staff__user", "outlet").order_by("staff__user__name")
+
+    def perform_create(self, ser):
+        m = ser.save()
+        audit.log("commission.manager.create", entity="ManagerCommission", entity_id=m.pk, after=ser.data)
+
+    def perform_update(self, ser):
+        before = ManagerCommissionSerializer(ser.instance).data
+        m = ser.save()
+        audit.log("commission.manager.update", entity="ManagerCommission", entity_id=m.pk, before=before, after=ser.data)
+
+    def perform_destroy(self, m):
+        audit.log("commission.manager.delete", entity="ManagerCommission", entity_id=m.pk, before=ManagerCommissionSerializer(m).data)
+        m.delete()
+
+    @action(detail=True, methods=["get"], permission_classes=[HasCap.of("payroll.view")])
+    def preview(self, request, pk=None):
+        """This month so far (or ?year=&month=): outlet sales, her sales, achievement, rate and commission."""
+        m = self.get_object()
+        now = timezone.localdate()
+        y, mo = int(request.query_params.get("year", now.year)), int(request.query_params.get("month", now.month))
+        d = services.compute_manager_statement(m.staff, y, mo, save=False) or {}
+        return Response({k: (str(v) if v is not None and not hasattr(v, "pk") else (v.name if hasattr(v, "pk") else None))
+                         for k, v in d.items()} | {"year": y, "month": mo})
+
+
+class ManagerStatementSerializer(serializers.ModelSerializer):
+    staff_name = serializers.CharField(source="staff.user.name", read_only=True)
+    outlet_name = serializers.CharField(source="outlet.name", read_only=True)
+
+    class Meta:
+        model = ManagerCommissionStatement
+        fields = "__all__"
+
+
+class ManagerStatementViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    serializer_class = ManagerStatementSerializer
+    permission_classes = [HasCap.of("payroll.view")]
+    queryset = ManagerCommissionStatement.objects.select_related("staff__user", "outlet").order_by("-year", "-month")
+    filterset_fields = ["year", "month", "staff"]
 
 
 @api_view(["POST"])

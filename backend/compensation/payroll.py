@@ -68,6 +68,12 @@ def build(sal: SalaryProfile, year, month):
             lines.append({"label": "Commission", "amount": str(D(stmt.commission)), "type": "earning"})
         if stmt.tl_override:
             lines.append({"label": "Team-leader override", "amount": str(D(stmt.tl_override)), "type": "earning"})
+    from compensation.models import ManagerCommissionStatement
+    mstmt = ManagerCommissionStatement.objects.filter(staff=staff, year=year, month=month).select_related("outlet").first()
+    if mstmt and mstmt.commission:
+        earn["commission"] += D(mstmt.commission)
+        lines.append({"label": f"Manager commission ({mstmt.outlet.code}, Type {mstmt.kind})", "amount": str(D(mstmt.commission)),
+                      "type": "earning"})
     unpaid, other_deductions = ZERO, ZERO
     manual_unpaid = PayItem.objects.filter(staff=staff, year=year, month=month, kind=PayItem.Kind.UNPAID_LEAVE).exists()
     ul_days = unpaid_leave_days(staff, year, month)
@@ -155,6 +161,8 @@ def run(year, month, by):
         stmt = CommissionStatement.objects.filter(staff=sal.staff, year=year, month=month).first()
         if stmt is None or stmt.status != CommissionStatement.Status.APPROVED:
             compute_statement(sal.staff, year, month, save=True)
+        from compensation.services import compute_manager_statement
+        compute_manager_statement(sal.staff, year, month, save=True)   # outlet commission, separate
         data = build(sal, year, month)
         Payslip.objects.update_or_create(staff=sal.staff, year=year, month=month,
                                          defaults={**data, "generated_at": timezone.now()})
