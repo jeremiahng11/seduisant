@@ -84,3 +84,19 @@ def test_first_phone_registered_and_no_selfie_needed(api, cindy, jb):
     # a different phone later needs approval
     r = c.post("/api/attendance/clock", {"qr": kiosk_token(jb.pk)}, format="multipart", HTTP_X_DEVICE_ID="phone-2")
     assert r.data["result"] == "BLOCKED" and not r.data["checks"]["device"]["ok"]
+
+
+def test_worked_on_day_off(api, manager, hq, cindy, jb):
+    """Rostered OFF but she clocked in: flagged 'Worked on day off' on the attendance page and report."""
+    from people.models import Shift
+    sp = cindy.staff_profile
+    day = timezone.localdate() - timedelta(days=2)
+    Shift.objects.update_or_create(staff=sp, date=day, defaults=dict(outlet=jb, kind="OFF", start=None, end=None, published=True))
+    _ev(sp, jb, "IN", day, 11, 0)
+    _ev(sp, jb, "OUT", day, 17, 0)
+    row = next(x for x in api(manager).get("/api/attendance/day", {"date": day.isoformat()}).data["rows"] if x["staff"] == sp.pk)
+    assert row["worked_off"] and "Worked on day off" in row["flags"] and row["late_min"] == 0
+    r = api(hq).get("/api/reports/attendance", {"from": day.isoformat(), "to": day.isoformat()})
+    assert r.status_code == 200
+    rows = r.data["rows"] if isinstance(r.data, dict) and "rows" in r.data else r.data
+    assert any(x.get("status") == "Worked on day off" for x in rows), rows

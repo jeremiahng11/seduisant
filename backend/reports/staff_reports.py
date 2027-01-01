@@ -75,7 +75,7 @@ def attendance(c):
         excused = ", ".join(x for x, ok in (("late", a.get("late_excused")), ("early", a.get("early_excused"))) if ok)
         rm_ = a.get("remark")
         status = leave.get((sid, day)) or (
-            "Off" if s and s.kind == "OFF" else
+            ("Worked on day off" if first else "Off") if s and s.kind == "OFF" else
             "Present" if first else ("Absent" if s and s.kind in ("WORK", "STAND_IN") and day < timezone.localdate() else
                                      "Not clocked in"))
         rows.append({"date": day, "staff": d.get("name", ""), "outlet": d["outlet"],
