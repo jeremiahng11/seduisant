@@ -42,6 +42,7 @@ export function Commission() {
           <b>Service points</b> = Normal SP entitlement × 100% when the target is reached, otherwise × the below-target %. Not prorated by days.<br />
           <span className="small muted">Example: target RM18,000; salon RM17,000 + Yuan Wei Chicken RM3,000 (own 5%) = valid RM20,000 → Rate A 17,000 × 5% = RM850; Rate B 17,000 × tier %; chicken 3,000 × 5% = RM150. Service points count only for treatments confirmed by both beautician and client.</span></div>
       </div>
+      <RatesExcel />
       <CommissionPlans staff={staff} />
       <ManagerCommissions staff={staff} />
       <div className="grid g2">
@@ -180,6 +181,52 @@ function CommissionPlans({ staff }: { staff: any[] }) {
         <span className="small muted">Her personal sales target for each month is set under Monthly targets (or a default target here).</span>
       </div>
       {edit && <PlanForm plan={edit} onClose={(saved) => { setEdit(null); setAddFor(""); if (saved) qc.invalidateQueries({ queryKey: ["plans"] }); }} />}
+    </div>
+  );
+}
+
+function RatesExcel() {
+  const qc = useQueryClient();
+  const now = new Date();
+  const [ym, setYm] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`);
+  const [file, setFile] = useState<File | null>(null);
+  const [res, setRes] = useState<any>(null);
+  const [err, setErr] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [y, m] = ym.split("-");
+  const send = async (dry: boolean) => {
+    if (!file) return;
+    setErr(null); setBusy(true);
+    const form = new FormData();
+    form.append("file", file); form.append("year", y); form.append("month", String(Number(m))); form.append("dry_run", dry ? "1" : "0");
+    try {
+      const r = await api("/commission/rates-upload", { form });
+      setRes(r);
+      if (r.saved) ["plans", "mgr-comm", "targets", "catalog"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+    } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <div className="card col" style={{ marginBottom: 16 }}>
+      <div className="row wrap" style={{ gap: 8 }}>
+        <h3 className="grow">Upload rates by Excel</h3>
+        <Field label="Month (for monthly targets)"><input className="input" type="month" value={ym} onChange={(e) => { setYm(e.target.value); setRes(null); }} /></Field>
+        <button className="btn" onClick={async () => { setErr(null); try { await download(`/commission/rates-template?year=${y}&month=${Number(m)}`, `Commission_rates_${ym}.xlsx`); } catch (e) { setErr(e); } }}><Download size={15} />Download template</button>
+      </div>
+      <div className="small muted">The template is filled with today's settings: <b>Staff rates</b> (standard plan, each person's own Rate A / Rate B / service points and her monthly target), <b>Manager commission</b> and <b>Item rates</b>. Change the yellow cells and upload it. It's checked first and nothing is saved until you confirm.</div>
+      <div className="row wrap" style={{ gap: 8 }}>
+        <input type="file" accept=".xlsx" onChange={(e) => { setFile(e.target.files?.[0] || null); setRes(null); }} />
+        <button className="btn" disabled={!file || busy} onClick={() => send(true)}>Check file</button>
+        {res && !res.saved && res.error_count === 0 && res.change_count > 0 && <button className="btn p" disabled={busy} onClick={() => send(false)}>Save {res.change_count} change{res.change_count === 1 ? "" : "s"}</button>}
+      </div>
+      <ErrorText error={err} />
+      {res && <div className="col" style={{ gap: 6 }}>
+        {res.saved && <div className="note small">Saved {res.change_count} change{res.change_count === 1 ? "" : "s"}. They're in the audit trail.</div>}
+        {res.error_count > 0 && <div className="note small" style={{ color: "#A4452C" }}><b>{res.error_count} problem{res.error_count === 1 ? "" : "s"} — nothing saved. Fix the file and check it again.</b>
+          <ul style={{ margin: "4px 0 0 16px" }}>{res.errors.map((e: string, i: number) => <li key={i}>{e}</li>)}</ul></div>}
+        {res.error_count === 0 && res.change_count === 0 && <div className="small muted">No changes found in the file.</div>}
+        {res.change_count > 0 && <table className="t small"><thead><tr><th>Sheet</th><th>Who / item</th><th>Change</th></tr></thead>
+          <tbody>{res.changes.map((c: any, i: number) => <tr key={i}><td>{c.sheet}</td><td>{c.who}</td><td>{c.what}</td></tr>)}</tbody></table>}
+      </div>}
     </div>
   );
 }

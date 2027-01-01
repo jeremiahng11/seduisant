@@ -144,6 +144,43 @@ class ManagerStatementViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, 
     filterset_fields = ["year", "month", "staff"]
 
 
+def _year_month(src):
+    now = timezone.localdate()
+    try:
+        y, m = int(src.get("year") or now.year), int(src.get("month") or now.month)
+        assert 1 <= m <= 12 and 2000 <= y <= 2100
+    except (ValueError, AssertionError):
+        raise BusinessError("bad_month", "Choose a month")
+    return y, m
+
+
+@api_view(["GET"])
+@permission_classes([HasCap.of("commission.rules")])
+def rates_template(request):
+    """Excel workbook with everyone's current rates, manager commission and item rates, ready to edit."""
+    from django.http import HttpResponse
+    from compensation import rates_excel
+    y, m = _year_month(request.query_params)
+    audit.log("commission.rates_template", entity="CommissionPlan", after={"month": f"{y}-{m:02d}"})
+    resp = HttpResponse(rates_excel.template(y, m),
+                        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    resp["Content-Disposition"] = f'attachment; filename="Commission_rates_{y}-{m:02d}.xlsx"'
+    return resp
+
+
+@api_view(["POST"])
+@permission_classes([HasCap.of("commission.rules")])
+def rates_upload(request):
+    """{file, year, month, dry_run=1}: check first (every change listed), then save with dry_run=0."""
+    from compensation import rates_excel
+    f = request.FILES.get("file")
+    if not f:
+        raise BusinessError("no_file", "Choose the rates file (.xlsx).")
+    y, m = _year_month(request.data)
+    dry = str(request.data.get("dry_run", "1")).lower() not in ("0", "false", "no")
+    return Response(rates_excel.upload(f.read(), y, m, request.user, dry))
+
+
 @api_view(["POST"])
 @permission_classes([HasCap.of("commission.rules", "payroll.view")])
 def plan_calculator(request):
