@@ -87,7 +87,8 @@ def _check_sms_code(phone, code):
 def _tokens(user):
     audit.log("auth.signin", actor=user, outlet=user.outlet_id, entity="User", entity_id=user.pk,
               after={"mfa": user.mfa_enabled})
-    refresh = RefreshToken.for_user(user)
+    from core.sessions import issue
+    refresh = issue(user)
     return Response({"access": str(refresh.access_token), "refresh": str(refresh), "user": MeSerializer(user).data})
 
 
@@ -640,6 +641,8 @@ class UserSerializer(serializers.ModelSerializer):
                          "password_changed": pw_changed})
         if pw_changed:
             audit.log("auth.password_reset_by_admin", entity="User", entity_id=user.pk, after={"user": user.name})
+            from core.sessions import sign_out_everywhere
+            sign_out_everywhere(user)             # the old password's sign-ins end too
         return user
 
 
@@ -1105,7 +1108,24 @@ def _account_views():
             raise BusinessError("bad_date", "Enter her last working day.")
         return Response(user_delete.resign(user, request.user, day, str(request.data.get("note", ""))))
 
-    return account_delete, account_resign
+    @api_view(["POST"])
+    @permission_classes([IsAuthenticated])
+    def account_sign_out(request, user_id):
+        """Sign a staff member or client out of every phone, tablet and computer. Owner / HQ Admin / users.manage."""
+        from core.sessions import sign_out_everywhere
+        user = User.objects.filter(pk=user_id).first()
+        if user is None:
+            raise BusinessError("not_found", "That account doesn't exist.", 404)
+        if not (request.user.role in (Role.OWNER, Role.HQ_ADMIN) or request.user.has_cap("users.manage")):
+            raise BusinessError("forbidden", "Only admins can sign people out.", 403)
+        if user.role == Role.OWNER and request.user.role != Role.OWNER:
+            raise BusinessError("forbidden", "Only the Owner can sign the Owner out.", 403)
+        sign_out_everywhere(user)
+        audit.log("auth.sign_out_everywhere", actor=request.user, entity="User", entity_id=user.pk,
+                  after={"user": user.name, "self": user.pk == request.user.pk})
+        return Response({"ok": True})
+
+    return account_delete, account_resign, account_sign_out
 
 
-account_delete, account_resign = _account_views()
+account_delete, account_resign, account_sign_out = _account_views()

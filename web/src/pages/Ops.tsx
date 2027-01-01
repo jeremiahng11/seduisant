@@ -1,4 +1,4 @@
-import { DeleteAccount, Resignation } from "../components/AccountRemoval";
+import { DeleteAccount, Resignation, SignOutEverywhere } from "../components/AccountRemoval";
 import { AuditTools } from "./Extra";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -438,7 +438,8 @@ export function Users() {
             <span className="small muted">Her main outlet stays the one above (pay, leave approval, her manager). She appears in the calendar, roster and clock-in of these outlets too. Anyone rostered at another outlet also shows there for that week, even without ticking it.</span>
           </Field>}
           <label className="row note"><Toggle on={!!form.is_beautician} onChange={(v) => setForm({ ...form, is_beautician: v })} /><span><b>Also performs treatments</b><br /><span className="small muted">Gets her own schedule, clients and commission — sees only her own figures.</span></span></label>
-          {form.id && <label className="row"><Toggle on={form.is_active} onChange={(v) => setForm({ ...form, is_active: v })} />Account active</label>}
+          {form.id && <label className="row"><Toggle on={form.is_active} onChange={(v) => setForm({ ...form, is_active: v })} /><span>Account active{!form.is_active && <span className="small" style={{ color: "#9A5B13" }}> · when you save, she's signed out of every device and can't sign in</span>}</span></label>}
+          {form.id && form.is_active && form.id !== me?.id && (form.role !== "OWNER" || me?.role === "OWNER") && <SignOutEverywhere userId={form.id} name={form.name} />}
           {form.id && form.role !== "CLIENT" && <MfaRow user={form} />}
           {form.id && form.staff_id && form.role !== "OWNER" && form.id !== me?.id && (can("hr.manage") || ["OWNER", "HQ_ADMIN"].includes(me?.role || "")) && <Resignation user={form} />}
           {form.id && form.role !== "OWNER" && form.id !== me?.id && ["OWNER", "HQ_ADMIN"].includes(me?.role || "") && <DeleteAccount userId={form.id} name={form.name} kind="staff" onDone={() => setForm(null)} />}

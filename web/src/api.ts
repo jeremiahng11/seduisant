@@ -32,7 +32,15 @@ async function refresh(): Promise<boolean> {
   const r = localStorage.getItem("refresh");
   if (!r) return false;
   const res = await fetch(`${BASE}/auth/refresh`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refresh: r }) });
-  if (!res.ok) return false;
+  if (!res.ok) {
+    // disabled by an admin, or signed out of all devices: say so on the sign-in page
+    try {
+      const j = await res.json();
+      const code = j?.code || j?.detail?.code;
+      if (code === "account_disabled" || code === "signed_out") sessionStorage.setItem("signout_reason", code);
+    } catch { /* not JSON */ }
+    return false;
+  }
   const j = await res.json();
   localStorage.setItem("access", j.access);
   if (j.refresh) localStorage.setItem("refresh", j.refresh);
@@ -58,7 +66,8 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     refreshing = refreshing || refresh().finally(() => (refreshing = null));
     if (await refreshing) return api(path, opts, false);
     localStorage.removeItem("access");
-    location.href = "/login";
+    localStorage.removeItem("refresh");
+    location.href = location.pathname.startsWith("/staff") ? "/staff" : "/login";
   }
   const text = await res.text();
   let data: any = null;
