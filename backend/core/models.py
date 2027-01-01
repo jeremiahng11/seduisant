@@ -64,6 +64,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     revoked_caps = models.JSONField(default=list, blank=True, help_text="Capabilities removed from the role")
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False, help_text="Django admin site access")
+    deleted_at = models.DateTimeField(null=True, blank=True,
+                                      help_text="Deleted by an admin; kept only because past records (sales, payroll) name them")
     date_joined = models.DateTimeField(default=timezone.now)
 
     USERNAME_FIELD = "phone"

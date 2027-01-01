@@ -59,3 +59,9 @@ def prune_api_log():
     days = max(30, int(os.environ.get("API_LOG_DAYS", "365")))
     n, _ = ApiRequestLog.objects.filter(at__lt=timezone.now() - timedelta(days=days)).delete()
     return n
+
+
+@shared_task
+def deactivate_leavers():
+    from core.user_delete import deactivate_leavers as run
+    return run()

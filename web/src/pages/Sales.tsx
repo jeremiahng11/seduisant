@@ -4,6 +4,7 @@ import { Download, FileText, ImagePlus, Plus, Send, Trash2 } from "lucide-react"
 import { CURRENCY, api, download, fmtDateTime, isoDate, list, rm, LOC } from "../api";
 import { useAuth } from "../auth";
 import { useProtected } from "../components/Layout";
+import { DeleteAccount } from "../components/AccountRemoval";
 import { Avatar, Badge, Drawer, ErrorText, Field, matches, Modal, Page, SearchBox } from "../components/ui";
 import { EStatus, IssueEInvoice } from "./EInvoice";
 import { lineProblem, newLine, PaymentLines, toBody, usePaymentSetup, type PayLine } from "../components/payments";
@@ -1338,7 +1339,7 @@ function LinkConsultants({ onClose }: { onClose: () => void }) {
 
 /* ---------------- Clients ---------------- */
 export function Clients() {
-  const { can } = useAuth();
+  const { can, me } = useAuth() as any;
   const qc = useQueryClient();
   const [q, setQ] = useState("");
   const [has, setHas] = useState("");
@@ -1457,6 +1458,7 @@ export function Clients() {
           ))}
           {sel.skin_notes && <div className="note small">{sel.skin_notes}</div>}
           <ClientHistory clientId={selId} />
+          {["OWNER", "HQ_ADMIN"].includes(me?.role || "") && <DeleteAccount key={sel.id} userId={sel.user} name={sel.name} kind="client" onDone={() => setSelId(null)} />}
         </Drawer>
       )}
       {assignFor && <AssignClients ids={assignFor} onClose={(done) => { setAssignFor(null); if (done) { setPicked([]); qc.invalidateQueries({ queryKey: ["clients"] }); if (selId) qc.invalidateQueries({ queryKey: ["client", selId] }); } }} />}

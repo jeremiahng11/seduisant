@@ -139,6 +139,8 @@ api = [
     path("settings/invoice", inv_settings.invoice_settings),
     path("settings/referral", referral_settings),
     path("settings/pin-rules", pin_rules),
+    path("accounts/<int:user_id>/delete", core.account_delete),
+    path("accounts/<int:user_id>/resign", core.account_resign),
     path("settings/trial-credit", trial_credit_settings),
     path("pins/today", core.pins_today),
     path("pins/<int:outlet_id>/reveal", core.pin_reveal),
