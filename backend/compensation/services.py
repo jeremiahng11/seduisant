@@ -83,17 +83,29 @@ def tier_rate(tiers, sales):
     return rows[-1][2] if rows and sales >= rows[-1][0] else Decimal("0")
 
 
-def plan_commission(sales, target, rate_below, rate_achieved, tiers):
+def plan_commission(valid, target, rate_below, rate_achieved, tiers, salon=None):
     """(rate A amount, rate B amount, achieved, tier rate). Pure, for the calculator and tests.
-    Example: target 15,000, sales 22,500 → A 15,000 × 5% = 750; B (22,500 − 15,000) × 1.8% = 135; total 885."""
-    sales = Decimal(str(sales))
-    if target is None or Decimal(str(target)) <= 0:
-        return money(sales * Decimal(str(rate_achieved)) / 100), Decimal("0.00"), True, Decimal("0")
-    target = Decimal(str(target))
-    if sales < target:
-        return money(sales * Decimal(str(rate_below)) / 100), Decimal("0.00"), False, Decimal("0")
-    tr = tier_rate(tiers, sales)
-    return money(target * Decimal(str(rate_achieved)) / 100), money((sales - target) * tr / 100), True, tr
+    Qualification uses Total Valid Sales (incl. items with their own rate that count towards targets); the rates are
+    applied to Commissionable Salon Sales (normal-commission items only).
+    Example: target 18,000, valid 20,000, salon 17,000 → A 17,000 × 5% = 850; B 17,000 × 1% = 170."""
+    valid = Decimal(str(valid))
+    salon = valid if salon is None else Decimal(str(salon))
+    if target is not None and Decimal(str(target)) > 0 and valid < Decimal(str(target)):
+        return money(salon * Decimal(str(rate_below)) / 100), Decimal("0.00"), False, Decimal("0")
+    tr = tier_rate(tiers, valid)
+    return money(salon * Decimal(str(rate_achieved)) / 100), money(salon * tr / 100), True, tr
+
+
+def line_item(line):
+    return line.service or line.package or line.product
+
+
+def item_treatment(line):
+    """(counts towards targets, mode, own rate) for an invoice line. Other charges: normal, counted."""
+    it = line_item(line)
+    if it is None:
+        return True, "NORMAL", None
+    return it.counts_to_target, it.commission_mode, it.own_commission_rate
 
 
 # ---------------- Rate resolution ----------------
@@ -209,19 +221,34 @@ def compute_statement(staff, year, month, save=True):
 
     first, last = month_bounds(year, month)
     plan = plan_for(staff)
-    sales = Decimal("0")
+    sales = Decimal("0")        # Total Valid Sales (target qualification)
+    salon = Decimal("0")        # Commissionable Salon Sales (Rate A / B amounts)
+    indep_sales = indep = Decimal("0")
     normal = Decimal("0")
     lines = []
     for line, amount, when in staff_sales_lines(staff, year, month):
-        rate = resolve_rate(staff, line, timezone.localtime(when).date())
-        if rate is None:
-            if plan is None:
-                continue
-            rate = Decimal("0")             # the sales-target plan counts every credited sale
-        sales += amount
-        normal += amount * rate / Decimal("100")
-        lines.append({"line": line.pk, "invoice": line.invoice.code, "amount": str(money(amount)), "rate": str(rate),
-                      "date": timezone.localtime(when).date().isoformat(), "refund": amount < 0})
+        counts, mode, own = item_treatment(line)
+        if counts:
+            sales += amount
+        kind = "normal"
+        if mode == "OWN":
+            rate = Decimal(str(own or 0))
+            indep_sales += amount
+            indep += amount * rate / Decimal("100")
+            kind = "own rate"
+        elif mode == "NONE":
+            rate, kind = Decimal("0"), "no commission"
+        else:
+            rate = resolve_rate(staff, line, timezone.localtime(when).date())
+            if rate is None:
+                if plan is None and not counts:
+                    continue
+                rate = Decimal("0")             # the sales-target plan counts every credited sale
+            salon += amount
+            normal += amount * rate / Decimal("100")     # item-rate commission (paid only when no plan applies)
+        lines.append({"line": line.pk, "invoice": line.invoice.code, "item": str(line_item(line) or line.description or ""),
+                      "amount": str(money(amount)), "rate": None if rate is None else str(rate), "kind": kind,
+                      "counts_to_target": counts, "date": timezone.localtime(when).date().isoformat(), "refund": amount < 0})
 
     sp = (AppointmentItem.objects.filter(sp_status=AppointmentItem.SPStatus.ELIGIBLE,
                                          sp_verified_at__date__gte=first, sp_verified_at__date__lte=last)
@@ -240,12 +267,17 @@ def compute_statement(staff, year, month, save=True):
     com_a = com_b = None
     commission, formula = res.commission, f"{money(normal)} × {res.applicable_factor} × ({res.actual_days} ÷ {total_days})"
     if plan is not None:
-        com_a, com_b, achieved, tr = plan_commission(sales, target, plan.rate_below, plan.rate_achieved, plan.tiers)
+        com_a, com_b, achieved, tr = plan_commission(sales, target, plan.rate_below, plan.rate_achieved, plan.tiers, salon)
         commission = money(com_a + com_b)
         res.target_achieved = achieved
         sp_pts = money(sp if achieved else sp * Decimal(str(plan.sp_below)) / 100)
-        formula = (f"Rate A {'target ' + str(money(target)) + ' × ' + str(plan.rate_achieved) if achieved and target else 'sales ' + str(money(sales)) + ' × ' + str(plan.rate_below if target else plan.rate_achieved)}% = {com_a}"
-                   + (f"; Rate B ({money(sales)} − {money(target)}) × {tr}% = {com_b}" if achieved and target else ""))
+        formula = (f"Valid sales {money(sales)} vs target {money(target) if target else '—'}: "
+                   f"Rate A {money(salon)} × {plan.rate_achieved if achieved else plan.rate_below}% = {com_a}"
+                   + (f"; Rate B {money(salon)} × {tr}% = {com_b}" if com_b else ""))
+    indep = money(indep)
+    if indep:
+        commission = money(commission + indep)
+        formula += f"; own-rate items {money(indep_sales)} → {indep}"
 
     tl = Decimal("0")
     if staff.is_team_leader and staff.tl_override_enabled and staff.tl_override_rate:
@@ -257,6 +289,7 @@ def compute_statement(staff, year, month, save=True):
                 actual_days=res.actual_days, normal_commission=money(normal), commission=commission,
                 normal_service_points=money(sp), service_points=sp_pts, tl_override=tl,
                 commission_a=com_a, commission_b=com_b,
+                salon_sales=money(salon), independent_sales=money(indep_sales), independent_commission=indep,
                 breakdown={"lines": lines, "basis": "payments received (unpaid balances excluded)",
                            "plan": "sales target (Rate A + Rate B)" if plan is not None else "item rates",
                            "formula": formula,
@@ -276,25 +309,38 @@ def previous_month(today=None):
 
 
 # ---------------- Manager (outlet) commission ----------------
-def outlet_sales(outlet_id, start, end):
-    """Customer payments received at the outlet in [start, end), less refunds. Deposits count when they're used on
-    the treatment invoice (not when paid), package-session 'payments' aren't money — as for personal commission."""
+def outlet_sales(outlet_id, start, end, exclude_staff=None):
+    """(valid, salon) customer payments received at the outlet in [start, end), less refunds. Valid = items counting
+    towards targets; salon = normal-commission items. Deposits count when used; package sessions aren't money.
+    exclude_staff: also return her own credited (valid, salon) at the outlet."""
     from sales.models import Payment, RefundLine
-    total = Decimal("0")
+    valid = salon = Decimal("0")
+
+    def add(line, amt):
+        nonlocal valid, salon
+        counts, mode, _own = item_treatment(line)
+        if counts:
+            valid += amt
+        if mode == "NORMAL":
+            salon += amt
+
     pays = (Payment.objects.filter(at__gte=start, at__lt=end, invoice__outlet_id=outlet_id)
-            .exclude(method=Payment.Method.PACKAGE).select_related("invoice").prefetch_related("invoice__lines__service"))
+            .exclude(method=Payment.Method.PACKAGE).select_related("invoice")
+            .prefetch_related("invoice__lines__service", "invoice__lines__product", "invoice__lines__package"))
     for p in pays:
         lines = list(p.invoice.lines.all())
         gross = sum((l.unit_price * l.qty for l in lines), Decimal("0"))
         if not gross:
             continue
-        dep = sum((l.unit_price * l.qty for l in lines if l.service_id and l.service.is_deposit), Decimal("0"))
-        total += p.amount * (gross - dep) / gross
+        for l in lines:
+            if l.service_id and l.service.is_deposit:
+                continue
+            add(l, p.amount * (l.unit_price * l.qty) / gross)
     for rl in RefundLine.objects.filter(refund__at__gte=start, refund__at__lt=end, line__invoice__outlet_id=outlet_id) \
-            .select_related("line__service"):
+            .select_related("line__service", "line__product", "line__package"):
         if not (rl.line.service_id and rl.line.service.is_deposit):
-            total -= rl.amount
-    return total
+            add(rl.line, -rl.amount)
+    return valid, salon
 
 
 def manager_rate(base_rate, tiers, achievement):
@@ -317,15 +363,16 @@ def compute_manager_statement(staff, year, month, save=True):
     if mc is None:
         return None
     start, end = _month_window(year, month)
-    o_sales = outlet_sales(mc.outlet_id, start, end)
+    o_sales, o_salon = outlet_sales(mc.outlet_id, start, end)     # valid sales set achievement; salon sales are paid on
     personal = Decimal("0")
-    if mc.kind == "B":
-        personal = sum((amt for _sid, line, amt, _w in credited_amounts(start, end, [staff.pk])
-                        if line.invoice.outlet_id == mc.outlet_id), Decimal("0"))
-    base = max(o_sales - personal, Decimal("0")) if mc.kind == "B" else o_sales
+    if mc.kind == "B":      # her own normal-commission sales at the outlet
+        personal = sum((amt for sid, line, amt, _w in credited_amounts(start, end, [staff.pk])
+                        if sid == staff.pk and line.invoice.outlet_id == mc.outlet_id and item_treatment(line)[1] == "NORMAL"),
+                       Decimal("0"))
+    base = max(o_salon - personal, Decimal("0")) if mc.kind == "B" else o_salon
     ach = (money(o_sales * 100 / mc.target) if mc.target else None)
     rate = manager_rate(mc.rate, mc.tiers, ach)
-    data = dict(outlet=mc.outlet, kind=mc.kind, outlet_sales=money(o_sales), personal_sales=money(personal),
+    data = dict(outlet=mc.outlet, kind=mc.kind, outlet_sales=money(o_sales), salon_sales=money(o_salon), personal_sales=money(personal),
                 base=money(base), target=mc.target, achievement=ach, rate=rate, commission=money(base * rate / 100))
     if not save:
         return data

@@ -91,6 +91,11 @@ class CommissionStatement(models.Model):
     tl_override = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
     commission_a = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, help_text="Rate A, basic")
     commission_b = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, help_text="Rate B, extra sales bonus")
+    salon_sales = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True,
+                                      help_text="Commissionable salon sales (Rate A / B applied to this)")
+    independent_sales = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    independent_commission = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"),
+                                                 help_text="Items with their own commission rate")
     breakdown = models.JSONField(default=dict)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.DRAFT)
     computed_at = models.DateTimeField(auto_now=True)
@@ -212,7 +217,8 @@ class ManagerCommissionStatement(models.Model):
     month = models.PositiveSmallIntegerField()
     outlet = models.ForeignKey("core.Outlet", on_delete=models.PROTECT, related_name="+")
     kind = models.CharField(max_length=1)
-    outlet_sales = models.DecimalField(max_digits=14, decimal_places=2)
+    outlet_sales = models.DecimalField(max_digits=14, decimal_places=2, help_text="Valid sales (set achievement)")
+    salon_sales = models.DecimalField(max_digits=14, decimal_places=2, null=True, help_text="Normal-commission sales")
     personal_sales = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
     base = models.DecimalField(max_digits=14, decimal_places=2, help_text="Sales the rate is applied to")
     target = models.DecimalField(max_digits=12, decimal_places=2, null=True)

@@ -695,6 +695,8 @@ const NOUN: Record<string, string> = { services: "service", products: "product",
 
 function PriceTable({ kind }: { kind: string }) {
   const qc = useQueryClient();
+  const { can } = useAuth();
+  const comRules = can("commission.rules");
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("");
   const [showOff, setShowOff] = useState(false);
@@ -748,7 +750,7 @@ function PriceTable({ kind }: { kind: string }) {
         }}>Switch them all on</button>
         <button className="btn sm" style={{ marginLeft: 6 }} onClick={() => setShowOff(true)}>Show them</button></div>}
       <table className="t">
-        <thead><tr><th>Item</th><th className="num">Minimum</th><th className="num">Normal</th><th className="num">Maximum</th><th className="num" title="Most % off the maximum price staff may give. Empty = company limit">Max off</th>{kind === "services" && <th className="num">Service pts</th>}<th>Outlets</th>{kind === "products" && <th>In app</th>}<th>On</th><th /></tr></thead>
+        <thead><tr><th>Item</th><th className="num">Minimum</th><th className="num">Normal</th><th className="num">Maximum</th><th className="num" title="Most % off the maximum price staff may give. Empty = company limit">Max off</th>{kind === "services" && <th className="num">Service pts</th>}<th title="Whether it counts towards sales targets (Rate A / B qualification) and how commission is paid on it">Commission</th><th>Outlets</th>{kind === "products" && <th>In app</th>}<th>On</th><th /></tr></thead>
         <tbody>{rows.map((r: any) => {
           const e = edit[r.id];
           const cell = (k: string) => e ? <input className="input" style={{ width: 100, textAlign: "right" }} value={e[k] ?? r[k]} onChange={(ev) => setEdit({ ...edit, [r.id]: { ...e, [k]: ev.target.value } })} /> : (k === "service_points" ? r[k] : rm(r[k]));
@@ -767,6 +769,15 @@ function PriceTable({ kind }: { kind: string }) {
                 <select className="input" style={{ width: 70 }} value={e.service_points_mode ?? r.service_points_mode} onChange={(ev) => setEdit({ ...edit, [r.id]: { ...e, service_points_mode: ev.target.value } })}>
                   <option value="RM">RM</option><option value="PCT">%</option></select></div>
                 : Number(r.service_points) ? (r.service_points_mode === "PCT" ? `${Number(r.service_points)}%` : rm(r.service_points)) : <span className="muted">—</span>}</td>}
+              <td style={{ whiteSpace: "nowrap" }}>{e && comRules ? <div className="col" style={{ gap: 4 }}>
+                <select className="input" style={{ width: 150 }} value={e.commission_mode ?? r.commission_mode} onChange={(ev) => setEdit({ ...edit, [r.id]: { ...e, commission_mode: ev.target.value } })}>
+                  <option value="NORMAL">Normal (Rate A + B)</option><option value="OWN">Own rate</option><option value="NONE">No commission</option></select>
+                {(e.commission_mode ?? r.commission_mode) === "OWN" && <input className="input" style={{ width: 150 }} placeholder="Own rate %" value={e.own_commission_rate ?? r.own_commission_rate ?? ""}
+                  onChange={(ev) => setEdit({ ...edit, [r.id]: { ...e, own_commission_rate: ev.target.value } })} />}
+                <label className="small row" style={{ gap: 4 }}><input type="checkbox" checked={e.counts_to_target ?? r.counts_to_target}
+                  onChange={(ev) => setEdit({ ...edit, [r.id]: { ...e, counts_to_target: ev.target.checked } })} />Counts to target</label></div>
+                : <div className="small">{r.commission_mode === "OWN" ? <Badge tone="plum">Own {Number(r.own_commission_rate)}%</Badge> : r.commission_mode === "NONE" ? <Badge tone="grey">None</Badge> : <span className="muted">Normal</span>}
+                  {!r.counts_to_target && <div className="muted">not in target</div>}</div>}</td>
               <td><div className="row" style={{ gap: 4 }}>{outlets.map((o: any) => (
                 <span key={o.id} onClick={e ? () => toggleOutlet(r, o.id) : undefined} style={{ cursor: e ? "pointer" : "default" }}
                   title={e ? (sel.includes(o.id) ? `Click to stop selling at ${o.code}` : `Click to sell at ${o.code}`) : sel.includes(o.id) ? `Sold at ${o.code}` : `Not sold at ${o.code}`}>
@@ -780,7 +791,7 @@ function PriceTable({ kind }: { kind: string }) {
               <td>{e ? <div className="row" style={{ gap: 4 }}><button className="btn sm" onClick={() => setEdit({ ...edit, [r.id]: undefined })}>Cancel</button><button className="btn sm p" onClick={() => save(r)}>Save</button></div>
                 : <button className="btn sm" onClick={() => setEdit({ ...edit, [r.id]: {} })}>Edit</button>}</td></tr>
           );
-        })}{!isLoading && !rows.length && <tr><td className="empty" colSpan={10}>Nothing matches</td></tr>}</tbody>
+        })}{!isLoading && !rows.length && <tr><td className="empty" colSpan={11}>Nothing matches</td></tr>}</tbody>
       </table>
       {photos && <ProductPhotos product={data.find((x: any) => x.id === photos.id) || photos} onClose={() => setPhotos(null)} onChanged={() => qc.invalidateQueries({ queryKey: ["catalog", kind] })} />}
       {adding && <AddItem kind={kind} outlets={outlets} cats={cats} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); qc.invalidateQueries({ queryKey: ["catalog", kind] }); qc.invalidateQueries({ queryKey: ["categories"] }); }} />}
