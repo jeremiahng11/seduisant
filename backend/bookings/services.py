@@ -252,7 +252,7 @@ def attach_invoice(appt, inv, by):
               after={"invoice": inv.code, "treatments_added": added})
     return appt
 @transaction.atomic
-def book_for_invoice(inv, therapist, start, end, by, pin=None, notes="", sessions=None):
+def book_for_invoice(inv, therapist, start, end, by, pin=None, notes="", sessions=None, backdate=False):
     """Staff book a slot together with an invoice: the treatments (and package sessions) on the invoice, at a time
     range they choose in 5-minute steps. The invoice is paid at the outlet, so the booking itself owes nothing."""
     from sales.models import InvoiceLine
@@ -265,13 +265,16 @@ def book_for_invoice(inv, therapist, start, end, by, pin=None, notes="", session
         raise BusinessError("bad_time", "Times go in 5-minute steps (e.g. 2:05, 2:10)")
     if (end - start) > timedelta(hours=10):
         raise BusinessError("bad_time", "A booking can't be longer than 10 hours")
-    if start <= timezone.now():
-        raise BusinessError("in_past", "That time has already passed")
     outlet = inv.outlet
     if not (by.has_cap("bookings.all") or (by.has_cap("bookings.outlet") and by.outlet_id == outlet.pk)
             or by.has_cap("bookings.own")):
         raise BusinessError("forbidden", "You cannot book at this outlet", 403)
-    same_day = start.date() == timezone.localdate()
+    past = start <= timezone.now()
+    if past and not backdate:
+        raise BusinessError("in_past", "That time has already passed")
+    if past:
+        pins.authorise_backdate(by, outlet.pk, pin, "booking", start)
+    same_day = start.date() == timezone.localdate() and not past
     if same_day:
         pins.authorise(by, outlet.pk, pin, "bookings.all", "same_day_booking")
     services_ = _invoice_services(inv, by, sessions)
@@ -292,16 +295,18 @@ def book_for_invoice(inv, therapist, start, end, by, pin=None, notes="", session
     audit.log("booking.create_with_invoice", actor=by, outlet=outlet, entity="Appointment", entity_id=appt.pk,
               after={"invoice": inv.code, "client": f"{inv.client.user.name} ({inv.client.code})",
                      "services": [x[0].name for x in services_], "beautician": therapist.user.name if therapist else "Pending",
-                     "start": start, "end": end, "same_day": same_day},
-              pin_used=same_day and not by.has_cap("bookings.all"))
-    notify(inv.client.user, "booking_confirmed", "Booking confirmed",
-           f"{outlet.name} · {start:%a %d %b, %I:%M %p}–{end:%I:%M %p}" + (f" with {therapist.user.name}" if therapist else ""),
-           appointment=appt.pk)
-    notify_staff(appt, "booking_new", "New booking", exclude=by)
+                     "start": start, "end": end, "same_day": same_day, "backdated": past},
+              pin_used=(same_day and not by.has_cap("bookings.all")) or (past and by.role not in (Role.OWNER, Role.HQ_ADMIN)))
+    if not past:            # a back-dated booking is a record of a past visit: nobody needs telling
+        notify(inv.client.user, "booking_confirmed", "Booking confirmed",
+               f"{outlet.name} · {start:%a %d %b, %I:%M %p}–{end:%I:%M %p}" + (f" with {therapist.user.name}" if therapist else ""),
+               appointment=appt.pk)
+        notify_staff(appt, "booking_new", "New booking", exclude=by)
     return appt
 
 @transaction.atomic
-def create_booking(*, client, outlet, therapist, start, items, by, pin=None, standin_requested=False, notes="", end=None):
+def create_booking(*, client, outlet, therapist, start, items, by, pin=None, standin_requested=False, notes="", end=None,
+                   backdate=False):
     """items: [{"service_id", "package_balance_id"?}]. Client bookings can never be same-day.
     Staff may give the end time themselves (5-minute steps), and may book with no treatment yet when the client
     hasn't decided: the treatment is added later with the invoice."""
@@ -318,9 +323,10 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
         raise BusinessError("items_required", "Choose a treatment" if not is_staff else
                             "Choose the end time for a booking without a treatment")
     today = timezone.localdate()
-    if start <= timezone.now():
+    past = start <= timezone.now()
+    if past and not (is_staff and backdate):
         raise BusinessError("in_past", "That time has already passed")
-    same_day = start.date() == today
+    same_day = start.date() == today and not past
     if same_day and not is_staff:
         raise BusinessError("no_same_day", "Same-day bookings are made by the outlet. Please call or WhatsApp us.")
     if same_day:
@@ -328,6 +334,8 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
     if is_staff and not (by.has_cap("bookings.all") or (by.has_cap("bookings.outlet") and by.outlet_id == outlet.pk)
                          or by.has_cap("bookings.own")):
         raise BusinessError("forbidden", "You cannot book at this outlet", 403)
+    if past:
+        pins.authorise_backdate(by, outlet.pk, pin, "booking", start)
 
     if therapist is not None:
         StaffProfile.objects.select_for_update().get(pk=therapist.pk)  # serialise bookings for this beautician
@@ -357,8 +365,8 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
     _assert_free(therapist, start, end)
     undecided = not services
 
-    if undecided:
-        status, due = S.CONFIRMED, None          # nothing to pay yet: the invoice comes with the treatment
+    if undecided or past:
+        status, due = S.CONFIRMED, None          # nothing to pay yet (or a record of a past visit)
     elif amount == 0:
         status, due = S.CONFIRMED, None
     elif not conf.get("ONLINE_PAYMENTS"):
@@ -385,8 +393,10 @@ def create_booking(*, client, outlet, therapist, start, items, by, pin=None, sta
                      "booked_by": f"{by.name} ({by.get_role_display()})", "source": appt.source,
                      "status": status, "same_day": same_day, "amount": amount,
                      "packages_used": sum(1 for _, bal in services if bal), "end": end,
-                     "treatment_to_decide": undecided},
-              pin_used=same_day and not by.has_cap("bookings.all"))
+                     "treatment_to_decide": undecided, "backdated": past},
+              pin_used=(same_day and not by.has_cap("bookings.all")) or (past and by.role not in (Role.OWNER, Role.HQ_ADMIN)))
+    if past:
+        return appt                              # a back-dated booking: a record of a past visit, nobody needs telling
     if is_staff:   # HQ admins see every booking staff make for clients
         hq = User.objects.filter(role=Role.HQ_ADMIN, is_active=True).exclude(pk=by.pk)
         for admin in hq:

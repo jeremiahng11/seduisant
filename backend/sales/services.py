@@ -502,7 +502,7 @@ def _issue_packages(inv, by):
 
 
 @transaction.atomic
-def record_payment(inv, method, amount, provider_ref="", by=None, items=None, rounding=None):
+def record_payment(inv, method, amount, provider_ref="", by=None, items=None, rounding=None, paid_on=None, pin=None):
     """Money received for an invoice (at the outlet terminal, cash, DuitNow…). The full balance marks it paid;
     a smaller amount is an instalment, which only package-only invoices allow. `items` pays it with several
     payment types at once (e.g. part cash, part card): [{payment_type, amount, card_type, bank, ref, ...}]."""
@@ -514,6 +514,15 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
         return inv
     if inv.status == Invoice.Status.VOID:
         raise BusinessError("cancelled", "This invoice was cancelled")
+    if paid_on is not None:
+        # money received on an earlier day (a back-dated sale): not before the invoice's date
+        if timezone.localtime(paid_on).date() >= timezone.localdate():
+            paid_on = None
+        else:
+            if timezone.localtime(paid_on).date() < timezone.localtime(inv.created_at).date():
+                raise BusinessError("bad_date", f"The payment date can't be before the invoice date "
+                                                f"({timezone.localtime(inv.created_at):%d %b %Y})")
+            pins.authorise_backdate(by, inv.outlet_id, pin, "payment", paid_on, "Invoice", inv.pk)
     parsed = [payment_types.fields(it) for it in (items or [{"method": method, "amount": amount, "ref": provider_ref}])]
     if not parsed:
         raise BusinessError("bad_amount", "Enter the amount received")
@@ -545,6 +554,11 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
         from sales import deposits
         deposits.use(inv, dep, by)
     made = [Payment.objects.create(invoice=inv, amount=a, **f) for a, f in parsed]
+    if paid_on is not None:
+        Payment.objects.filter(pk__in=[p.pk for p in made]).update(at=paid_on)
+        audit.log("payment.backdate", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
+                  after={"code": inv.code, "paid_on": paid_on, "amount": amount},
+                  pin_used=by is not None and by.role not in ("OWNER", "HQ_ADMIN"))
     method = made[0].method if len(made) == 1 else "MIXED"
     provider_ref = ", ".join(payment_types.describe(p) for p in made)[:300]
     inv.paid_amount += amount
@@ -562,6 +576,9 @@ def record_payment(inv, method, amount, provider_ref="", by=None, items=None, ro
                    invoice=inv.pk)
         return inv
     _finish_paid(inv, by)
+    if paid_on is not None:
+        Invoice.objects.filter(pk=inv.pk).update(paid_at=paid_on)
+        inv.paid_at = paid_on
     audit.log("invoice.paid", actor=by, outlet=inv.outlet_id, entity="Invoice", entity_id=inv.pk,
               after={"code": inv.code, "method": method, "amount": amount, "ref": provider_ref})
     return inv
