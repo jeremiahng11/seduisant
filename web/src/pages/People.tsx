@@ -372,7 +372,7 @@ function AttendanceDay() {
       <table className="t"><thead><tr><th>Staff</th><th>Shift</th><th>In</th><th>Out</th><th>All clocks</th><th className="num">Hours</th><th>Status</th><th>Remark</th><th /></tr></thead>
         <tbody>{rows.map((x: any) => (
           <tr key={x.staff}><td className="b">{x.name}<div className="small muted">{x.outlet}</div></td>
-            <td className="small">{x.leave || (x.rostered ? x.planned : <span className="muted">{x.planned} (no shift)</span>)}</td>
+            <td className="small">{x.leave || (x.rostered ? x.planned : x.worked_off ? <span className="muted">Day off</span> : <span className="muted">{x.planned} (no shift)</span>)}</td>
             <td>{x.first_in || "—"}</td><td>{x.last_out || (x.clocked_in_now ? <span className="small muted">still in</span> : "—")}</td>
             <td className="small">{x.clocks.length ? <div className="row wrap" style={{ gap: 4 }}>{x.clocks.map((c: any, i: number) => <span key={i} className={`badge ${c.kind === "OUT" ? "s-grey" : c.kind === "IN" ? "s-green" : "s-amber"}`}>{c.at} {c.label}</span>)}</div> : ""}
               {x.clocks.length > 2 && <div className="muted" style={{ marginTop: 2 }}>{x.clocks.length} clocks — hours count only the time clocked in</div>}</td>
@@ -380,7 +380,8 @@ function AttendanceDay() {
             <td className="small">
               {x.late_min > 0 && <div><Badge tone={x.late_excused ? "grey" : "red"}>Late {fmtMins(x.late_min)}{x.late_excused ? " · excused" : ""}</Badge></div>}
               {x.early_min > 0 && <div style={{ marginTop: 2 }}><Badge tone={x.early_excused ? "grey" : "red"}>Left {fmtMins(x.early_min)} early{x.early_excused ? " · excused" : ""}</Badge></div>}
-              {!x.late_min && !x.early_min && (x.first_in ? <Badge tone="green">On time</Badge> : x.leave ? <Badge tone="blue">{x.leave}</Badge>
+              {x.worked_off && <div style={{ marginBottom: 2 }}><Badge tone="amber">Worked on day off</Badge></div>}
+              {!x.late_min && !x.early_min && !x.worked_off && (x.first_in ? <Badge tone="green">On time</Badge> : x.leave ? <Badge tone="blue">{x.leave}</Badge>
                 : x.rostered ? (day < isoDate(new Date()) ? <Badge tone={x.remark ? "grey" : "red"}>Absent{x.remark ? " · noted" : " · no leave"}</Badge> : <span className="muted">Not clocked in yet</span>)
                 : <span className="muted">No shift</span>)}</td>
             <td className="small">{x.remark ? <>{x.remark.text}<div className="muted">— {x.remark.by}</div></> : ""}</td>

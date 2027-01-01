@@ -98,6 +98,7 @@ def days(staff_ids, d_from, d_to):
                 worked += (e.at - since).total_seconds()
                 since = None
         d.update(worked_h=round(worked / 3600, 2) if worked else None, first_in=first, last_out=last, planned_start=p_start, planned_end=p_end, late_min=late, early_min=early,
+                 worked_off=s is not None and s.kind == "OFF" and bool(first),     # came in on her day off
                  late_excused=late_ok, early_excused=early_ok, clocked_in_now=bool(ins) and (not outs or max(ins) > max(outs)),
                  leave_name=(lr.leave_type.name + (" (half day)" if (lr.half_day or lr.half) else "")) if lr else "")
     return out
@@ -111,6 +112,8 @@ def as_json(d, name="", outlet=""):
         flags.append("Late" + (" (excused)" if d["late_excused"] else ""))
     if d["early_min"]:
         flags.append("Left early" + (" (excused)" if d["early_excused"] else ""))
+    if d.get("worked_off"):
+        flags.append("Worked on day off")
     label = {"IN": "in", "OUT": "out", "BREAK_START": "break", "BREAK_END": "back"}
     return {"clocks": [{"kind": e.kind, "label": label.get(e.kind, e.kind), "at": fmt(e.at)} for e in d["events"]],
             "hours": d.get("worked_h"),
@@ -118,7 +121,7 @@ def as_json(d, name="", outlet=""):
             "first_in": fmt(d["first_in"]), "last_out": fmt(d["last_out"]), "clocked_in_now": d["clocked_in_now"],
             "planned": f"{d['planned_start']:%H:%M}–{d['planned_end']:%H:%M}",
             "rostered": d["shift"] is not None and d["shift"].kind in ("WORK", "STAND_IN"),
-            "late_min": d["late_min"], "early_min": d["early_min"], "late_excused": d["late_excused"],
+            "worked_off": bool(d.get("worked_off")), "late_min": d["late_min"], "early_min": d["early_min"], "late_excused": d["late_excused"],
             "early_excused": d["early_excused"], "leave": d["leave_name"], "flags": flags,
             "remark": {"text": m.remark, "excuse_late": m.excuse_late, "excuse_early": m.excuse_early,
                        "by": m.by.name if m.by else "", "at": m.at} if m else None}
