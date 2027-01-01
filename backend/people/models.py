@@ -192,6 +192,8 @@ class LegacyRecord(models.Model):
         CROSS_REDEMPTION = "CROSS_REDEMPTION", "Cross-outlet redemption"
         CROSS_INVOICE = "CROSS_INVOICE", "Cross-outlet payment"
         STATEMENT = "STATEMENT", "Statement line"
+        WALLET_TOPUP = "WALLET_TOPUP", "Cash wallet top-up"
+        WALLET_USE = "WALLET_USE", "Paid from cash wallet"
 
     client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="legacy_records")
     kind = models.CharField(max_length=20, choices=Kind.choices)

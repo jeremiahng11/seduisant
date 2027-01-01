@@ -173,7 +173,7 @@ def _report(kind):
 
 ORDER = ["customers", "customer_listing", "services", "inventory", "price_list", "service_prices", "promos", "products_owed", "services_owed",
          "balances", "vouchers", "cash_wallet", "pending_products", "hist_sale", "hist_payment", "hist_redemption", "hist_treatment", "hist_appointment",
-         "hist_manual", "hist_cross_redemption", "hist_cross_invoice", "hist_statement", "staff"]
+         "hist_manual", "hist_cross_redemption", "hist_cross_invoice", "hist_statement", "hist_wallet_topup", "hist_wallet_use", "staff"]
 LABEL = {"customers": "Customer Creation", "services": "Service Listing", "products_owed": "Product Owed to Customer",
          "services_owed": "Service Value Owed to Customer", "staff": "Staff template",
          "customer_listing": "Customer Listing (all outlets)", "inventory": "Inventory Listing",
@@ -188,7 +188,8 @@ LABEL = {"customers": "Customer Creation", "services": "Service Listing", "produ
          "hist_manual": "Customer Manual Transactions (history)",
          "hist_cross_redemption": "Cross Outlet Service Redemption (history)",
          "hist_cross_invoice": "Customer Cross Outlet Invoicing (history)",
-         "hist_statement": "Customer Statement Of Account (history)"}
+         "hist_statement": "Customer Statement Of Account (history)",
+         "hist_wallet_topup": "Cash Wallet Sales (history)", "hist_wallet_use": "Payment using Cash Wallet (history)"}
 
 
 _BEAT = [None]      # set by run_many: lets long steps report they're still alive

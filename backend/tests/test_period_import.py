@@ -160,3 +160,25 @@ def test_no_show_keeps_sessions(outlet_pay, api, frontdesk, cindy, tess, jb, svc
     assert a.status == "NO_SHOW" and bal.sessions_left == 5 and booked_sessions(bal) == 0
     assert AuditLog.objects.filter(action="booking.no_show", entity_id=str(a.pk)).exists()
     assert api(frontdesk).post(f"/api/appointments/{a.pk}/no-show", {}, format="json").status_code == 400
+
+
+def test_cash_wallet_history_reports(db, owner):
+    """Cash Wallet Sales and Payment using Cash Wallet import as history; the wallet balance isn't touched."""
+    from people.models import Client, LegacyRecord
+    from sales import legacy
+    top = ("Cash Wallet Sales\nReport from beginning generated on 31st December 2026 8:30:38 pm\n\n"
+           "Date,Time,Trans #,Type,Outlet,Customer,Identification #,Customer Phone,Membership #,Membership Type,Qty,"
+           "Tax Name,Tax Rate (%),Tax Amount,Gross,Cancelled,Nett,Rounding,Payment to Date,Remarks,Sales Person,Processed By\n"
+           "26/12/2026,19:18:53,SO/6/004131,STORE,(PC) SEDUISANT SKIN,WALLET TEST,031008101909,+60199810109,PCW0001,"
+           "NO MEMBERSHIP,1,-,-,0.00,90.00,0.00,90.00,0.00,90.00,-,SHARON PC,SHARON PC\n").encode()
+    use = ("Payment using Cash Wallet\nReport from beginning generated on 31st December 2026 8:30:51 pm\n\n"
+           "Date,Time,SO #,Invoice #,Customer,Identification #,Customer Phone,Membership #,Sales Person,Remarks,Gross,Tax Amount,Nett\n"
+           "30/12/2026,19:29:40,SO/3/006067,IV/3/005021,WALLET TEST,031008101909,+60199810109,PCW0001,JANE SJ,,100.00,0.00,100.00\n").encode()
+    reps = legacy.run_many([("cash_wallet_sales.csv", top), ("payment_using_cash_wallet.csv", use)], owner, dry_run=False)
+    assert [r["created"] for r in reps] == [1, 1], reps
+    c = Client.objects.get(membership_no="PCW0001")
+    t = LegacyRecord.objects.get(client=c, kind="WALLET_TOPUP")
+    u = LegacyRecord.objects.get(client=c, kind="WALLET_USE")
+    assert t.amount == 90 and t.outlet == "PC" and u.amount == 100 and u.reference == "SO/3/006067"
+    assert "Identification #" not in t.data and "Identification #" not in u.data      # no IC numbers kept
+    assert c.wallet_balance == 0
