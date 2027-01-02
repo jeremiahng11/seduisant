@@ -5,7 +5,7 @@ from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 
-from core import audit, currency
+from core import audit, conf, currency
 from core.errors import BusinessError
 from bookings.services import bump_availability
 from core.models import Outlet, Role
@@ -197,7 +197,12 @@ class ClientViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Upd
             "products_owed", Prefetch("user__phone_history", queryset=PhoneHistory.objects.select_related("changed_by")))
         from people.visibility import outlet_q, own_q, scope_for
         scope = scope_for(u)
-        if scope == "ALL":
+        q_all = (self.request.query_params.get("q") or "").strip()
+        # Clients visit other outlets: any staff member can find a client group-wide by searching (name, phone or code,
+        # 3+ characters) and open her profile. Browsing the list without a search stays limited to her scope.
+        group_search = (scope in ("OUTLET", "OWN") and bool(conf.get("CLIENT_SEARCH_ALL_OUTLETS"))
+                        and (self.action != "list" or len(q_all) >= 3))
+        if scope == "ALL" or group_search:
             pass
         elif scope == "OUTLET" and u.has_cap("bookings.outlet"):
             qs = qs.filter(outlet_q(u.outlet_id)).distinct()
