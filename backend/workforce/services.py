@@ -281,6 +281,28 @@ def device_hash(raw):
     return hashlib.sha256(f"{settings.SECRET_KEY}:{raw}".encode()).hexdigest()
 
 
+def register_first_phone(user, device_id):
+    """Her Device for this phone/browser. Until she has clocked in successfully from a phone once, the phone she uses
+    is registered automatically (so an earlier failed try from another browser — e.g. Safari before adding the app to
+    the iPhone home screen, which keeps separate storage — doesn't lock her out). After that, a different phone or
+    browser needs her manager's approval."""
+    if not device_id:
+        return None
+    h = device_hash(device_id)
+    dev = Device.objects.filter(user=user, device_hash=h).first()
+    if dev and dev.approved:
+        return dev
+    used = ClockEvent.objects.filter(staff__user=user, result=ClockEvent.Result.ACCEPTED).exclude(checks__has_key="scanned_by").exists()
+    if used:
+        return dev
+    if dev is None:
+        dev = Device.objects.create(user=user, device_hash=h, label="First phone", approved=True)
+    else:
+        dev.approved, dev.label = True, dev.label or "First phone"
+        dev.save(update_fields=["approved", "label"])
+    return dev
+
+
 def clock(staff, outlet, kind, *, lat, lng, accuracy, ip, qr, device_id, selfie=None, mock_location=False):
     """Every check must pass at the same moment. Failures are stored as BLOCKED and the manager is told."""
     checks = {}
@@ -301,16 +323,10 @@ def clock(staff, outlet, kind, *, lat, lng, accuracy, ip, qr, device_id, selfie=
                              else "Not on the outlet network"}
     checks["qr"] = {"ok": kiosk_token_valid(outlet.pk, qr), "detail": "Live outlet QR" if kiosk_token_valid(outlet.pk, qr)
                     else "QR missing or expired"}
-    dev = Device.objects.filter(user=staff.user, device_hash=device_hash(device_id or "")).first()
-    if device_id and not (dev and dev.approved) and not Device.objects.filter(user=staff.user, approved=True).exists():
-        # her first phone is registered automatically; a different phone later needs her manager's approval
-        if dev is None:
-            dev = Device.objects.create(user=staff.user, device_hash=device_hash(device_id), label="First phone", approved=True)
-        else:
-            dev.approved = True
-            dev.save(update_fields=["approved"])
+    dev = register_first_phone(staff.user, device_id)
     checks["device"] = {"ok": bool(dev and dev.approved),
-                        "detail": "Registered phone" if dev and dev.approved else "Phone not registered / approved"}
+                        "detail": "Registered phone" if dev and dev.approved else
+                        "Not her registered phone or browser — a manager can approve it in Attendance → Phones waiting"}
     provider = conf.get("FACE_MATCH_PROVIDER")
     need_selfie = str(conf.get("CLOCK_SELFIE_REQUIRED")).lower() in ("1", "true")
     checks["face"] = {"ok": selfie is not None or not need_selfie,

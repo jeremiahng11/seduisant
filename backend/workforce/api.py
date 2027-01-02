@@ -55,7 +55,7 @@ def my_qr(request):
     sp = getattr(request.user, "staff_profile", None)
     if sp is None:
         raise BusinessError("not_staff", "Only staff have a clock-in code")
-    dev = Device.objects.filter(user=request.user, device_hash=services.device_hash(request.headers.get("X-Device-Id") or "")).first()
+    dev = services.register_first_phone(request.user, request.headers.get("X-Device-Id"))
     if not (dev and dev.approved):
         if not dev and request.headers.get("X-Device-Id"):
             Device.objects.get_or_create(user=request.user, device_hash=services.device_hash(request.headers["X-Device-Id"]),

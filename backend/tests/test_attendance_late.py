@@ -100,3 +100,24 @@ def test_worked_on_day_off(api, manager, hq, cindy, jb):
     assert r.status_code == 200
     rows = r.data["rows"] if isinstance(r.data, dict) and "rows" in r.data else r.data
     assert any(x.get("status") == "Worked on day off" for x in rows), rows
+
+
+def test_failed_try_from_another_browser_doesnt_lock_her_out(api, cindy, jb):
+    """iPhone: tried in Safari (blocked, e.g. expired QR), then from the home-screen app (separate storage). Until she
+    has clocked in successfully once, the phone she uses is registered; afterwards a new one needs approval."""
+    from workforce.services import kiosk_token
+    from core.models import Outlet
+    from workforce.models import Device
+    Outlet.objects.filter(pk=jb.pk).update(latitude=None, longitude=None, network_ips=[])
+    Device.objects.filter(user=cindy).delete()
+    ClockEvent.objects.filter(staff=cindy.staff_profile).delete()
+    c = api(cindy)
+    r = c.post("/api/attendance/clock", {"qr": f"{jb.pk}.0.expired"}, format="multipart", HTTP_X_DEVICE_ID="safari")
+    assert r.data["result"] == "BLOCKED" and r.data["checks"]["device"]["ok"]
+    # her code shows in the home-screen app too, before any successful clock-in
+    assert c.get("/api/attendance/my-qr", HTTP_X_DEVICE_ID="home-app").status_code == 200
+    r = c.post("/api/attendance/clock", {"qr": kiosk_token(jb.pk)}, format="multipart", HTTP_X_DEVICE_ID="home-app")
+    assert r.data["result"] == "ACCEPTED", r.data["checks"]
+    r = c.post("/api/attendance/clock", {"qr": kiosk_token(jb.pk)}, format="multipart", HTTP_X_DEVICE_ID="another")
+    assert r.data["result"] == "BLOCKED" and not r.data["checks"]["device"]["ok"]
+    assert c.get("/api/attendance/my-qr", HTTP_X_DEVICE_ID="another2").status_code == 403

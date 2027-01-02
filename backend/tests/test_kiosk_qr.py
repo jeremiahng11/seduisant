@@ -27,6 +27,11 @@ def _approve_phone(user, device="phone-1"):
 def test_manager_scans_staff_qr(api, manager, wendy, cindy, monkeypatch):
     from workforce.models import ClockEvent
     c = api(wendy)
+    from core.models import Outlet
+    from django.utils import timezone
+    # once she has clocked in from her own phone, the code only shows there
+    ClockEvent.objects.create(staff=wendy.staff_profile, outlet=Outlet.objects.first(), kind="IN", result="ACCEPTED",
+                              at=timezone.now() - timezone.timedelta(days=3), checks={"device": {"ok": True}})
     assert c.get("/api/attendance/my-qr", HTTP_X_DEVICE_ID="other").status_code == 403       # not her phone
     _approve_phone(wendy)
     r = c.get("/api/attendance/my-qr", HTTP_X_DEVICE_ID="phone-1")
