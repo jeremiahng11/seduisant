@@ -8,6 +8,43 @@ import { useAuth } from "../auth";
 import { Avatar, Badge, ErrorText, Field, Kpi, matches, Page, SearchBox, Status } from "../components/ui";
 import { ClaimTable } from "./People";
 
+/* ---------------- My sales and service points (this month, live) ---------------- */
+function MyPerformance({ c }: { c: any }) {
+  if (!c) return null;
+  const pct = c.achievement != null ? Number(c.achievement) : null;
+  const hit = !!c.target_achieved;
+  const tone = hit ? "#2F7D4F" : "#C8861C";
+  const row = (label: string, value: any, b = false) => <div className="row" style={{ justifyContent: "space-between", padding: "3px 0" }}><span className="muted">{label}</span><span className={b ? "b" : ""}>{value}</span></div>;
+  return (
+    <div className="grid g2" style={{ marginBottom: 16 }}>
+      <div className="card col" style={{ gap: 4 }}>
+        <h3>Personal sales · this month</h3>
+        {row("Monthly sales target", c.target ? rm(c.target) : "Not set")}
+        {row("Actual personal sales", rm(c.monthly_sales), true)}
+        {row("Target achievement", pct != null ? `${pct}%` : "—", true)}
+        {pct != null && <div style={{ height: 8, borderRadius: 4, background: "var(--line, #EEE6DF)", overflow: "hidden", margin: "2px 0 4px" }}>
+          <div style={{ width: `${Math.min(pct, 100)}%`, height: "100%", background: tone }} /></div>}
+        {c.target && <div className="small" style={{ color: tone }}>{hit ? "Target achieved — full rates" : `${rm(c.to_target)} more to reach your target`}</div>}
+        <div style={{ borderTop: "1px solid var(--line, #EEE6DF)", margin: "6px 0 2px" }} />
+        {c.plan && c.commission_a != null ? <>
+          {row("Commission · Rate A (basic)", rm(c.commission_a))}
+          {Number(c.commission_b) > 0 && row("Extra sales bonus · Rate B", rm(c.commission_b))}
+          {Number(c.independent_commission) > 0 && row("Own-rate items", rm(c.independent_commission))}
+        </> : null}
+        {row("Commission (live)", rm(c.commission), true)}
+        <div className="small muted">Sales are customer payments received this month.</div>
+      </div>
+      <div className="card col" style={{ gap: 4 }}>
+        <h3>Service points (SP) · this month</h3>
+        {row("SP earned (confirmed treatments)", Number(c.normal_service_points).toFixed(2))}
+        {row("Rate applied", `${Number(c.sp_rate)}% · ${hit ? "target achieved" : "below target"}`)}
+        {row("My service points", Number(c.service_points).toFixed(2), true)}
+        <div className="small muted">{hit ? "You get your full service points." : `Below your sales target you get ${Number(c.sp_rate)}% of your service points. Reach your target to get 100%.`}</div>
+      </div>
+    </div>
+  );
+}
+
 /* ---------------- My day + beautician confirmation ---------------- */
 export function MyDay() {
   const { me } = useAuth();
@@ -23,11 +60,7 @@ export function MyDay() {
   return (
     <Page title={`Hi ${me?.name.split(" ")[0]}, you have ${data.length} client${data.length === 1 ? "" : "s"} today`} sub={me?.outlet_name || ""}>
       <div style={{ marginBottom: 16 }}><ComingUp mine title="Your next appointments" /></div>
-      <div className="grid g3" style={{ marginBottom: 16 }}>
-        <Kpi label="My sales this month" value={rm(c?.monthly_sales)} hint={c?.target ? `Target ${rm(c.target)}` : undefined} />
-        <Kpi label="My commission (live)" value={rm(c?.commission)} hint={c && (c.target_achieved ? "Target achieved — full rate" : "Below target — 50% rate")} tone={c?.target_achieved ? undefined : "#C8861C"} />
-        <Kpi label="My service points (confirmed)" value={c?.service_points ?? "–"} />
-      </div>
+      <MyPerformance c={c} />
       <ErrorText error={err} />
       <div className="card flush"><div className="card-head"><h3>My appointments today</h3></div>
         <table className="t"><tbody>{data.map((a: any) => {
