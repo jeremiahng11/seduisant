@@ -66,7 +66,6 @@ const PinCtx = createContext<Runner>(null as any);
 export const useProtected = () => useContext(PinCtx);
 
 function PinProvider({ children }: { children: ReactNode }) {
-  const { can } = useAuth();
   const [state, setState] = useState<{ label: string } | null>(null);
   const [pin, setPin] = useState("");
   const [err, setErr] = useState<any>(null);
@@ -75,8 +74,8 @@ function PinProvider({ children }: { children: ReactNode }) {
   const [requested, setRequested] = useState(false);
 
   const run: Runner = async (label, fn) => {
-    if (can("bookings.all", "refund.direct")) return fn(undefined);
-    // try without a PIN first: HQ may have switched the PIN off for this kind of action (e.g. same-day booking,
+    // try without a PIN first (the server decides who needs one — e.g. back-dating needs it from everyone except
+    // Owner / HQ admin accounts, even staff who can see all bookings): HQ may have switched the PIN off for this kind of action (e.g. same-day booking,
     // change of beautician). Only if the server asks for one does the PIN box open.
     try { return await fn(undefined); } catch (e: any) { if (!e?.data?.pin_required) throw e; }
     setPin(""); setErr(null); setRequested(false); setState({ label });
