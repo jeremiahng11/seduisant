@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from compensation import services
 from compensation.models import (CommissionPlan, CommissionRule, ManagerCommission, ManagerCommissionStatement, CommissionStatement, MonthlyTarget, PayItem, Payslip,
                                  SalaryProfile)
-from core import audit
+from core import audit, conf
 from core.errors import BusinessError
 from core.permissions import HasCap, IsInternal
 from people.models import StaffProfile
@@ -252,6 +252,13 @@ class StatementViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewset
         today = timezone.localdate()
         y, m = int(request.query_params.get("year") or today.year), int(request.query_params.get("month") or today.month)
         data = services.compute_statement(sp, y, m, save=False)
+        plan = services.plan_for(sp)
+        below = plan.sp_below if plan is not None else conf.get_decimal("SP_BELOW_TARGET_PERCENT")
+        data["sp_rate"] = Decimal("100") if data["target_achieved"] else Decimal(str(below))
+        t = data.get("target")
+        data["achievement"] = (data["monthly_sales"] * 100 / t).quantize(Decimal("0.1")) if t else None
+        data["to_target"] = max(t - data["monthly_sales"], Decimal("0")) if t else None
+        data["plan"] = plan is not None
         return Response({k: (str(v) if isinstance(v, Decimal) else v) for k, v in data.items()})
 
 

@@ -293,3 +293,14 @@ def test_own_rate_items_count_to_target_but_are_paid_separately(api, hq, manager
     Service.objects.filter(pk=chicken.pk).update(counts_to_target=True, commission_mode="NONE")
     st = compute_statement(sp, 2026, 9)
     assert st.target_achieved and st.independent_commission == D("0") and st.commission == D("1020.00")
+
+
+@pytest.mark.django_db
+def test_my_statement_shows_sales_and_sp_breakdown(api, wendy):
+    from compensation.models import MonthlyTarget
+    from django.utils import timezone
+    t = timezone.localdate()
+    MonthlyTarget.objects.update_or_create(staff=wendy.staff_profile, year=t.year, month=t.month, defaults={"amount": D("10000")})
+    d = api(wendy).get("/api/commission/statements/mine").data
+    assert d["target"] == "10000.00" and d["achievement"] is not None and d["to_target"] is not None
+    assert d["sp_rate"] in ("2.50", "2.5", "100") and "normal_service_points" in d and d["plan"] is True
