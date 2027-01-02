@@ -71,3 +71,18 @@ def test_front_desk_and_hq_unaffected(api, owner, frontdesk, jb):
     set_default(api, owner, "NONE")
     assert c.pk in ids(api(frontdesk).get("/api/clients?limit=500"))
     assert c.pk in ids(api(owner).get("/api/clients?limit=500"))
+
+
+def test_staff_find_clients_of_other_outlets_by_search(api, frontdesk, cindy, jb):
+    """Clients visit other outlets: searching finds her group-wide and her profile opens; browsing stays scoped."""
+    from core.models import Outlet, Role, User
+    from people.models import Client
+    other = Outlet.objects.exclude(pk=jb.pk).first()
+    u = User.objects.create_user("+60127770099", name="Wandering Client", role=Role.CLIENT)
+    c = Client.objects.create(user=u, code="CZZ099", home_outlet=other)
+    for who in (frontdesk, cindy):
+        assert c.pk not in ids(api(who).get("/api/clients?limit=500"))
+        assert c.pk in ids(api(who).get("/api/clients", {"q": "Wandering"}))
+        assert c.pk in ids(api(who).get("/api/clients", {"q": "70099"}))
+        assert api(who).get(f"/api/clients/{c.pk}").status_code == 200
+        assert c.pk not in ids(api(who).get("/api/clients", {"q": "Wa"}))          # too short to search the group
