@@ -61,13 +61,13 @@ function AdjustModal({ clientId, name, onClose }: { clientId: number; name: stri
           {Object.entries(KINDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
         {(f.kind === "SESSIONS" || f.kind === "VALUE") && <Field label="Treatment / package"><select className="input" value={f.balance} onChange={(e) => set("balance", e.target.value)}>
           <option value="">Choose…</option>{bals.map((b) => <option key={b.id} value={b.id}>{label(b)}</option>)}</select></Field>}
-        {f.kind === "NEW" && <Field label="Treatment or package">
+        {f.kind === "NEW" && <div className="field"><span>Treatment or package</span>
           {pick ? <div className="row" style={{ gap: 6 }}><Badge tone={pick.t === "package" ? "plum" : "bronze"}>{pick.t}</Badge><b className="grow">{pick.name}</b><button className="btn sm" onClick={() => setPick(null)}>Change</button></div>
             : <><input className="input" placeholder="Type a name or code" value={q} onChange={(e) => setQ(e.target.value)} />
               {found.length > 0 && <div className="card flush" style={{ maxHeight: 200, overflow: "auto" }}>{found.map((x: any) => (
                 <div key={x.t + x.id} className="row small" style={{ padding: "6px 10px", cursor: "pointer", gap: 6 }} onClick={() => { setPick(x); if (x.t === "package" && x.sessions) set("sessions", String(x.sessions)); }}>
                   <Badge tone={x.t === "package" ? "plum" : "bronze"}>{x.t}</Badge><span className="grow">{x.name}</span><span className="muted">{x.sku}</span></div>))}</div>}</>}
-        </Field>}
+        </div>}
       </div>
       {f.kind !== "NEW" ? <div className="grid g2">
         <Field label="Current">{<div className="input" style={{ background: "var(--bg2, #F7F3F0)" }}>{current}</div>}</Field>
